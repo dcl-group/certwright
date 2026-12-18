@@ -79,7 +79,9 @@ allows Apache-2.0, ISC or MIT-0. Apache-2.0 satisfies that group. A separate gro
 workspace denies unused license exceptions. The package check enforces that policy.
 
 Reject ring, OpenSSL, native-tls and RustCrypto rsa. Fail on duplicate versions at the cryptography,
-DER and HTTP boundaries. Review other duplicates individually, including procedural macro tooling.
-Inspect normal, build, development and target-specific feature edges, not just package names in a
-lockfile. Check the downstream application separately and repeat both locked and fresh resolution
-before release.
+DER and HTTP boundaries. Enforce the named set in both the deny policy and the
+[resolved-tree check](../../dev/scripts/verify.py), including `http-body` and `http-body-util`.
+Revisiting one package through several feature edges is valid. Review other duplicates individually,
+including procedural macro tooling. Inspect normal, build, development and target-specific feature
+edges, not just package names in a lockfile. Check the downstream application separately and repeat
+both locked and fresh resolution before release.

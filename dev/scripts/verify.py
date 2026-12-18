@@ -27,6 +27,11 @@ TRANSPORT = {
     "aws-lc-rs",
     "aws-lc-sys",
 }
+BOUNDARIES = {
+    "aws-lc-rs", "aws-lc-sys", "rcgen", "rustls", "rustls-pki-types", "rustls-webpki",
+    "tokio-rustls", "zeroize", "der", "spki", "x509-cert", "base64ct", "pem-rfc7468",
+    "httparse", "http", "http-body", "http-body-util", "hyper", "hyper-util",
+}
 BANNED = {"ring", "openssl", "openssl-sys", "openssl-src", "native-tls", "rsa"}
 REQUIRED = {
     "Cargo.toml",
@@ -133,6 +138,8 @@ def verify_policy(policy, packages, mock_edge):
         bans.get("wildcards") == "deny" and bans.get("allow-wildcard-paths", False) is mock_edge,
         "The path exception must be enabled only with the repository mock dependency",
     )
+    guarded = {rule["crate"] for rule in bans.get("deny", []) if rule.get("deny-multiple-versions")}
+    require(BOUNDARIES <= guarded, "Missing duplicate-version policy for a protocol boundary")
     if any(package["dependencies"] for package in packages):
         require(
             policy["licenses"].get("unused-license-exception") == "deny",
@@ -146,12 +153,15 @@ def verify_tree(cargo, cwd, *flags, minimal=False):
         "tree", "--frozen", "--target=all", "--prefix=none", "--format={p}|{f}", *flags, cwd=cwd, capture=True
     ).decode()
     names = set()
+    versions = {}
     for line in tree.splitlines():
         if not line:
             continue
         package, features = line.rsplit("|", 1)
-        name = package.split()[0]
+        name, version, *_ = package.split()
         names.add(name)
+        if name in BOUNDARIES:
+            require(versions.setdefault(name, version) == version, f"Multiple active versions of {name}")
         if name in {"rustls", "rcgen"}:
             require("aws_lc_rs" in features.removesuffix(" (*)").split(","), f"Expected AWS-LC for {name}")
     require(names.isdisjoint(BANNED), "Unexpected active cryptography or TLS dependency")

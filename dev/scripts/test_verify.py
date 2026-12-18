@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from verify import (
+    BOUNDARIES,
     CLIENT,
     MOCK,
     isolated_build_env,
@@ -142,11 +143,20 @@ class MockPolicy(unittest.TestCase):
 
     def test_deny_policy_tracks_the_edge(self):
         packages = self.metadata(VALID)["packages"]
-        policy = {"bans": {"wildcards": "deny"}, "licenses": {"unused-license-exception": "deny"}}
+        rules = [{"crate": name, "deny-multiple-versions": True} for name in sorted(BOUNDARIES)]
+        policy = {
+            "bans": {"wildcards": "deny", "deny": rules},
+            "licenses": {"unused-license-exception": "deny"},
+        }
         with self.assertRaises(ValueError):
             verify_policy(policy, packages, True)
         policy["bans"]["allow-wildcard-paths"] = True
         verify_policy(policy, packages, True)
+        for rule in rules:
+            rule["deny-multiple-versions"] = False
+            with self.subTest(rule=rule), self.assertRaisesRegex(ValueError, "duplicate-version"):
+                verify_policy(policy, packages, True)
+            rule["deny-multiple-versions"] = True
         with self.assertRaises(ValueError):
             verify_policy(policy, packages, False)
         policy["licenses"]["unused-license-exception"] = "allow"
@@ -156,6 +166,16 @@ class MockPolicy(unittest.TestCase):
         policy["bans"]["wildcards"] = "allow"
         with self.assertRaises(ValueError):
             verify_policy(policy, packages, True)
+
+    def test_duplicate_versions_at_protocol_boundaries(self):
+        for name in BOUNDARIES:
+            version = f"{name} v1.0.0|aws_lc_rs"
+            duplicate = f"{version}\n{version} (*)"
+            self.assertEqual(verify_tree(Mock(return_value=duplicate.encode()), self.dev), {name})
+            changed = f"{duplicate}\n{name} v2.0.0|aws_lc_rs"
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Multiple active versions"):
+                verify_tree(Mock(return_value=changed.encode()), self.dev)
+        self.assertEqual(verify_tree(Mock(return_value=b"syn v1|\nsyn v2|"), self.dev), {"syn"})
 
     def test_active_providers_and_minimal_build(self):
         for line in (b"ring v1|", b"rustls v1|ring", b"rcgen v1|default,ring"):

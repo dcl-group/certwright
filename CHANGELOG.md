@@ -57,3 +57,4 @@
   the client package.
 - Reopened a synchronized test journal after process termination and checked that a retained hold or
   debit prevented a second request.
+- Enforced the protocol dependency version policy on each active tree, including packaged consumers.
