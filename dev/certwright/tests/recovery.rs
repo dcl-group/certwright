@@ -322,6 +322,10 @@ impl Transport for Interrupt {
         self.inner.supports(routing)
     }
 
+    fn preflight(&self) -> AdapterResult<()> {
+        self.inner.preflight()
+    }
+
     async fn start(&self, request: Dispatched<'_>) -> AdapterResult<Received<Self::Body>> {
         assert!(!self.reopened);
         if self.cut == Cut::Dispatch {

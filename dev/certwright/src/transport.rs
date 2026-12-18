@@ -32,6 +32,18 @@ pub trait Transport: Send + Sync {
     /// Checks the exact immutable configuration, including its scope and trust, without I/O.
     fn supports(&self, routing: &RoutingPolicy) -> bool;
 
+    /// Checks local execution prerequisites before allocation and again before handoff.
+    ///
+    /// Run synchronously without I/O, credit consumption or other side effects. An adapter
+    /// wrapping another transport must forward its preflight. The default adds no requirements.
+    ///
+    /// # Errors
+    ///
+    /// Return a bounded error when local execution cannot begin in this context.
+    fn preflight(&self) -> AdapterResult<()> {
+        Ok(())
+    }
+
     /// Sends the single request and returns a final head with a suspended body.
     ///
     /// The first DNS or network operation belongs here. Check [`Dispatched::check`] after

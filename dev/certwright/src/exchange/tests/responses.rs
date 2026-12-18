@@ -459,3 +459,28 @@ fn suppressed_bodies_keep_ownership_until_header_acknowledgment() {
         }
     }
 }
+
+#[test]
+fn neither_an_immediate_error_nor_a_partial_write_proves_no_handoff() {
+    for point in [Event::Start, Event::Write] {
+        let f = Fixture::new(Script {
+            fail: Some(point),
+            ..Script::default()
+        });
+        let err = drive(f.run(Method::Post)).unwrap_err();
+        let attempt = err.evidence.decisive_attempt().unwrap();
+        assert_eq!(err.kind, FailureKind::Transport);
+        assert_eq!(err.stage, Stage::PossibleWrite);
+        assert_eq!(err.effect, Certainty::Unknown);
+        assert!(attempt.handed_off() && attempt.settled);
+        assert!(attempt.status.is_none());
+        assert_eq!(f.control.count(Event::Debit), 1);
+        assert_eq!(f.control.count(Event::Start), 1);
+        assert_eq!(
+            f.control.count(Event::Write),
+            usize::from(point == Event::Write)
+        );
+        assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        f.idle();
+    }
+}

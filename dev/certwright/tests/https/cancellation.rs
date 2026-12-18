@@ -69,6 +69,10 @@ impl Transport for ReadProbe {
         self.transport.supports(routing)
     }
 
+    fn preflight(&self) -> AdapterResult<()> {
+        self.transport.preflight()
+    }
+
     async fn start(&self, request: Dispatched<'_>) -> AdapterResult<Received<Self::Body>> {
         self.transport.start(request).await
     }

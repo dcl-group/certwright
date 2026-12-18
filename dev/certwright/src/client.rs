@@ -150,7 +150,9 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
         {
             return Err(FailureKind::Unsupported);
         }
-        Ok(())
+        self.transport
+            .preflight()
+            .map_err(crate::AdapterError::transport_kind)
     }
 
     fn begin(&self, op: &OperationContext<'_>, url: &DirectoryUrl) -> Result<u64, FailureKind> {

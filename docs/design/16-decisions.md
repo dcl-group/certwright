@@ -59,7 +59,13 @@ Use a caller-owned runtime. Creating a runtime inside a call could mask missing 
 enclosing executor and complicate cancellation. A custom clock and transport keep the default graph
 independent of Tokio.
 [Document the runtime preconditions](13-features-dependencies.md#132-candidates-for-the-first-implementation)
-alongside the bundled adapters.
+alongside the bundled adapters. The local preflight uses
+[`Handle::try_current`](https://docs.rs/tokio/1.54.2/tokio/runtime/struct.Handle.html#method.try_current)
+to identify a missing runtime before spending an attempt. A handle cannot certify that its
+individual drivers are enabled. Catching a panic to probe a driver could invoke the application's
+panic hook and would fail on builds that abort on panic. Require `enable_all` or equivalent during
+runtime construction. A transport wrapper must forward `preflight` so that a known local failure
+stays local.
 
 A task wake cannot certify which response bytes are ready. Polling a generic transport again after a
 stop could start more I/O. Preserve results already delivered and flag an interrupted problem body

@@ -59,9 +59,10 @@ translation that conceal the ultimate destination.
 
 Enable `https`. Build `HttpsTransport::new(policy.clone(), resolver, roots)` with a bounded resolver
 and a nonempty slice of trusted DER certificates. Pass the transport, observer, `TokioClock::new()`,
-limits, original policy and checked product identity to the client. Use the actual connector and
-version in `ProductVersion`. The [directory example](examples/directory.rs) illustrates the argument
-order for `Client::new`.
+limits, original policy and checked product identity to the client. A wrapper around
+`HttpsTransport` must forward `Transport::preflight`. A missing runtime then fails locally before
+allocation. Use the actual connector and version in `ProductVersion`. The
+[directory example](examples/directory.rs) illustrates the argument order for `Client::new`.
 
 Poll the operation on a Tokio runtime with I/O and time enabled. Use `Builder::enable_all` when
 constructing the runtime. Disabling a required driver can cause Tokio to panic. Each dispatch uses a

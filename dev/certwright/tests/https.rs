@@ -724,3 +724,77 @@ fn http10_status_keeps_independent_advice_only_with_usable_framing() {
         }
     }
 }
+
+#[test]
+fn an_absent_runtime_does_not_spend_an_intent_or_disable_the_observer() {
+    struct Frozen;
+
+    impl certwright::Clock for Frozen {
+        fn utc(&self) -> std::time::SystemTime {
+            std::time::SystemTime::UNIX_EPOCH
+        }
+
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        async fn sleep_until(&self, _: Duration) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    retry_inside_runtime(Frozen);
+    retry_inside_runtime(TokioClock::new());
+}
+
+fn retry_inside_runtime(clock: impl certwright::Clock) {
+    use certwright::Stage;
+    use std::{
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    let peer = MockServer::start().unwrap();
+    let policy = routes(&peer.origin(), &limits());
+    let pinned = Pinned::new(vec![LOOPBACK]);
+    let connector =
+        HttpsTransport::new(policy.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
+    let observer = VolatileObserver::new(JournalId::new([2; 16]).unwrap(), policy.scope().clone());
+    let identity = TransportIdentity::new(
+        ProductVersion::new("hyper/1.13.1").unwrap(),
+        Some(ProductVersion::new("socket-tests/1").unwrap()),
+    );
+    let client = Client::new(connector, observer, clock, limits(), policy, identity);
+    let op = OperationContext {
+        scope: client.scope(),
+        operation: OperationId::new([3; 16]).unwrap(),
+        correlation: &CorrelationToken::new("preflight").unwrap(),
+        deadline: client.deadline_after(TIMEOUT).unwrap(),
+        cancellation: &NeverCancel,
+        attempt_limit: 1,
+        commit_timeout: Duration::from_secs(1),
+    };
+    let fetch = || client.directory(&op, client.scope().directory());
+    let Poll::Ready(Err(error)) = pin!(fetch()).poll(&mut Context::from_waker(Waker::noop()))
+    else {
+        panic!("missing runtime must fail before any wait");
+    };
+    assert_eq!(
+        (error.kind, error.stage),
+        (FailureKind::Transport, Stage::Local)
+    );
+    assert!(error.evidence.attempts.is_empty());
+    assert_eq!(pinned.calls.load(SeqCst), 0);
+    assert_eq!(peer.journal().connections, 0);
+
+    let body = data(&peer);
+    let id = peer
+        .enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
+        .unwrap();
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let success = rt.block_on(fetch()).unwrap();
+    assert_eq!(success.evidence.attempts.len(), 1);
+    assert!(peer.wait_done(id, TIMEOUT).unwrap().request);
+    assert_eq!(pinned.calls.load(SeqCst), 1);
+    assert_eq!(peer.shutdown().unwrap().requests, 1);
+}

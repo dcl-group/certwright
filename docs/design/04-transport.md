@@ -41,6 +41,12 @@
    once. Only the transport may begin DNS or connection work, after it receives the dispatch
    receipt. The connector cannot charge again. Resolve a lost commit acknowledgment by ID. Presume a
    possible write after handoff unless proven otherwise.
+
+   Check the transport's side-effect-free local preflight before allocating and immediately before
+   handing over the recorded request. A known missing runtime can fail with no attempt. Invoking
+   `start` transfers the capability. An adapter can write and then fail in its first poll. The
+   timing or category of that error cannot prove that no handoff occurred.
+
 5. **Observe headers.** Apply [framing rules](#45-http1-response-processing). Use the
    [separate refusal path](#framing-and-recovery) for a reliably observed invalid head. For an
    accepted head deliver allowed facts with the attempt, effective URL, receipt time, status, media

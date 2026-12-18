@@ -80,3 +80,5 @@
   response. Kept their read grants closed.
 - Blocked the volatile scope when a stop can conceal a body-only rate limit. Added an explicit
   settlement check for durable observers.
+- Checked for a missing Tokio runtime before allocating a request. Preserved uncertainty when a
+  transport fails in its first poll.

@@ -45,6 +45,10 @@ impl Transport for Probe {
         self.inner.supports(routing)
     }
 
+    fn preflight(&self) -> AdapterResult<()> {
+        self.inner.preflight()
+    }
+
     async fn start(&self, request: Dispatched<'_>) -> AdapterResult<Received<Self::Body>> {
         self.inner.start(request).await
     }

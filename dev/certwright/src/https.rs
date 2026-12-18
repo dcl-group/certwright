@@ -202,12 +202,20 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
         routing == &self.routing && routing.required_framing() == self.framing_policy()
     }
 
+    fn preflight(&self) -> AdapterResult<()> {
+        // A missing runtime is locally knowable before allocating any attempt. The caller
+        // still supplies a live runtime with I/O and time enabled throughout the operation.
+        Handle::try_current()
+            .map(|_| ())
+            .map_err(|_| AdapterError::Failed)
+    }
+
     async fn start(&self, request: Dispatched<'_>) -> AdapterResult<Received<Self::Body>> {
         request.check()?;
         if !self.supports(request.routing()) {
             return Err(AdapterError::PolicyDenied);
         }
-        Handle::try_current().map_err(|_| AdapterError::Failed)?;
+        self.preflight()?;
         let target = request.target().clone();
         let wire = driver::request(
             request.method(),
@@ -241,7 +249,7 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
     }
 
     async fn read(&self, body: Self::Body, limits: BodyLimits) -> AdapterResult<BodyBytes> {
-        Handle::try_current().map_err(|_| AdapterError::Failed)?;
+        self.preflight()?;
         let bytes = body
             .collect(limits.max_bytes(), limits.declared_length())
             .await?;
