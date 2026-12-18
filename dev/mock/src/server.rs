@@ -25,7 +25,7 @@ use tokio_rustls::TlsAcceptor;
 use control::Control;
 pub use control::{Event, Journal, Outcome};
 use identity::Chain;
-pub use identity::TlsVersion;
+pub use identity::{Alpn, TlsVersion};
 pub use step::{Barrier, Step};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -130,7 +130,16 @@ impl MockServer {
     ///
     /// Fails if worker startup, listener setup, allocation, or identity generation fails.
     pub fn start_with(version: TlsVersion) -> Result<Self, MockError> {
-        Self::launch(version, Chain::Direct)
+        Self::start_with_alpn(version, Alpn::Http11)
+    }
+
+    /// Start with an explicit ALPN profile to check negotiation before any HTTP request.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same startup failures as [`Self::start_with`].
+    pub fn start_with_alpn(version: TlsVersion, alpn: Alpn) -> Result<Self, MockError> {
+        Self::launch(version, Chain::Direct, alpn)
     }
 
     /// Exercise handshake accounting with a valid intermediate larger than 32 KiB.
@@ -142,10 +151,10 @@ impl MockServer {
     ///
     /// Returns the same startup failures as [`Self::start_with`].
     pub fn start_with_large_chain(version: TlsVersion) -> Result<Self, MockError> {
-        Self::launch(version, Chain::Large)
+        Self::launch(version, Chain::Large, Alpn::Http11)
     }
 
-    fn launch(version: TlsVersion, chain: Chain) -> Result<Self, MockError> {
+    fn launch(version: TlsVersion, chain: Chain, alpn: Alpn) -> Result<Self, MockError> {
         let control = Arc::new(Control::new()?);
         let shared = Arc::clone(&control);
         let (ready, started) = mpsc::sync_channel(1);
@@ -153,7 +162,7 @@ impl MockServer {
         let worker = thread::Builder::new()
             .name("mock-loopback".into())
             .spawn(move || {
-                let result = run(version, chain, &shared, ready, stopped);
+                let result = run(version, chain, alpn, &shared, ready, stopped);
                 shared.close();
                 result
             })
@@ -274,11 +283,12 @@ impl Drop for MockServer {
 fn run(
     version: TlsVersion,
     chain: Chain,
+    alpn: Alpn,
     control: &Control,
     ready: mpsc::SyncSender<(SocketAddr, Vec<u8>)>,
     mut stopped: oneshot::Receiver<()>,
 ) -> Result<(), MockError> {
-    let (acceptor, root) = identity::generate(version, chain)?;
+    let (acceptor, root) = identity::generate(version, chain, alpn)?;
     let runtime = runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -349,6 +359,9 @@ async fn exchange(
         .map_err(|_| Outcome::TlsFailed)?;
     let session = tls.get_ref().1;
     control.update(|e| e.tls = identity::negotiated(session.protocol_version()));
+    if session.alpn_protocol() == Some(b"h2") {
+        return Err(Outcome::UnsupportedProtocol);
+    }
     if let Some(step) = step {
         if !step.matches_sni(session.server_name()) {
             return Err(Outcome::Mismatch);

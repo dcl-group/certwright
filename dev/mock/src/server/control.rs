@@ -32,6 +32,8 @@ pub enum Outcome {
     InvalidScript,
     /// The TLS handshake failed before any HTTP request could be read.
     TlsFailed,
+    /// TLS negotiated HTTP/2 in a negotiation-only scenario. No HTTP parser ran.
+    UnsupportedProtocol,
     /// A read or write failed, or the peer closed before completing its request.
     Disconnected,
     /// A scripted wait saw the client end its TLS stream or disconnect its socket.

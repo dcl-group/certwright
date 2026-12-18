@@ -29,6 +29,18 @@ pub enum TlsVersion {
     Both,
 }
 
+/// ALPN profile of one loopback peer (RFC 7301 §3.1–3.2).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Alpn {
+    /// Negotiate HTTP/1.1 with supporting clients.
+    Http11,
+    /// Omit the server ALPN extension to exercise clients requiring an explicit selection.
+    Absent,
+    /// Offer only HTTP/2. Close after negotiation without implementing the protocol.
+    Http2Only,
+}
+
 pub(super) fn negotiated(version: Option<ProtocolVersion>) -> Option<TlsVersion> {
     match version? {
         ProtocolVersion::TLSv1_2 => Some(TlsVersion::Tls12),
@@ -61,6 +73,7 @@ fn authority(name: &str, path_len: u8) -> CertificateParams {
 pub(super) fn generate(
     version: TlsVersion,
     chain: Chain,
+    alpn: Alpn,
 ) -> Result<(TlsAcceptor, Vec<u8>), MockError> {
     let ca = authority("Mock root", u8::from(matches!(chain, Chain::Large)));
     let ca_key = key_pair()?;
@@ -122,7 +135,11 @@ pub(super) fn generate(
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified)));
     // ALPN (RFC 7301 §3.1). Never offer HTTP/2 or resume a previous test exchange.
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = match alpn {
+        Alpn::Http11 => vec![b"http/1.1".to_vec()],
+        Alpn::Absent => Vec::new(),
+        Alpn::Http2Only => vec![b"h2".to_vec()],
+    };
     config.session_storage = Arc::new(NoServerSessionStorage {});
     config.send_tls13_tickets = 0;
     config.max_early_data_size = 0;

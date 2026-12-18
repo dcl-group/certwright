@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use certwright_mock::{Barrier, MockError, MockServer, Outcome, Step, TlsVersion};
+use certwright_mock::{Alpn, Barrier, MockError, MockServer, Outcome, Step, TlsVersion};
 use rustls::{
     ClientConfig, ClientConnection, ProtocolVersion, RootCertStore, StreamOwned,
     SupportedProtocolVersion,
@@ -676,6 +676,27 @@ fn the_peer_observes_client_closure_separately_from_server_timeout() -> TestResu
         let _still_open = send(&peer, GET)?;
         assert_eq!(peer.wait_done(id, WAIT)?.outcome, Outcome::TimedOut);
         assert_eq!(peer.shutdown()?.requests, 4);
+    }
+    Ok(())
+}
+
+#[test]
+fn http2_negotiation_ends_before_request_processing() -> TestResult {
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with_alpn(version, Alpn::Http2Only)?;
+        let id = peer.enqueue(Step::new("GET", "localhost", "/", OK, b"ok")?)?;
+        let _tls = negotiate(
+            peer.addr(),
+            peer.root_der(),
+            "localhost",
+            &[&TLS13, &TLS12],
+            b"h2",
+        )?;
+        let event = peer.wait_done(id, WAIT)?;
+        assert_eq!(event.outcome, Outcome::UnsupportedProtocol);
+        assert_eq!(event.tls, Some(version));
+        assert_eq!(event.request_bytes, 0);
+        assert_eq!(peer.shutdown()?.requests, 0);
     }
     Ok(())
 }

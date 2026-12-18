@@ -14,7 +14,7 @@ fn script() -> Result<MockServer, certwright_mock::MockError> {
     let peer = MockServer::start()?;
     let step = Step::new(
         "GET", &peer.authority(), "/directory",
-        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 8\r\n\r\n",
+        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Type: application/problem+json\r\nContent-Length: 8\r\n\r\n",
         b"ab",
     )?.status(429)?.pause_at(Barrier::AfterHead)?.abrupt();
     peer.enqueue(step)?;
@@ -33,7 +33,8 @@ its attempt count with `peer.shutdown()?.requests`. A server write does not prov
 - The next accepted connection consumes the next queued step, including failed handshakes. Use
   `start_with` to constrain tests to TLS 1.2 or 1.3. Use `start_with_large_chain` to exercise a
   multi-record handshake with a valid intermediate larger than 32 KiB. Never install a test root
-  globally.
+  globally. Use `start_with_alpn` to omit ALPN or offer only HTTP/2. The latter is a negotiation
+  fixture. It closes immediately on HTTP/2 selection and never runs an HTTP/2 server.
 - A step can match exact headers, SNI and body bytes, trigger one synthetic effect or break the
   connection at a barrier. The server independently decodes requests and writes raw responses. The
   supplied status and purpose are local scenario labels. No server routine validates an ACME

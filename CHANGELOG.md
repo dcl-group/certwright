@@ -68,3 +68,5 @@
   classifications and allowed transport byte counters to resume at a reduced grant.
 - Applied problem limits before body admission, retained the provider scope on accepted heads and
   preserved delay advice on local HTTP refusals. Documented the problem type requirement.
+- Tested missing ALPN and a peer offering only HTTP/2. Checked that failed hostname and root
+  validation stop during TLS negotiation with no request bytes.

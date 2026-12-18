@@ -18,7 +18,7 @@ use certwright::{
     OperationId, Outcome, ProductVersion, ProviderId, Purpose, Receipt, ResolvedAddresses,
     Resolver, RetryStatus, RoutingPolicy, Scope, TokioClock, TransportIdentity, VolatileObserver,
 };
-use certwright_mock::{MockServer, Step, TlsVersion};
+use certwright_mock::{Alpn, MockServer, Outcome as PeerOutcome, Step, TlsVersion};
 use tokio::{net::TcpSocket, runtime::Builder};
 
 #[path = "https/cancellation.rs"]
@@ -281,6 +281,9 @@ fn trust_and_hostname_failures_never_advance_to_another_candidate() {
         let error = run(connector, route, limits()).unwrap_err();
         assert!(error.evidence.decisive_attempt().unwrap().status.is_none());
         let event = peer.wait_done(id, TIMEOUT).unwrap();
+        assert_eq!(event.outcome, PeerOutcome::TlsFailed);
+        assert!(event.tls.is_none());
+        assert_eq!(event.request_bytes, 0);
         assert!(!event.request);
     }
     let journal = peer.shutdown().unwrap();
@@ -653,6 +656,38 @@ fn ninety_nine_percent_of_a_problem_still_requires_a_header_hold() {
         };
         assert_eq!(receipt.status(), status);
         assert_eq!(receipt.advice().delay(), Some(Duration::from_secs(30)));
+    }
+}
+
+#[test]
+fn explicit_http11_selection_is_required_before_writing_a_request() {
+    // RFC 7301 §3.2. A missing selection and no common protocol are distinct outcomes.
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        for alpn in [Alpn::Absent, Alpn::Http2Only] {
+            let peer = MockServer::start_with_alpn(version, alpn).unwrap();
+            let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
+            let policy = routes(&peer.origin(), &limits());
+            let pinned = Pinned::new(vec![LOOPBACK]);
+            let connector =
+                HttpsTransport::new(policy.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
+            let error = run(connector, policy, limits()).unwrap_err();
+            let attempt = error.evidence.decisive_attempt().unwrap();
+            assert!(attempt.handed_off() && attempt.settled && attempt.status.is_none());
+            let event = peer.wait_done(id, TIMEOUT).unwrap();
+            assert_eq!(event.request_bytes, 0);
+            assert!(!event.request);
+            if alpn == Alpn::Http2Only {
+                assert_eq!(event.outcome, PeerOutcome::TlsFailed);
+                assert!(event.tls.is_none());
+            } else {
+                assert_eq!(error.kind, FailureKind::PolicyDenied);
+                assert_eq!(event.outcome, PeerOutcome::Disconnected);
+                assert_eq!(event.tls, Some(version));
+            }
+            assert_eq!(pinned.calls.load(SeqCst), 1);
+            let journal = peer.shutdown().unwrap();
+            assert_eq!((journal.connections, journal.requests), (1, 0));
+        }
     }
 }
 
