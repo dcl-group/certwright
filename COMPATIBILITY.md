@@ -13,7 +13,10 @@ scripted peer do not establish interoperability with a provider.
 
 [Directory discovery](dev/certwright/tests/discovery.rs) exercises an unsigned GET with an injected
 transport. [Response checks](dev/certwright/tests/protocol.rs) cover metadata and error handling
-with synthetic inputs. They establish no support for a CA or profile.
+with synthetic inputs. [Loopback HTTPS checks](dev/certwright/tests/https/directory.rs) confirm the
+same cache, metadata, problem size and hold behavior through the bundled connector. The
+[negotiation tests](dev/certwright/tests/https.rs) cover both supported TLS versions and reject
+missing or incompatible ALPN. These checks establish no support for a CA or profile.
 
 ## Initial restrictions
 

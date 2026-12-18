@@ -25,6 +25,8 @@ use tokio::{net::TcpSocket, runtime::Builder};
 mod cancellation;
 #[path = "https/connection.rs"]
 mod connection;
+#[path = "https/directory.rs"]
+mod directory;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 const TARGET: &str = "/directory?x=%2F&x=%2f&y=";
