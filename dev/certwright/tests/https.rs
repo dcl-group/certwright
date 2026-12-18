@@ -27,6 +27,8 @@ mod cancellation;
 mod connection;
 #[path = "https/directory.rs"]
 mod directory;
+#[path = "support/directory_cases.rs"]
+mod directory_cases;
 #[path = "https/suspension.rs"]
 mod suspension;
 

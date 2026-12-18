@@ -88,3 +88,5 @@
   Preserved original text and opaque query bytes.
 - Clarified permit lifetime limits and tested on-time validation followed by a late settlement, with
   and without cancellation.
+- Replayed changes to the optional revocation and renewal endpoints and escaped UTF-8 profile names
+  through both public transports.

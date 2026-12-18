@@ -22,6 +22,9 @@ use certwright::{
     VolatileObserver,
 };
 
+#[path = "support/directory_cases.rs"]
+mod directory_cases;
+
 const SECOND: Duration = Duration::from_secs(1);
 const MARKER: &str = "private-MARKER";
 const URL: &str = "https://Ca.Example:443/directory?x=%2f&x=%2F&private-MARKER";
@@ -534,4 +537,19 @@ fn failed_bodies_keep_accepted_heads_attributable_at_a_shared_url() {
             assert_ne!(other.scope(), head.scope());
         }
     }
+}
+
+#[test]
+fn optional_endpoint_refreshes_and_escaped_profile_limits() {
+    let f = Fixture::new(FramingPolicy::NormalizedHttp1);
+    let cases = directory_cases::cases("https://ca.example");
+    for case in &cases {
+        f.script.push(Message {
+            body: case.body.clone(),
+            ..Message::directory("o")
+        });
+        let result = drive(f.fetch(case.id));
+        case.check(result, &f.client.cached_directory().unwrap().unwrap());
+    }
+    assert_eq!(f.script.counts(), (cases.len(), cases.len()));
 }

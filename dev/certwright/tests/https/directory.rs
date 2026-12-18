@@ -85,7 +85,14 @@ struct Fixture {
 
 impl Fixture {
     fn new(peer: &MockServer, limits: Limits) -> Self {
-        let policy = routes(&peer.origin(), &limits);
+        let mut policy = routes(&peer.origin(), &limits);
+        let target = policy.scope().directory().target().clone();
+        for purpose in [
+            certwright::Purpose::RevokeCert,
+            certwright::Purpose::RenewalInfo,
+        ] {
+            policy = policy.with_address(purpose, &target, LOOPBACK).unwrap();
+        }
         let pinned = Pinned::new(vec![LOOPBACK]);
         let inner =
             HttpsTransport::new(policy.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
@@ -283,4 +290,26 @@ fn error_caps_apply_before_application_reads_and_preserve_holds() {
     assert_eq!(*f.reads.grants.lock().unwrap(), [65_536]);
     let journal = peer.shutdown().unwrap();
     assert_eq!((journal.requests, journal.connections), (9, 9));
+}
+
+#[test]
+fn optional_endpoint_refreshes_and_escaped_profile_limits() {
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version).unwrap();
+        let f = Fixture::new(&peer, limits());
+        let cases = super::directory_cases::cases(&peer.origin());
+        for case in &cases {
+            let id = queue(&peer, &case.body);
+            let result = rt.block_on(f.fetch(case.id));
+            assert!(peer.wait_done(id, TIMEOUT).unwrap().request);
+            case.check(result, &f.client.cached_directory().unwrap().unwrap());
+        }
+        let journal = peer.shutdown().unwrap();
+        assert_eq!(
+            (journal.requests, journal.connections),
+            (cases.len(), cases.len())
+        );
+        assert_eq!(f.pinned.calls.load(SeqCst), cases.len());
+    }
 }
