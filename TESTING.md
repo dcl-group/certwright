@@ -60,7 +60,9 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    temporary directory outside the workspace. Check all targets and run tests there under both
    feature selections. Reject additional local packages and registry versions outside the workspace
    lock. Build and run a separate offline consumer against the extracted client with both
-   selections. The consumer must resolve without the mock or any path into the workspace.
+   selections. The consumer must resolve without the mock or any path into the workspace. Override
+   both Cargo output and intermediate build directories for each isolated build. A shared
+   intermediate directory can otherwise supply artifacts from a different source tree.
 5. Run each present offline example named `minimal`, `scheduler` or `restart` from the extracted
    crate with its declared required features. The script reports how many example targets exist. The
    client manifest reserves `examples/**` for these future files. A count of zero does not meet

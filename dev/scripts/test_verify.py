@@ -1,16 +1,18 @@
 """Exercise the dependency guard with real, offline Cargo metadata."""
 
 import json
+import os
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from verify import (
     CLIENT,
     MOCK,
+    isolated_build_env,
     verify_archive,
     verify_declarations,
     verify_lock,
@@ -118,6 +120,25 @@ class MockPolicy(unittest.TestCase):
             crate.addfile(tarfile.TarInfo("certwright-0.1.0/tests/peer.rs"))
         with self.assertRaisesRegex(ValueError, "Unexpected file"):
             verify_archive(archive, client, self.dev / "extracted", Mock(), set())
+
+    def test_isolate_outputs_and_intermediate_artifacts(self):
+        shared = self.dev.parent / "shared"
+        with patch.dict(
+            os.environ,
+            {
+                "CARGO_TARGET_DIR": str(shared / "target"),
+                "CARGO_BUILD_TARGET_DIR": str(shared / "alternative"),
+                "CARGO_BUILD_BUILD_DIR": str(shared / "build"),
+            },
+        ):
+            subprocess.run(
+                ["cargo", "check", "--quiet", "--offline"],
+                cwd=self.dev,
+                env=isolated_build_env(self.dev),
+                check=True,
+            )
+        self.assertTrue((self.dev / "target").is_dir())
+        self.assertFalse(shared.exists())
 
     def test_deny_policy_tracks_the_edge(self):
         packages = self.metadata(VALID)["packages"]

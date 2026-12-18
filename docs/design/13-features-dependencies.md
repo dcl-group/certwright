@@ -61,9 +61,10 @@ Version-specific exceptions cover ISC for the AWS-LC and certificate validation 
 for native and constant-time dependencies, and Unicode-3.0 for the identifier and IDNA tables. The
 workspace enforces version-specific exceptions against the active graph. Before adoption review SPDX
 expressions, native source and prebuilt object provenance, build scripts and notices. Repeat on each
-bump. The reviewed aws-lc-sys expression permits MIT in its final alternative, so no additional
-MIT-0 exception is needed. The workspace denies unused license exceptions. The package check
-enforces that policy.
+bump. The last group in the
+[aws-lc-sys 0.48.0 expression](https://github.com/aws/aws-lc-rs/blob/e322e42f8a70793b80699be5cfba8addb5ab66f1/aws-lc-sys/Cargo.toml#L9)
+allows Apache-2.0, ISC or MIT-0. Apache-2.0 satisfies that group. A separate group requires MIT. The
+workspace denies unused license exceptions. The package check enforces that policy.
 
 Reject ring, OpenSSL, native-tls and RustCrypto rsa. Fail on duplicate versions at the cryptography,
 DER and HTTP boundaries. Review other duplicates individually, including procedural macro tooling.

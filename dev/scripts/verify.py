@@ -54,6 +54,12 @@ def metadata(cargo, cwd, *flags, lock="--frozen"):
     return json.loads(cargo("metadata", lock, "--format-version=1", *flags, cwd=cwd, capture=True))
 
 
+def isolated_build_env(root):
+    # Cargo can place intermediate artifacts in a separate shared build directory.
+    target = str(root / "target")
+    return {**os.environ, "CARGO_TARGET_DIR": target, "CARGO_BUILD_BUILD_DIR": target}
+
+
 def verify_declarations(packages, workspace=None):
     """Reject alternate sources and wildcards before fetching anything."""
     found = False
@@ -286,13 +292,11 @@ def main():
     toolchain = "+" + options.toolchain
 
     def cargo(*args, cwd=WORKSPACE, capture=False):
-        # A caller's shared build cache must not supply artifacts to extracted builds.
-        env = None if cwd == WORKSPACE else {**os.environ, "CARGO_TARGET_DIR": str(cwd / "target")}
         return subprocess.run(
             ["cargo", toolchain, *args],
             cwd=cwd,
             check=True,
-            env=env,
+            env=None if cwd == WORKSPACE else isolated_build_env(cwd),
             stdout=subprocess.PIPE if capture else None,
         ).stdout
 
