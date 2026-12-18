@@ -134,6 +134,11 @@ fn bodyless_metadata_does_not_read_admit_or_wait_for_socket_close() {
                 assert_eq!(response.status(), status);
                 // Even forbidden 204 fields reach the shared projection for a refusal receipt.
                 assert_eq!(response.headers().len(), usize::from(!field.is_empty()));
+                {
+                    let state = trace.lock().unwrap();
+                    assert!(!state.dropped, "{method:?} {status}");
+                    assert_eq!(state.shutdown_polls, 0, "{method:?} {status}");
+                }
                 drop(response);
                 let state = trace.lock().unwrap();
                 assert_eq!(state.delivered, wire.len());

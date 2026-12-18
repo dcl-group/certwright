@@ -381,9 +381,11 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             .open(received, utc, &client.routing, &client.limits)
             .map_err(AdapterError::transport_kind)?;
         let (head, stream, kind) = match opened {
-            Opened::Head(head, stream) => {
-                (Receipt::Headers(head), stream, ObservationKind::Headers)
-            }
+            Opened::Head(head, body, limits) => (
+                Receipt::Headers(head),
+                Some((body, limits)),
+                ObservationKind::Headers,
+            ),
             Opened::FramingRefused(head) => (
                 Receipt::FramingRefused(head),
                 None,
@@ -415,7 +417,9 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
         if !permitted {
             return Err(FailureKind::InvalidResponse);
         }
-        let (body, limits) = stream.ok_or(FailureKind::InvalidResponse)?;
+        let Some((body, Some(limits))) = stream else {
+            return Err(FailureKind::InvalidResponse);
+        };
         let bytes = self.read(deadline, body, limits).await?;
         attempt.summary.stage = Stage::BodyComplete;
         attempt.summary.body_bytes = Some(bytes.len());

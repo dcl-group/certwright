@@ -61,6 +61,14 @@ independent of Tokio.
 [Document the runtime preconditions](13-features-dependencies.md#132-candidates-for-the-first-implementation)
 alongside the bundled adapters.
 
+The exchange wrapper owns the transport until header observation finishes. Granting body access is a
+separate decision. Tying the socket to an optional grant could release a bodyless connection before
+the journal acknowledged its status. The bundled connector uses
+[`poll_without_shutdown`](https://docs.rs/hyper/1.13.1/hyper/client/conn/http1/struct.Connection.html#method.poll_without_shutdown)
+and retains the completed driver without polling it again. The cost is one live transport owner and
+slot for the bounded observation interval. A refused head can still close immediately. A custom
+connector must hold the same boundary during migration.
+
 ## 16.2 Version and release discipline
 
 Both packages inherit the repository URL for `dcl-group/certwright` on GitHub. The intended

@@ -27,6 +27,8 @@ mod cancellation;
 mod connection;
 #[path = "https/directory.rs"]
 mod directory;
+#[path = "https/suspension.rs"]
+mod suspension;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 const TARGET: &str = "/directory?x=%2F&x=%2f&y=";

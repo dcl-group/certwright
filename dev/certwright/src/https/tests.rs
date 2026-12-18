@@ -59,6 +59,7 @@ struct Trace {
     last_read_turn: usize,
     flushed: bool,
     dropped: bool,
+    shutdown_polls: usize,
     stop: Option<AdapterError>,
     admitted: bool,
 }
@@ -211,6 +212,8 @@ impl AsyncWrite for Peer {
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let mut state = self.trace.lock().unwrap();
+        state.shutdown_polls = state.shutdown_polls.checked_add(1).unwrap();
         Poll::Ready(Ok(()))
     }
 }

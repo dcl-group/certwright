@@ -50,7 +50,8 @@ pub trait Transport: Send + Sync {
 
     /// Resumes the body only after the observer's acknowledgment. Check every frame before
     /// extending storage, consume the whole message and return [`BodyLimits::finish`].
-    /// Dropping this future must release the stream and stop its driver.
+    /// Bound work in each poll. Yield to the wrapper between network turns so it can recheck
+    /// cancellation and the deadline. Dropping this future must release the stream and driver.
     ///
     /// # Errors
     ///
@@ -191,8 +192,9 @@ impl Dispatched<'_> {
     /// and suspended stream to this handoff. Preserve duplicate fields individually. The decoder
     /// remains responsible for validating informational heads, versions and cumulative input.
     ///
-    /// A bodyless or refused response drops the stream here. A framing violation can still
-    /// produce a hold. Supply no body bytes to the application before [`Transport::read`].
+    /// A refusal drops the stream here. Keep ownership of any accepted head, including a
+    /// bodyless response, until the observer completes. A framing violation can still produce
+    /// a hold. Supply no body bytes to the application before [`Transport::read`].
     ///
     /// # Errors
     ///
@@ -225,14 +227,17 @@ impl Dispatched<'_> {
                 } else {
                     self.body_limit()
                 };
-                let stream = match framing {
-                    Framing::Fixed(len) if len <= cap => {
-                        Some((body, BodyLimits::new(cap, Some(len))))
-                    }
-                    Framing::Stream if cap != 0 => Some((body, BodyLimits::new(cap, None))),
+                let limits = match framing {
+                    Framing::Fixed(len) if len <= cap => Some(BodyLimits::new(cap, Some(len))),
+                    Framing::Stream if cap != 0 => Some(BodyLimits::new(cap, None)),
                     _ => None,
                 };
-                Some(Head { fields, stream })
+                // Owning an accepted stream is independent of permission to read it.
+                Some(Head {
+                    fields,
+                    body,
+                    limits,
+                })
             }
         };
         Ok(Received {
@@ -297,7 +302,8 @@ fn check_status(status: u16) -> AdapterResult<()> {
 
 struct Head<B> {
     fields: ResponseFields,
-    stream: Option<(B, BodyLimits)>,
+    body: B,
+    limits: Option<BodyLimits>,
 }
 
 /// A final response bound to one dispatch, including possible framing refusal.
@@ -431,7 +437,7 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock>(
 }
 
 pub(crate) enum Opened<B> {
-    Head(ReceiptMetadata, Option<(B, BodyLimits)>),
+    Head(ReceiptMetadata, B, Option<BodyLimits>),
     FramingRefused(RefusalReceipt),
 }
 
@@ -468,7 +474,7 @@ impl ResponseKey {
             target.clone(),
             info,
         );
-        Ok(Opened::Head(metadata, head.stream))
+        Ok(Opened::Head(metadata, head.body, head.limits))
     }
 }
 

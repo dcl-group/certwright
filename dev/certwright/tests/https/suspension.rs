@@ -1,0 +1,153 @@
+//! Accepted heads without read grants must retain transport ownership through observation.
+
+use std::{
+    future::poll_fn,
+    pin::pin,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    task::{Poll, Waker},
+    time::Duration,
+};
+
+use certwright::{
+    AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, Client,
+    CloseRequest, CorrelationToken, Dispatch, DispatchRequest, FailureKind, HttpsTransport,
+    JournalId, NeverCancel, Observation, ObservationKind, Observer, OperationContext, OperationId,
+    ProductVersion, Settlement, TokioClock, TransportIdentity, UnsentProof, VolatileObserver,
+};
+use certwright_mock::{MockError, MockServer, Outcome, TlsVersion};
+use tokio::runtime::Builder;
+
+use super::{LOOPBACK, Pinned, TIMEOUT, limits, routes, script};
+
+struct Paused<'a> {
+    inner: VolatileObserver,
+    waiter: &'a Mutex<Option<Waker>>,
+    released: &'a AtomicBool,
+}
+
+impl Observer for Paused<'_> {
+    fn namespace(&self) -> JournalId {
+        self.inner.namespace()
+    }
+
+    async fn allocate(&self, request: AllocationRequest<'_>) -> AdapterResult<Allocation> {
+        self.inner.allocate(request).await
+    }
+
+    async fn admit<'a>(&self, request: AdmissionRequest<'a>) -> AdapterResult<Admission<'a>> {
+        self.inner.admit(request).await
+    }
+
+    async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
+        self.inner.dispatch(request).await
+    }
+
+    async fn close_unsent(&self, request: CloseRequest<'_>) -> AdapterResult<UnsentProof> {
+        self.inner.close_unsent(request).await
+    }
+
+    async fn observe(&self, event: Observation<'_>) -> AdapterResult<()> {
+        assert_eq!(event.kind(), ObservationKind::Headers);
+        self.inner.observe(event).await?;
+        poll_fn(|cx| {
+            let mut slot = self.waiter.lock().unwrap();
+            if self.released.load(SeqCst) {
+                Poll::Ready(())
+            } else {
+                *slot = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await;
+        Ok(())
+    }
+
+    async fn settle(&self, request: Settlement<'_>) -> AdapterResult<()> {
+        assert!(self.released.load(SeqCst));
+        assert!(request.attempt().body_bytes.is_none());
+        self.inner.settle(request).await
+    }
+}
+
+#[test]
+fn the_peer_observes_closure_only_after_acknowledgment_even_without_a_body_grant() {
+    // RFC 9112 §6.3 and design §4.5. No response body or TLS close is sent by this peer.
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version).unwrap();
+        for head in [
+            "HTTP/1.1 204 No Content\r\n\r\n",
+            "HTTP/1.1 304 Not Modified\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 65537\r\n\r\n",
+        ] {
+            let id = peer
+                .enqueue(script(&peer, head.as_bytes(), b"").await_client_close())
+                .unwrap();
+            let policy = routes(&peer.origin(), &limits());
+            let transport = HttpsTransport::new(
+                policy.clone(),
+                Pinned::new(vec![LOOPBACK]),
+                &[peer.root_der()],
+            )
+            .unwrap();
+            let released = AtomicBool::new(false);
+            let waiter = Mutex::new(None);
+            let observer = Paused {
+                inner: VolatileObserver::new(
+                    JournalId::new([2; 16]).unwrap(),
+                    policy.scope().clone(),
+                ),
+                waiter: &waiter,
+                released: &released,
+            };
+            let identity = TransportIdentity::new(
+                ProductVersion::new("hyper/1.13.1").unwrap(),
+                Some(ProductVersion::new("socket-tests/1").unwrap()),
+            );
+            let client = Client::new(
+                transport,
+                observer,
+                TokioClock::new(),
+                limits(),
+                policy,
+                identity,
+            );
+            let op = OperationContext {
+                scope: client.scope(),
+                operation: OperationId::new([3; 16]).unwrap(),
+                correlation: &CorrelationToken::new("suspension").unwrap(),
+                deadline: client.deadline_after(TIMEOUT).unwrap(),
+                cancellation: &NeverCancel,
+                attempt_limit: 1,
+                commit_timeout: TIMEOUT,
+            };
+            let mut work = pin!(client.directory(&op, client.scope().directory()));
+            rt.block_on(poll_fn(|cx| {
+                assert!(work.as_mut().poll(cx).is_pending());
+                if waiter.lock().unwrap().is_some() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }));
+            assert_eq!(
+                peer.wait_done(id, Duration::from_millis(50)),
+                Err(MockError::Timeout)
+            );
+            released.store(true, SeqCst);
+            let waker = waiter.lock().unwrap().take().unwrap();
+            waker.wake();
+            let failure = rt.block_on(work).unwrap_err();
+            assert_eq!(failure.kind, FailureKind::InvalidResponse);
+            assert!(failure.evidence.decisive_attempt().unwrap().settled);
+            let event = peer.wait_done(id, TIMEOUT).unwrap();
+            assert_eq!(event.outcome, Outcome::ClientClosed);
+            assert_eq!(event.body_bytes, 0);
+        }
+        let journal = peer.shutdown().unwrap();
+        assert_eq!((journal.requests, journal.connections), (3, 3));
+    }
+}

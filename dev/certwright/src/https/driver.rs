@@ -28,7 +28,14 @@ use super::input::Input;
 const MIN_BUFFER: usize = 8_192;
 
 type Payload = Full<Bytes>;
-type Connection = Pin<Box<dyn Future<Output = hyper::Result<()>> + Send>>;
+type Pump = dyn FnMut(&mut Context<'_>) -> Poll<hyper::Result<()>> + Send;
+
+// Keep the completed connection (including its I/O) alive until the response owner drops it.
+// Hyper may finish a bodyless message in the same poll that publishes its head.
+struct Connection {
+    poll: Box<Pump>,
+    done: bool,
+}
 
 /// A suspended response, single-use sender and connection driver.
 ///
@@ -37,7 +44,7 @@ type Connection = Pin<Box<dyn Future<Output = hyper::Result<()>> + Send>>;
 pub struct HttpsBody {
     incoming: Incoming,
     _sender: http1::SendRequest<Payload>,
-    driver: Option<Connection>,
+    driver: Connection,
     input: Arc<Input>,
     close_delimited: bool,
 }
@@ -98,7 +105,7 @@ pub(super) async fn send<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut sender, connection) = http1::Builder::new()
+    let (mut sender, mut connection) = http1::Builder::new()
         .max_headers(input.limits.header_fields())
         .max_header_size(input.limits.header_bytes())
         .max_buf_size(input.limits.header_bytes().max(MIN_BUFFER))
@@ -113,7 +120,10 @@ where
     ext::on_informational(&mut wire, move |reply| {
         heads.interim(reply.version(), reply.headers());
     });
-    let mut driver: Option<Connection> = Some(Box::pin(connection));
+    let mut driver = Connection {
+        poll: Box::new(move |cx| connection.poll_without_shutdown(cx)),
+        done: false,
+    };
     let response = {
         let mut channel = pin!(sender.send_request(wire));
         poll_fn(|cx| {
@@ -160,26 +170,24 @@ where
 // another turn can fail for exhausted credit.
 fn poll_channel<R>(
     cx: &mut Context<'_>,
-    driver: &mut Option<Connection>,
+    driver: &mut Connection,
     mut channel: impl FnMut(&mut Context<'_>) -> Poll<R>,
     before_turn: impl FnOnce() -> AdapterResult<bool>,
 ) -> Poll<AdapterResult<R>> {
     if let Poll::Ready(value) = channel(cx) {
         return Poll::Ready(Ok(value));
     }
-    let Some(connection) = driver else {
+    if driver.done {
         return Poll::Ready(Err(AdapterError::InvalidResponse));
-    };
+    }
     if !before_turn()? {
         cx.waker().wake_by_ref();
         return Poll::Pending;
     }
-    if connection.as_mut().poll(cx).is_ready() {
-        *driver = None;
-    }
+    driver.done = (driver.poll)(cx).is_ready();
     match channel(cx) {
         Poll::Ready(value) => Poll::Ready(Ok(value)),
-        Poll::Pending if driver.is_none() => Poll::Ready(Err(AdapterError::InvalidResponse)),
+        Poll::Pending if driver.done => Poll::Ready(Err(AdapterError::InvalidResponse)),
         Poll::Pending => Poll::Pending,
     }
 }

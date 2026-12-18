@@ -419,3 +419,43 @@ fn a_stricter_connector_can_keep_delay_evidence_but_never_override_a_discard() {
         f.idle();
     }
 }
+
+#[test]
+fn suppressed_bodies_keep_ownership_until_header_acknowledgment() {
+    const OVERSIZE: &[(&str, &[u8])] = &[
+        ("Content-Type", b"application/json"),
+        ("Content-Length", b"65537"),
+    ];
+    for (method, status, fields) in [
+        (Method::Head, 200, Reply::OK.fields),
+        (Method::Head, 204, Reply::OK.fields),
+        (Method::Head, 304, Reply::OK.fields),
+        (Method::Get, 204, Reply::OK.fields),
+        (Method::Get, 304, Reply::OK.fields),
+        (Method::Get, 200, OVERSIZE),
+    ] {
+        for cut in [Before(Headers), Committed(Headers)] {
+            let f = Fixture::new(Script {
+                pause: Some(cut),
+                reply: Reply {
+                    status,
+                    fields,
+                    ..Reply::OK
+                },
+                ..Script::default()
+            });
+            let mut work = pin!(f.run(method));
+            assert!(poll(work.as_mut()).is_pending());
+            assert_eq!(f.control.count(Event::DriverDropped), 0);
+            assert_eq!(f.control.count(Event::Body), 0);
+            f.control.release();
+            let failure = drive(work).unwrap_err();
+            let attempt = failure.evidence.decisive_attempt().unwrap();
+            assert!(attempt.headers_recorded && attempt.settled);
+            assert!(attempt.body_bytes.is_none());
+            assert_eq!(f.control.count(Event::DriverDropped), 1);
+            assert_eq!(f.control.count(Event::Body), 0);
+            f.idle();
+        }
+    }
+}

@@ -395,14 +395,16 @@ small caller caps, respect the library's minimum buffer size and lower the I/O a
    callback cannot stop Hyper from processing more bytes already buffered. Check the flag before
    more reads and before exposing a final head, even when the final response arrived in the same
    read. Reject 101 separately.
-4. Hold the connection while the observer commits. For HEAD, 204 or 304, close after observing the
-   final head without resuming the driver, increasing either credit or polling a body. For an
-   accepted response permitted to carry a body, resume within the [phase limits](#43-bounds). Raise
-   total plaintext credit to H + B + 64 KiB measured from the first byte. Count coalesced bytes
-   once. Enforce B separately on declared length and every delivered data frame before storage or
-   parsing. A frame crossing B fails and consumes the remaining grant. Bound wire work even for tiny
-   chunks, extensions and empty data. This policy specifies total bytes, without claiming exact
-   chunk counts or exact overhead measurements from a decoded stream.
+4. Hold the connection while the observer commits. For HEAD, 204, 304 or an accepted head with a
+   suppressed body, retain the suspended owner even when no read grant is possible. Close after
+   observing the final head without resuming the driver, increasing either credit or polling a body.
+   A failed header commit or hard drop also releases the owner. For an accepted response permitted
+   to carry a body, resume within the [phase limits](#43-bounds). Raise total plaintext credit to
+   H + B + 64 KiB measured from the first byte. Count coalesced bytes once. Enforce B separately on
+   declared length and every delivered data frame before storage or parsing. A frame crossing B
+   fails and consumes the remaining grant. Bound wire work even for tiny chunks, extensions and
+   empty data. This policy specifies total bytes, without claiming exact chunk counts or exact
+   overhead measurements from a decoded stream.
 
 The bundled connector drains ready channel events and polls the connection at most once per body
 poll. Permit one successful plaintext read per turn. Return to the client's cancellation and

@@ -76,3 +76,5 @@
   for new work when the journal cannot supply the lost advice.
 - Added an offline consumer that runs the mock integration suites against the extracted server
   package on both toolchains.
+- Retained accepted connections through the header acknowledgment even for a bodyless or oversized
+  response. Kept their read grants closed.
