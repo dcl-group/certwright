@@ -1,0 +1,501 @@
+//! Interrupt each side of the commit boundary, including the debit before transport handoff.
+
+use std::{pin::pin, sync::atomic::Ordering::SeqCst};
+
+use crate::{Certainty, FailureKind, Method, Stage};
+
+use super::{
+    COMMIT, EXCHANGE, Event, Fixture, Policy, Reply, SECOND, Script, Transaction, drive, poll,
+};
+
+use Event::{Acknowledged, Before, Committed};
+use Transaction::{Admit, Allocate, BodyLimit, Close, Dispatch, Headers, Refusal, Settle};
+
+const COMMITS: [Transaction; 8] = [
+    Allocate, Admit, Close, Dispatch, Headers, Refusal, BodyLimit, Settle,
+];
+
+fn script_for(tx: Transaction) -> Script {
+    match tx {
+        Close => Script {
+            policy: Policy::Deny,
+            ..Script::default()
+        },
+        Refusal => Script {
+            reply: Reply::REFUSED,
+            ..Script::default()
+        },
+        BodyLimit => Script {
+            reply: Reply::PROBLEM,
+            ..Script::default()
+        },
+        _ => Script::default(),
+    }
+}
+
+#[test]
+fn one_slot_orders_every_commit_and_drops_the_driver_before_settlement() {
+    let f = Fixture::new(Script::default());
+    let result = drive(f.run(Method::Post)).unwrap();
+    let attempt = result.evidence.decisive_attempt().unwrap();
+    assert!(!result.evidence.cancellation_requested);
+    assert_eq!(attempt.effect, Certainty::Confirmed);
+    assert_eq!(attempt.stage, Stage::Validated);
+    assert!(attempt.headers_recorded && attempt.settled);
+    assert_eq!(
+        f.control.trace(),
+        [
+            Before(Allocate),
+            Committed(Allocate),
+            Acknowledged(Allocate),
+            Before(Admit),
+            Committed(Admit),
+            Acknowledged(Admit),
+            Before(Dispatch),
+            Event::Debit,
+            Committed(Dispatch),
+            Acknowledged(Dispatch),
+            Event::Start,
+            Event::Write,
+            Event::Head,
+            Before(Headers),
+            Committed(Headers),
+            Acknowledged(Headers),
+            Event::Body,
+            Event::Delivered,
+            Event::DriverDropped,
+            Before(Settle),
+            Committed(Settle),
+            Acknowledged(Settle),
+        ]
+    );
+    f.idle();
+}
+
+#[test]
+fn hard_drop_at_each_commit_keeps_exactly_the_committed_prefix() {
+    for tx in COMMITS {
+        for cut in [Before(tx), Committed(tx)] {
+            let f = Fixture::new(Script {
+                pause: Some(cut),
+                ..script_for(tx)
+            });
+            let mut work = Box::pin(f.run(Method::Post));
+            assert!(poll(work.as_mut()).is_pending());
+            let expected = f.control.trace();
+            assert_eq!(expected.last(), Some(&cut));
+            assert_eq!(
+                f.control.count(Committed(tx)),
+                usize::from(cut == Committed(tx))
+            );
+            assert_eq!(f.control.count(Acknowledged(tx)), 0);
+            let debited =
+                matches!(tx, Headers | Refusal | BodyLimit | Settle) || cut == Committed(Dispatch);
+            assert_eq!(f.control.count(Event::Debit), usize::from(debited));
+            if tx == Dispatch {
+                assert_eq!(f.control.count(Event::Start), 0);
+            }
+            if tx == Headers {
+                assert_eq!(f.control.count(Event::Body), 0);
+                assert_eq!(f.control.count(Event::DriverDropped), 0);
+            }
+            drop(work);
+            f.control.release();
+            f.control.cancel();
+            f.control.advance_to(COMMIT);
+            // The only permitted destructor action is synchronous resource cleanup.
+            let mut after = f.control.trace();
+            if tx == Headers {
+                assert_eq!(after.pop(), Some(Event::DriverDropped));
+            }
+            assert_eq!(after, expected);
+            f.idle();
+        }
+    }
+}
+
+#[test]
+fn each_commit_has_its_own_timeout_and_observer_failure_wins_over_a_stop() {
+    for tx in COMMITS {
+        for cut in [Before(tx), Committed(tx)] {
+            for timeout in [false, true] {
+                let f = Fixture::new(Script {
+                    pause: Some(cut),
+                    fail: (!timeout).then_some(cut),
+                    ..script_for(tx)
+                });
+                let mut work = pin!(f.run(Method::Post));
+                assert!(poll(work.as_mut()).is_pending());
+                f.control.cancel();
+                assert!(poll(work.as_mut()).is_pending());
+                if timeout {
+                    f.control.advance_to(COMMIT);
+                } else {
+                    f.control.release();
+                }
+                let failure = drive(work).unwrap_err();
+                assert_eq!(failure.kind, FailureKind::Observer, "{cut:?}");
+                assert!(failure.evidence.cancellation_requested, "{cut:?}");
+                assert_eq!(f.control.count(Before(tx)), 1);
+                assert_eq!(
+                    f.control.count(Committed(tx)),
+                    usize::from(cut == Committed(tx))
+                );
+                assert_eq!(f.control.count(Acknowledged(tx)), 0);
+                let effect = match tx {
+                    Allocate | Admit | Close => Certainty::Unsent,
+                    Dispatch | Headers | Refusal | BodyLimit => Certainty::Unknown,
+                    Settle => Certainty::Confirmed,
+                };
+                assert_eq!(failure.effect, effect);
+                if matches!(tx, Allocate | Admit | Dispatch | Close) {
+                    assert_eq!(f.control.count(Event::Start), 0);
+                    assert_eq!(f.control.count(Before(Settle)), 0);
+                } else {
+                    let a = failure.evidence.decisive_attempt().unwrap();
+                    assert!(a.dispatched() && a.handed_off());
+                    assert_eq!(a.settled, tx != Settle);
+                    assert_eq!(a.headers_recorded, matches!(tx, BodyLimit | Settle));
+                    assert!(!a.body_limit_recorded);
+                    assert_eq!(a.body_bytes.is_some(), matches!(tx, BodyLimit | Settle));
+                    assert_eq!(f.control.count(Before(Settle)), 1);
+                    if tx == BodyLimit {
+                        assert!(failure.problem.unwrap().is_rate_limited(403));
+                    }
+                }
+                f.idle();
+            }
+        }
+    }
+}
+
+#[test]
+fn cooperative_stop_and_deadline_wait_for_the_active_transaction_only() {
+    for tx in COMMITS {
+        for cut in [Before(tx), Committed(tx)] {
+            for cancel in [false, true] {
+                let f = Fixture::new(Script {
+                    pause: Some(cut),
+                    timeout: Some(SECOND),
+                    ..script_for(tx)
+                });
+                let mut work = pin!(f.run(Method::Post));
+                assert!(poll(work.as_mut()).is_pending());
+                let prior = f.control.trace();
+                let kind = if cancel {
+                    f.control.cancel();
+                    FailureKind::Cancelled
+                } else {
+                    f.control.advance_to(SECOND);
+                    FailureKind::Deadline
+                };
+                assert!(poll(work.as_mut()).is_pending());
+                assert_eq!(f.control.trace(), prior);
+                f.control.release();
+                let failure = drive(work).unwrap_err();
+                assert_eq!(failure.kind, kind, "{cut:?}");
+                assert_eq!(failure.evidence.cancellation_requested, cancel, "{cut:?}");
+                assert_eq!(f.control.count(Acknowledged(tx)), 1);
+                let attempt = failure.evidence.decisive_attempt().unwrap();
+                let (stage, effect) = match tx {
+                    Allocate | Close => (Stage::Allocated, Certainty::Unsent),
+                    Admit => (Stage::Admitted, Certainty::Unsent),
+                    Dispatch if cut == Before(tx) => (Stage::Admitted, Certainty::Unsent),
+                    Dispatch => (Stage::Dispatched, Certainty::Unsent),
+                    Headers | Refusal => (Stage::Headers, Certainty::Unknown),
+                    BodyLimit => (Stage::BodyComplete, Certainty::Unknown),
+                    Settle => (Stage::Validated, Certainty::Confirmed),
+                };
+                assert_eq!((failure.stage, failure.effect), (stage, effect));
+                assert_eq!(attempt.body_limit_recorded, tx == BodyLimit);
+                assert_eq!(
+                    f.control.count(Event::Debit),
+                    usize::from(attempt.dispatched())
+                );
+                assert_eq!(
+                    f.control.count(Event::Fence),
+                    usize::from(!attempt.dispatched())
+                );
+                assert_eq!(
+                    f.control.count(Event::Start),
+                    usize::from(attempt.handed_off())
+                );
+                assert_eq!(
+                    f.control.count(Event::NoHandoff),
+                    usize::from(cut == Committed(Dispatch))
+                );
+                assert_eq!(
+                    f.control.count(Event::Body),
+                    usize::from(matches!(tx, BodyLimit | Settle))
+                );
+                assert_eq!(attempt.settled, attempt.dispatched());
+                assert_eq!(
+                    f.control.count(Committed(Settle)),
+                    usize::from(attempt.dispatched())
+                );
+                f.idle();
+            }
+        }
+    }
+}
+
+#[test]
+fn lost_no_handoff_settlement_never_proves_unsent_even_after_local_commit() {
+    for cut in [Before(Settle), Committed(Settle)] {
+        for timeout in [false, true] {
+            for method in [Method::Post, Method::Get] {
+                let f = Fixture::new(Script {
+                    stop: Some(Committed(Dispatch)),
+                    pause: Some(cut),
+                    fail: (!timeout).then_some(cut),
+                    ..Script::default()
+                });
+                let mut work = pin!(f.run(method));
+                assert!(poll(work.as_mut()).is_pending());
+                if timeout {
+                    f.control.advance_to(COMMIT);
+                } else {
+                    f.control.release();
+                }
+                let failure = drive(work).unwrap_err();
+                let effect = if method == Method::Post {
+                    Certainty::Unknown
+                } else {
+                    Certainty::NotApplicable
+                };
+                assert_eq!(
+                    (failure.kind, failure.stage, failure.effect),
+                    (FailureKind::Observer, Stage::Dispatched, effect)
+                );
+                let a = failure.evidence.decisive_attempt().unwrap();
+                assert!(a.dispatched() && !a.handed_off() && !a.settled);
+                assert_eq!(
+                    f.control.count(Event::NoHandoff),
+                    usize::from(cut == Committed(Settle))
+                );
+                let expected = (cut == Committed(Settle)).then_some((
+                    Stage::Dispatched,
+                    effect,
+                    Some(FailureKind::Cancelled),
+                ));
+                assert_eq!(*f.control.settlement.lock().unwrap(), expected);
+                assert_eq!(f.control.count(Event::Debit), 1);
+                assert_eq!(f.control.count(Event::Start), 0);
+                assert_eq!(f.control.count(Event::Fence), 0);
+                f.idle();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stop_inside_a_ready_poll_cannot_erase_a_head_or_decisive_body() {
+    for stop in [Event::Head, Event::Delivered] {
+        let f = Fixture::new(Script {
+            stop: Some(stop),
+            reply: Reply::PROBLEM,
+            ..Script::default()
+        });
+        let failure = drive(f.run(Method::Get)).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Cancelled);
+        let a = failure.evidence.decisive_attempt().unwrap();
+        assert_eq!(a.effect, Certainty::NotApplicable);
+        assert!(a.headers_recorded && a.settled);
+        assert_eq!(a.status, Some(403));
+        let complete = stop == Event::Delivered;
+        assert_eq!(a.body_limit_recorded, complete);
+        assert_eq!(failure.problem.is_some(), complete);
+        assert_eq!(f.control.count(Event::Hold), usize::from(complete));
+        assert_eq!(f.control.count(Event::Body), usize::from(complete));
+        f.idle();
+    }
+}
+
+#[test]
+fn driver_drops_without_new_work_on_timeout_cancellation_or_hard_drop() {
+    for cut in [Event::Start, Event::Write, Event::Head, Event::Delivered] {
+        for stop in [
+            None,
+            Some(FailureKind::Deadline),
+            Some(FailureKind::Cancelled),
+        ] {
+            let f = Fixture::new(Script {
+                pause: Some(cut),
+                ..Script::default()
+            });
+            let mut work = Box::pin(f.run(Method::Post));
+            assert!(poll(work.as_mut()).is_pending());
+            assert_eq!(f.control.count(Event::DriverDropped), 0);
+            if let Some(kind) = stop {
+                if kind == FailureKind::Deadline {
+                    f.control.advance_to(EXCHANGE);
+                } else {
+                    f.control.cancel();
+                }
+                let failure = drive(work).unwrap_err();
+                assert_eq!((failure.kind, failure.effect), (kind, Certainty::Unknown));
+                let a = failure.evidence.decisive_attempt().unwrap();
+                assert!(a.handed_off() && a.settled);
+                assert_eq!(a.headers_recorded, cut == Event::Delivered);
+                assert_eq!(a.status.is_some(), cut == Event::Delivered);
+                assert!(a.body_bytes.is_none());
+            } else {
+                drop(work);
+                assert_eq!(f.control.count(Before(Settle)), 0);
+            }
+            f.control.release();
+            assert_eq!(
+                f.control.count(Event::Write),
+                usize::from(cut != Event::Start)
+            );
+            assert_eq!(f.control.count(Event::Debit), 1);
+            assert_eq!(f.control.count(Event::DriverDropped), 1);
+            f.idle();
+        }
+    }
+}
+
+#[test]
+fn a_permit_expires_in_its_own_domain_while_awaiting_admission_slot_or_dispatch() {
+    for cut in [Committed(Admit), Acknowledged(Admit), Before(Dispatch)] {
+        let f = Fixture::new(Script {
+            policy: Policy::ExpireAfter(SECOND),
+            pause: Some(cut),
+            ..Script::default()
+        });
+        let slot = (cut == Acknowledged(Admit)).then(|| drive(f.client.slots.acquire()).unwrap());
+        let mut work = pin!(f.run(Method::Post));
+        assert!(poll(work.as_mut()).is_pending());
+        assert_eq!(f.control.trace().last(), Some(&cut));
+        f.control.advance_to(SECOND);
+        f.control.release();
+        let failure = drive(work).unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.stage, failure.effect),
+            (
+                FailureKind::PermitExpired,
+                Stage::Admitted,
+                Certainty::Unsent
+            )
+        );
+        assert_eq!(f.control.count(Event::Fence), 1);
+        assert_eq!(f.control.count(Event::Start), 0);
+        assert_eq!(f.control.count(Event::Debit), 0);
+        drop(slot);
+        f.idle();
+    }
+}
+
+#[test]
+fn stale_generation_and_changed_capabilities_cannot_cross_the_dispatch_boundary() {
+    for cut in [Before(Dispatch), Committed(Dispatch)] {
+        let f = Fixture::new(Script {
+            pause: Some(cut),
+            ..Script::default()
+        });
+        let mut work = pin!(f.run(Method::Post));
+        assert!(poll(work.as_mut()).is_pending());
+        if cut == Before(Dispatch) {
+            f.control.stale.store(true, SeqCst);
+        } else {
+            f.control.unsupported.store(true, SeqCst);
+        }
+        f.control.release();
+        let failure = drive(work).unwrap_err();
+        let (kind, debit) = if cut == Before(Dispatch) {
+            (FailureKind::PolicyDenied, 0)
+        } else {
+            (FailureKind::Unsupported, 1)
+        };
+        assert_eq!((failure.kind, failure.effect), (kind, Certainty::Unsent));
+        assert_eq!(f.control.count(Event::Debit), debit);
+        assert_eq!(f.control.count(Event::NoHandoff), debit);
+        assert_eq!(f.control.count(Event::Start), 0);
+        f.idle();
+    }
+}
+
+#[test]
+fn separate_commit_timers_allow_longer_total_work_without_extending_the_exchange() {
+    let f = Fixture::new(Script {
+        reply: Reply::PROBLEM,
+        pause_commits: true,
+        ..Script::default()
+    });
+    let mut work = pin!(f.run(Method::Post));
+    let mut now = std::time::Duration::ZERO;
+    for tx in [Allocate, Admit, Dispatch, Headers, BodyLimit, Settle] {
+        assert!(poll(work.as_mut()).is_pending());
+        assert_eq!(f.control.trace().last(), Some(&Before(tx)));
+        let timers: Vec<_> = f
+            .control
+            .alarms
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(at, _)| *at)
+            .collect();
+        assert_eq!(timers, [now.checked_add(COMMIT).unwrap()]);
+        now = now
+            .checked_add(COMMIT.checked_sub(SECOND).unwrap())
+            .unwrap();
+        f.control.advance_to(now);
+        assert!(poll(work.as_mut()).is_pending());
+        f.control.release();
+    }
+    let failure = drive(work).unwrap_err();
+    assert_eq!(failure.kind, FailureKind::RateLimited);
+    assert!(failure.evidence.decisive_attempt().unwrap().settled);
+    assert_eq!(f.control.count(Event::Hold), 1);
+    f.idle();
+}
+
+#[test]
+fn a_stop_while_queued_fences_only_the_waiter_and_keeps_the_occupied_slot() {
+    for cancel in [false, true] {
+        let f = Fixture::new(Script::default());
+        let active = drive(f.client.slots.acquire()).unwrap();
+        let mut work = pin!(f.run(Method::Post));
+        assert!(poll(work.as_mut()).is_pending());
+        assert_eq!(f.control.trace().last(), Some(&Acknowledged(Admit)));
+        let expected = if cancel {
+            f.control.cancel();
+            FailureKind::Cancelled
+        } else {
+            f.control.advance_to(super::OPERATION);
+            FailureKind::Deadline
+        };
+        let failure = drive(work).unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.stage, failure.effect),
+            (expected, Stage::Admitted, Certainty::Unsent)
+        );
+        assert_eq!(f.control.count(Event::Fence), 1);
+        assert_eq!(f.control.count(Before(Dispatch)), 0);
+        assert_eq!(f.control.count(Event::Start), 0);
+        assert!(poll(pin!(f.client.slots.acquire())).is_pending());
+        drop(active);
+        f.idle();
+    }
+}
+
+#[test]
+fn changed_transport_policy_cannot_resume_a_suspended_driver() {
+    let f = Fixture::new(Script {
+        pause: Some(Committed(Headers)),
+        ..Script::default()
+    });
+    let mut work = pin!(f.run(Method::Get));
+    assert!(poll(work.as_mut()).is_pending());
+    f.control.unsupported.store(true, SeqCst);
+    f.control.release();
+    let failure = drive(work).unwrap_err();
+    assert_eq!(
+        (failure.kind, failure.stage),
+        (FailureKind::Unsupported, Stage::Headers)
+    );
+    let a = failure.evidence.decisive_attempt().unwrap();
+    assert!(a.headers_recorded && a.settled);
+    assert_eq!(f.control.count(Event::Body), 0);
+    f.idle();
+}

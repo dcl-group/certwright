@@ -457,3 +457,6 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
         key.open(bytes).map_err(AdapterError::transport_kind)
     }
 }
+
+#[cfg(test)]
+mod tests;

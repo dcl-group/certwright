@@ -1,0 +1,337 @@
+//! Synthetic status and hold vectors for RFC 8555 §§6.6, 6.7 and 7.1.1, RFC 6585 §4,
+//! RFC 9110 §§10.2.3 and 15 and the local header barrier in design §§4.1 and 4.5.
+
+use std::{
+    pin::pin,
+    sync::atomic::Ordering::SeqCst,
+    time::{Duration, SystemTime},
+};
+
+use crate::{Certainty, FailureKind, Method, Receipt, RetryStatus, Stage};
+
+use super::{
+    COMPLETE, Event, Fixture, Policy, Reply, SECRET, Script, Transaction, delay, drive, poll,
+};
+
+use Event::{Acknowledged, Before, Committed};
+use Transaction::{BodyLimit, Close, Dispatch, Headers, Refusal, Settle};
+
+#[test]
+fn refusal_or_deferral_consumes_the_attempt_without_spending_credit() {
+    for (policy, stage, kind) in [
+        (Policy::Deny, Stage::Allocated, FailureKind::PolicyDenied),
+        (
+            Policy::Defer,
+            Stage::Allocated,
+            FailureKind::Deferred(delay()),
+        ),
+        (
+            Policy::DeferDispatch,
+            Stage::Admitted,
+            FailureKind::Deferred(delay()),
+        ),
+        (
+            Policy::Exhausted,
+            Stage::Admitted,
+            FailureKind::BudgetExhausted,
+        ),
+        (
+            Policy::Allowance(0),
+            Stage::Admitted,
+            FailureKind::BudgetExhausted,
+        ),
+    ] {
+        let f = Fixture::new(Script {
+            policy,
+            ..Script::default()
+        });
+        let failure = drive(f.run(Method::Post)).unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.stage, failure.effect),
+            (kind, stage, Certainty::Unsent)
+        );
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert!(!attempt.dispatched() && !attempt.handed_off() && !attempt.settled);
+        assert!(attempt.status.is_none() && attempt.metadata.is_none());
+        assert_eq!(
+            f.control.count(Before(Close)),
+            usize::from(stage == Stage::Allocated)
+        );
+        assert_eq!(
+            f.control.count(Before(Dispatch)),
+            usize::from(stage == Stage::Admitted)
+        );
+        assert_eq!(f.control.count(Event::Fence), 1);
+        assert_eq!(f.control.count(Event::Debit), 0);
+        assert_eq!(f.control.count(Event::Start), 0);
+        f.idle();
+    }
+}
+
+#[test]
+fn coalesced_body_stays_suspended_until_the_head_is_acknowledged() {
+    for cut in [Before(Headers), Committed(Headers)] {
+        let f = Fixture::new(Script {
+            pause: Some(cut),
+            reply: Reply::PROBLEM,
+            ..Script::default()
+        });
+        let mut work = pin!(f.run(Method::Get));
+        assert!(poll(work.as_mut()).is_pending());
+        let prior = f.control.trace();
+        for _ in 0..5 {
+            assert!(poll(work.as_mut()).is_pending());
+            assert_eq!(f.control.trace(), prior);
+        }
+        assert_eq!(f.control.count(Event::Head), 1);
+        assert_eq!(f.control.count(Event::Body), 0);
+        assert_eq!(f.control.count(Event::DriverDropped), 0);
+        f.control.advance_to(Duration::from_secs(3));
+        f.control.release();
+        let failure = drive(work).unwrap_err();
+        let a = failure.evidence.decisive_attempt().unwrap();
+        assert!(a.headers_recorded && a.body_limit_recorded && a.settled);
+        assert_eq!(failure.kind, FailureKind::RateLimited);
+        assert_eq!(f.control.count(Event::Body), 1);
+        assert_eq!(f.control.count(Acknowledged(BodyLimit)), 1);
+        assert_eq!(f.control.utc_reads.load(SeqCst), 1);
+        let receipt = a.metadata.as_ref().unwrap();
+        assert_eq!(receipt.observed_at(), SystemTime::UNIX_EPOCH);
+        assert_eq!(
+            receipt.advice().earliest(),
+            SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(17))
+        );
+        assert!(
+            !format!(
+                "{failure:#?} {:#?} {:#?}",
+                failure.evidence, failure.problem
+            )
+            .contains(SECRET)
+        );
+        f.idle();
+    }
+}
+
+#[test]
+fn body_limit_acknowledgment_precedes_settlement_and_return() {
+    for status in [403, 429, 503, 599] {
+        let f = Fixture::new(Script {
+            pause: Some(Committed(BodyLimit)),
+            reply: Reply {
+                status,
+                bytes: br#"{"type":"urn:ietf:params:acme:error:rateLimited"}"#,
+                ..Reply::PROBLEM
+            },
+            ..Script::default()
+        });
+        let mut work = pin!(f.run(Method::Get));
+        assert!(poll(work.as_mut()).is_pending());
+        assert_eq!(f.control.count(Event::Body), 1);
+        assert_eq!(f.control.count(Event::DriverDropped), 1);
+        assert_eq!(f.control.count(Before(Settle)), 0);
+        assert_eq!(
+            f.control.count(Event::Hold),
+            if matches!(status, 429 | 503) { 2 } else { 1 }
+        );
+        f.control.release();
+        let failure = drive(work).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::RateLimited);
+        assert!(failure.problem.unwrap().is_rate_limited(status));
+        assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        f.idle();
+    }
+}
+
+#[test]
+fn bad_nonce_subproblems_conflicts_and_malformed_json_do_not_authorize_actions() {
+    for (bytes, kind) in [
+        (br#"{"type":"urn:ietf:params:acme:error:badNonce"}"#.as_slice(), FailureKind::Acme),
+        (br#"{"type":"urn:x","subproblems":[{"type":"urn:ietf:params:acme:error:rateLimited"}]}"#, FailureKind::Acme),
+        (br#"{"type":"urn:ietf:params:acme:error:rateLimited","status":403}"#, FailureKind::Acme),
+        (br#"{"type":"urn:ietf:params:acme:error:rateLimited","t\u0079pe":"urn:x"}"#, FailureKind::InvalidResponse),
+        (br#"{"type":"urn:ietf:params:acme:error:rateLimited""#, FailureKind::InvalidResponse),
+    ] {
+        let f = Fixture::new(Script {
+            reply: Reply { status: 400, bytes, ..Reply::PROBLEM }, ..Script::default()
+        });
+        let failure = drive(f.run(Method::Post)).unwrap_err();
+        assert_eq!((failure.kind, failure.stage, failure.effect), (kind, Stage::BodyComplete, Certainty::Unknown));
+        assert_eq!(failure.problem.is_some(), kind == FailureKind::Acme);
+        assert_eq!(f.control.count(Event::Hold), 0);
+        assert_eq!(f.control.count(Event::Start), 1);
+        assert_eq!(f.control.count(Event::Debit), 1);
+        assert_eq!(f.control.count(Event::Write), 1);
+        f.idle();
+    }
+}
+
+#[test]
+fn framing_refusal_keeps_only_reliable_evidence_and_never_admits_a_body() {
+    for status in [429, 503] {
+        for refuse in [false, true] {
+            let f = Fixture::new(Script {
+                reply: Reply {
+                    status,
+                    refuse,
+                    fields: &[
+                        ("content-length", b"2"),
+                        ("content-length", b"2"),
+                        ("retry-after", b"19"),
+                        ("location", b"/private-marker"),
+                        ("replay-nonce", b"private-marker"),
+                    ],
+                    ..Reply::OK
+                },
+                ..Script::default()
+            });
+            let failure = drive(f.run(Method::Get)).unwrap_err();
+            assert_eq!(
+                (failure.kind, failure.stage),
+                (FailureKind::InvalidResponse, Stage::Headers)
+            );
+            let a = failure.evidence.decisive_attempt().unwrap();
+            let Some(Receipt::FramingRefused(head)) = &a.metadata else {
+                panic!("expected a reliable refusal");
+            };
+            assert_eq!(head.status(), status);
+            assert_eq!(
+                head.advice().status(),
+                if refuse {
+                    RetryStatus::Unavailable
+                } else {
+                    RetryStatus::Valid
+                }
+            );
+            assert!(a.headers_recorded && a.settled && a.body_bytes.is_none());
+            assert_eq!(f.control.count(Event::Hold), 1);
+            assert_eq!(f.control.count(Acknowledged(Refusal)), 1);
+            assert_eq!(f.control.count(Before(Headers)), 0);
+            assert_eq!(f.control.count(Event::Body), 0);
+            f.idle();
+        }
+    }
+}
+
+#[test]
+fn reliable_holds_survive_unsupported_coding_truncation_and_failed_body_delivery() {
+    const HTML: &[(&str, &[u8])] = &[("content-type", b"text/html")];
+    const CODED: &[(&str, &[u8])] = &[
+        ("content-type", b"application/problem+json"),
+        ("content-encoding", b"gzip"),
+    ];
+    const TRUNCATED: &[(&str, &[u8])] = &[
+        ("content-type", b"application/problem+json"),
+        ("content-length", b"512"),
+    ];
+    for status in [429, 503] {
+        for (fields, read, fail) in [
+            (HTML, false, None),
+            (CODED, false, None),
+            (TRUNCATED, true, None),
+            (Reply::PROBLEM.fields, true, Some(Event::Delivered)),
+        ] {
+            let f = Fixture::new(Script {
+                reply: Reply {
+                    status,
+                    fields,
+                    ..Reply::PROBLEM
+                },
+                fail,
+                ..Script::default()
+            });
+            let failure = drive(f.run(Method::Get)).unwrap_err();
+            let a = failure.evidence.decisive_attempt().unwrap();
+            assert_eq!(
+                (a.status, a.effect),
+                (Some(status), Certainty::NotApplicable)
+            );
+            assert!(a.headers_recorded && !a.body_limit_recorded && a.settled);
+            assert_eq!(a.body_bytes, None);
+            assert_eq!(f.control.count(Event::Hold), 1);
+            assert_eq!(f.control.count(Event::Body), usize::from(read));
+            f.idle();
+        }
+    }
+}
+
+#[test]
+fn decoder_error_cannot_manufacture_a_status_or_an_observation() {
+    for status in [0, 100, 101, 199, 600] {
+        let f = Fixture::new(Script {
+            reply: Reply {
+                status,
+                ..Reply::OK
+            },
+            ..Script::default()
+        });
+        let failure = drive(f.run(Method::Get)).unwrap_err();
+        let a = failure.evidence.decisive_attempt().unwrap();
+        assert_eq!(
+            (failure.kind, a.stage),
+            (FailureKind::InvalidResponse, Stage::PossibleWrite)
+        );
+        assert!(a.status.is_none() && a.metadata.is_none() && a.settled);
+        assert_eq!(f.control.count(Before(Headers)), 0);
+        assert_eq!(f.control.count(Before(Refusal)), 0);
+        assert_eq!(f.control.utc_reads.load(SeqCst), 0);
+        f.idle();
+    }
+}
+
+#[test]
+fn bodyless_replies_and_redirects_do_not_raise_credit_or_poll_the_driver() {
+    for (method, status) in [
+        (Method::Head, 200),
+        (Method::Head, 204),
+        (Method::Head, 304),
+        (Method::Get, 204),
+        (Method::Get, 304),
+        (Method::Get, 307),
+    ] {
+        let f = Fixture::new(Script {
+            reply: Reply {
+                status,
+                ..Reply::OK
+            },
+            ..Script::default()
+        });
+        let failure = drive(f.run(method)).unwrap_err();
+        let a = failure.evidence.decisive_attempt().unwrap();
+        assert!(a.headers_recorded && a.settled && a.body_bytes.is_none());
+        assert_eq!(a.effect, Certainty::NotApplicable);
+        assert_eq!(f.control.count(Event::Start), 1);
+        assert_eq!(f.control.count(Event::Body), 0);
+        assert_eq!(f.control.count(Event::DriverDropped), 1);
+        if method == Method::Head {
+            assert_eq!(f.control.grant.load(SeqCst), 0);
+        }
+        f.idle();
+    }
+}
+
+#[test]
+fn the_committed_grant_bounds_read_and_settlement_independently_of_the_plan_cap() {
+    for allowance in [1, COMPLETE.len(), usize::MAX] {
+        let f = Fixture::new(Script {
+            policy: Policy::Allowance(allowance),
+            ..Script::default()
+        });
+        let result = drive(f.run(Method::Get));
+        if allowance < COMPLETE.len() {
+            assert_eq!(result.unwrap_err().kind, FailureKind::InvalidResponse);
+        } else {
+            assert_eq!(
+                result
+                    .unwrap()
+                    .evidence
+                    .decisive_attempt()
+                    .unwrap()
+                    .body_bytes,
+                Some(COMPLETE.len())
+            );
+        }
+        assert_eq!(f.control.grant.load(SeqCst), allowance.min(65_536));
+        assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        f.idle();
+    }
+}
