@@ -37,14 +37,33 @@ pub(super) async fn read(
     while consumed < length {
         let remaining = length.saturating_sub(consumed);
         let buffer = scratch
-            .get_mut(..remaining.min(MAX_HEAD))
+            .get_mut(..remaining.saturating_add(1).min(MAX_HEAD))
             .ok_or(Outcome::InvalidRequest)?;
         let count = read_some(tls, control, buffer).await?;
+        if count > remaining {
+            return Err(Outcome::InvalidRequest);
+        }
         let end = consumed.checked_add(count).ok_or(Outcome::InvalidRequest)?;
         matched &= expected.is_none_or(|body| body.get(consumed..end) == buffer.get(..count));
         consumed = end;
     }
-    Ok(matched)
+    // RFC 9112 §§6.3 and 9.3.2. The declared length ends the request. This single-use
+    // mock also refuses pipelined plaintext that is ready in another buffer. Never wait
+    // for EOF before replying. Dropping a pending AsyncReadExt::read consumes no bytes.
+    let probe = scratch.get_mut(..1).ok_or(Outcome::InvalidRequest)?;
+    tokio::select! {
+        biased;
+        result = tls.read(probe) => {
+            if let Ok(n) = result {
+                control.update(|e| e.request_bytes = e.request_bytes.saturating_add(n));
+            }
+            match super::client_end(result) {
+                Outcome::ClientClosed => Ok(matched),
+                outcome => Err(outcome),
+            }
+        }
+        () = std::future::ready(()) => Ok(matched),
+    }
 }
 
 async fn read_head(
@@ -127,6 +146,18 @@ fn parse(head: &[u8], step: Option<&Step>) -> Result<(usize, bool), Outcome> {
                     .filter(|&n| n <= MAX_BODY)
                     .ok_or(Outcome::InvalidRequest)?,
             );
+        } else if field.name.eq_ignore_ascii_case("connection") {
+            // RFC 9110 §§5.6.1, 7.6.1 and 7.8. Our local profile rejects an upgrade
+            // option even if the corresponding Upgrade field is missing.
+            let list = std::str::from_utf8(field.value).map_err(|_| Outcome::InvalidRequest)?;
+            for item in list.split(',') {
+                let option = item.trim_matches([' ', '\t']);
+                if !option.is_empty()
+                    && (!super::step::token(option) || option.eq_ignore_ascii_case("upgrade"))
+                {
+                    return Err(Outcome::InvalidRequest);
+                }
+            }
         } else if ["transfer-encoding", "trailer", "upgrade"]
             .iter()
             .any(|name| field.name.eq_ignore_ascii_case(name))
@@ -149,7 +180,10 @@ mod tests {
     fn refuses_ambiguous_request_framing_before_an_effect() {
         // RFC 9112 §§2.1, 3.2, 6.1, 6.3 and RFC 9110 §8.6. This peer
         // accepts only one HTTP/1.1 request with absent or fixed length.
+        let other = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: , x-upgrade, close,\r\n\r\n";
+        assert_eq!(parse(other, None), Ok((0, false)));
         for invalid in [
+            "GET / HTTP/1.1\r\nHost: a\r\nConnection: bad option",
             "GET / HTTP/1.0\r\nHost: a",
             "GET https://a/ HTTP/1.1\r\nHost: a",
             "GET / HTTP/1.1",
@@ -161,6 +195,9 @@ mod tests {
             "\nGET / HTTP/1.1\r\nHost: a",
             "\r\nGET / HTTP/1.1\r\nHost: a",
             "GET / HTTP/1.1\r\nHost: a\r\nUpgrade: h2c",
+            "GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade",
+            "GET / HTTP/1.1\r\nHost: a\r\nConnection: close, \tUpGrAdE\t, test",
+            "GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\ncONNection: upgrade",
             "GET / HTTP/1.1\r\nHost: a\r\nTrailer: End",
             "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked",
             "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nTransfer-Encoding: chunked",
@@ -206,6 +243,28 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[tokio::test]
+    async fn buffered_surplus_is_rejected_across_read_boundaries() {
+        use tokio::io::AsyncReadExt as _;
+
+        let control = Control::new().unwrap();
+        let head = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\n";
+        let step = Step::new("POST", "a", "/", b"", b"")
+            .unwrap()
+            .expect_body(b"x")
+            .unwrap();
+        for split in [0, 1, 2] {
+            let (first, last) = b"xy".split_at(split);
+            let mut input = head.as_slice().chain(first).chain(last);
+            assert_eq!(
+                read(&mut input, &control, Some(&step)).await,
+                Err(Outcome::InvalidRequest)
+            );
+        }
+        let mut exact = head.as_slice().chain(b"x".as_slice());
+        assert_eq!(read(&mut exact, &control, Some(&step)).await, Ok(true));
     }
 
     #[tokio::test]

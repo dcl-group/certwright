@@ -97,6 +97,17 @@ bounded raw-byte writer for split informational heads, conflicting framing in ei
 coalesced body bytes, truncation and early connection closure. A normalizing server framework cannot
 substitute for these cases.
 
+Apply a local one-request profile. Reject any Upgrade field and any case-insensitive upgrade option
+in a [Connection list](https://www.rfc-editor.org/rfc/rfc9110#section-7.6.1) before matching a
+script. A lone option does not establish a protocol switch under
+[RFC 9110 §7.8](https://www.rfc-editor.org/rfc/rfc9110#section-7.8). Rejecting it catches an
+unexpected client configuration. At the
+[request boundary](https://www.rfc-editor.org/rfc/rfc9112#section-6.3), reject surplus plaintext in
+the same read or immediately available to one additional nonblocking read. Waiting for EOF would
+deadlock a requester waiting for the reply. A later write cannot invalidate a committed effect. Use
+the explicit close observation to detect extra plaintext after the reply. Never interpret it as a
+new request.
+
 The first implementation uses Tokio, rustls with an explicit AWS-LC provider, httparse on the
 request side and rcgen for ephemeral test identities. Scripted effects are synthetic. ACME account
 state, JWS verification, nonce consumption and issuance remain future work. Keep mock-only

@@ -46,7 +46,7 @@ fn copy(bytes: &[u8], limit: usize) -> Result<Bytes, MockError> {
     Ok(buffer)
 }
 
-fn token(value: &str) -> bool {
+pub(super) fn token(value: &str) -> bool {
     // RFC 9110 §5.6.2, used for field names (§5.1) and methods (§9.1).
     !value.is_empty()
         && value

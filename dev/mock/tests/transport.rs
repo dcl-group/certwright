@@ -171,6 +171,7 @@ fn unsupported_framing_and_partial_requests_cannot_trigger_effects() -> TestResu
     for request in [
         b"GET / HTTP/1.1\r\nHost: localhost\r\nHost: localhost\r\n\r\n".as_slice(),
         b"GET / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: foo, UpGrAdE\r\n\r\n",
         b"GET / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1048577\r\n\r\n",
     ] {
         let id = peer.enqueue(ordinary()?.effect())?;
@@ -191,6 +192,44 @@ fn unsupported_framing_and_partial_requests_cannot_trigger_effects() -> TestResu
         (journal.requests, journal.effects, journal.response_bytes),
         (0, 0, 0)
     );
+    Ok(())
+}
+
+#[test]
+fn extra_plaintext_in_the_final_body_record_fails_before_the_effect() -> TestResult {
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version)?;
+        // A body larger than the head scratch space forces a separate body read,
+        // even if the kernel coalesces every write. Put the extra octet in the final record.
+        let head = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65537\r\n\r\n";
+        let expected = vec![b'x'; 65_537];
+        let step = || -> Result<Step, MockError> {
+            Ok(Step::new("POST", "localhost", "/", OK, b"{}")?
+                .expect_body(&expected)?
+                .effect())
+        };
+        let id = peer.enqueue(step()?)?;
+        let mut tls = send(&peer, head)?;
+        tls.write_all(&expected[..65_536])?;
+        tls.write_all(b"xy")?;
+        tls.flush()?;
+        let event = peer.wait_done(id, WAIT)?;
+        assert_eq!(event.outcome, Outcome::InvalidRequest);
+        assert_eq!(event.request_bytes, head.len() + expected.len() + 1);
+        assert!(!event.request && !event.effect);
+        drop(tls);
+
+        let id = peer.enqueue(step()?)?;
+        let mut tls = send(&peer, head)?;
+        tls.write_all(&expected)?;
+        tls.flush()?;
+        assert!(receive(tls)?.ends_with(b"{}"));
+        let event = peer.wait_done(id, WAIT)?;
+        assert_eq!(event.outcome, Outcome::Complete);
+        assert!(event.request && event.effect);
+        let journal = peer.shutdown()?;
+        assert_eq!((journal.requests, journal.effects), (1, 1));
+    }
     Ok(())
 }
 
@@ -643,7 +682,7 @@ fn the_peer_observes_client_closure_separately_from_server_timeout() -> TestResu
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         let peer = MockServer::start_with(version)?;
         for finish in [None, Some(true), Some(false)] {
-            let id = peer.enqueue(ordinary()?.await_client_close())?;
+            let id = peer.enqueue(ordinary()?.effect().await_client_close())?;
             let mut tls = send(&peer, GET)?;
             let mut response = vec![0; OK.len() + 2];
             tls.read_exact(&mut response)?;
@@ -665,7 +704,10 @@ fn the_peer_observes_client_closure_separately_from_server_timeout() -> TestResu
             } else {
                 Outcome::ClientClosed
             };
-            assert_eq!(peer.wait_done(id, WAIT)?.outcome, expected);
+            let event = peer.wait_done(id, WAIT)?;
+            assert_eq!(event.outcome, expected);
+            // Once the response is visible, another octet cannot undo or repeat the effect.
+            assert!(event.request && event.effect);
         }
 
         let id = peer.enqueue(
@@ -675,7 +717,8 @@ fn the_peer_observes_client_closure_separately_from_server_timeout() -> TestResu
         )?;
         let _still_open = send(&peer, GET)?;
         assert_eq!(peer.wait_done(id, WAIT)?.outcome, Outcome::TimedOut);
-        assert_eq!(peer.shutdown()?.requests, 4);
+        let journal = peer.shutdown()?;
+        assert_eq!((journal.requests, journal.effects), (4, 3));
     }
     Ok(())
 }

@@ -92,3 +92,5 @@
   through both public transports.
 - Implemented `std::error::Error` for standalone failure categories so callers can propagate cache
   errors with `?`. Shared the same bounded diagnostics with operation failures.
+- Tightened the mock request boundary. Reject upgrade options and immediately readable surplus
+  plaintext before a synthetic effect, including a split fixed-length body.

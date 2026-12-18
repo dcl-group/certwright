@@ -39,6 +39,11 @@ its attempt count with `peer.shutdown()?.requests`. A server write does not prov
   connection at a barrier. The server independently decodes requests and writes raw responses. The
   supplied status and purpose are local scenario labels. No server routine validates an ACME
   signature, issues a certificate or interprets a response for the client.
+- The mock refuses both an `Upgrade` field and an `upgrade` token in any `Connection` list. It
+  accepts at most one fixed-length request. Surplus plaintext present when the request completes
+  makes that request invalid. The mock checks the current buffer and polls once for one more byte.
+  It never waits for the client to close before sending a response. Later data cannot undo an effect
+  or trigger another request.
 - Use `Step::await_client_close` to wait for the requester to stop after a scripted fragment.
   `Outcome::ClientClosed` records stream termination, including an unauthenticated disconnect. Extra
   plaintext, server timeout and server shutdown have distinct outcomes.
