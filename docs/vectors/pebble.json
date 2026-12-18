@@ -1,0 +1,14 @@
+{
+  "source": "Pebble v2.10.3 wfe/wfe.go lines 180, 213-219, 946-950 and 1565",
+  "termsReference": "data:text/plain,Do%20what%20thou%20wilt",
+  "plainText": "Do what thou wilt",
+  "referenceDigest": "yvxOfobkUKv6XzP5PdQEzDy1beFmjjJFhmi-Zg_TkHQ",
+  "fresh": {
+    "PEBBLE_WFE_NONCEREJECT": "0",
+    "PEBBLE_AUTHZREUSE": "0"
+  },
+  "reuse": {
+    "PEBBLE_WFE_NONCEREJECT": "0",
+    "PEBBLE_AUTHZREUSE": "100"
+  }
+}

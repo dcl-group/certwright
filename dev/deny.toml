@@ -1,0 +1,75 @@
+# cargo-deny configuration. Run from this directory: `cargo deny check`.
+
+[graph]
+# Check the tree with all workspace features enabled.
+all-features = true
+
+[advisories]
+version = 2
+# A yanked crate in `Cargo.lock` fails the gate instead of warning.
+yanked = "deny"
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+]
+confidence-threshold = 0.8
+# Temporary for the dependency-free scaffold. The first dependency requires "deny".
+# Prune unused study entries in that change. scripts/verify.py enforces the switch.
+unused-license-exception = "allow"
+# Only the versions evaluated in the design study. Recheck SPDX and notices at each bump.
+exceptions = [
+    { crate = "aws-lc-rs@=1.20.0", allow = ["ISC"] },
+    { crate = "aws-lc-sys@=0.48.0", allow = ["ISC", "BSD-3-Clause"] },
+    { crate = "icu_collections@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_locale_core@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_normalizer@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_normalizer_data@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_properties@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_properties_data@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_provider@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "litemap@=0.8.3", allow = ["Unicode-3.0"] },
+    { crate = "potential_utf@=0.1.6", allow = ["Unicode-3.0"] },
+    { crate = "rustls-webpki@=0.103.17", allow = ["ISC"] },
+    { crate = "subtle@=2.6.1", allow = ["BSD-3-Clause"] },
+    { crate = "tinystr@=0.8.5", allow = ["Unicode-3.0"] },
+    { crate = "unicode-ident@=1.0.27", allow = ["Unicode-3.0"] },
+    { crate = "untrusted@=0.9.0", allow = ["ISC"] },
+    { crate = "writeable@=0.6.4", allow = ["Unicode-3.0"] },
+    { crate = "yoke@=0.8.4", allow = ["Unicode-3.0"] },
+    { crate = "yoke-derive@=0.8.4", allow = ["Unicode-3.0"] },
+    { crate = "zerofrom@=0.1.8", allow = ["Unicode-3.0"] },
+    { crate = "zerofrom-derive@=0.1.8", allow = ["Unicode-3.0"] },
+    { crate = "zerotrie@=0.2.5", allow = ["Unicode-3.0"] },
+    { crate = "zerovec@=0.11.9", allow = ["Unicode-3.0"] },
+    { crate = "zerovec-derive@=0.11.7", allow = ["Unicode-3.0"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Intended TLS/crypto providers. The scaffold has no dependencies.
+deny = [
+    # Forbid duplicate versions on wire or cryptographic boundaries.
+    { crate = "aws-lc-rs", deny-multiple-versions = true },
+    { crate = "aws-lc-sys", deny-multiple-versions = true },
+    { crate = "rustls", deny-multiple-versions = true },
+    { crate = "rustls-webpki", deny-multiple-versions = true },
+    { crate = "der", deny-multiple-versions = true },
+    { crate = "spki", deny-multiple-versions = true },
+    { crate = "httparse", deny-multiple-versions = true },
+    { crate = "http", deny-multiple-versions = true },
+    { crate = "hyper", deny-multiple-versions = true },
+    { crate = "ring" },
+    { crate = "openssl" },
+    { crate = "openssl-sys" },
+    { crate = "native-tls" },
+    { crate = "openssl-src" },
+    { crate = "rsa" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

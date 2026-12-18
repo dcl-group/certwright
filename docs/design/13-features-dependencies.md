@@ -1,0 +1,73 @@
+# 13. Features and dependencies
+
+## 13.1 Current build and proposed matrix
+
+The Rust 2024 workspace uses resolver 3 and tests Rust 1.99.0 and stable. Both manifests currently
+define only an empty default. The following capabilities are design targets. Introduce each feature
+with its implementation, keeping combinations additive.
+
+| Selection   | Intended capability                                                                                                                                                                      |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No features | ACME with caller transport, clock, signing and crypto. Include an explicit in-memory observer, a single-account registry and a never-cancel signal for isolated examples.                |
+| `aws-lc-rs` | Provider-backed SHA-256, ES256 signing and verification, HS256 with an already provisioned key handle                                                                                    |
+| `https`     | Includes `aws-lc-rs`, TokioClock and Tokio/rustls with explicit roots. HTTP/1.1 only, one connection per exchange, no pooling or proxies. HTTP/2-only endpoints need a custom transport. |
+| `mtc`       | Versioned extended PEM and properties, independent of bundled HTTPS                                                                                                                      |
+| `tracing`   | Redacted events without a subscriber or global installation                                                                                                                              |
+| `https,mtc` | Bundled connector plus explicit opt-in to negotiation per order                                                                                                                          |
+
+The minimal consumer explicitly opts into memory-only state. It cannot safely reopen a lost key
+inventory or recover dispatches across exits. A durable consumer supplies both its observer and
+registry. Use the same [adapter contracts](02-public-api.md#24-adapter-shape) for the bundled and
+custom paths. No ambient proxy, credentials, platform roots, global crypto installation, external
+executables at runtime, database or DNS SDK. Keep parsing libraries private. Runtime and build
+dependencies are separate concerns.
+
+## 13.2 Candidates for the first implementation
+
+The following versions were evaluated in an isolated design study on December 18, 2026. They are
+outside the scaffold lockfile. Recheck versions, default features, advisories and resolved
+dependencies when adding each capability.
+
+| Build surface         | Candidate packages and features                                                                                                                                                                                  | Acceptance condition                                                                                                  |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Core wire             | serde 1.0.230 (alloc, derive), serde_json 1.0.157 (alloc), iri-string 0.7.16 (alloc)                                                                                                                             | [Structural JSON pass](14-layout.md#142-json-boundary), exact URI spelling and bounded inputs                         |
+| Core DNS              | [idna 1.1.0](https://docs.rs/idna/1.1.0/idna/fn.domain_to_ascii_strict.html) with alloc and compiled_data                                                                                                        | Strict UTS #46 ASCII round trip. Review Unicode tables and version changes.                                           |
+| Core syntax           | x509-cert 0.3.2 and its der 0.8.3 / spki 0.8.1 dependencies, pem-rfc7468 1.0.0, base64ct 1.8.3                                                                                                                   | Exact DER consumption, independent PEM boundaries, no builder or additional crypto backend                            |
+| Core time and secrets | jiff 1.1.1 (std), secrecy 0.10.3, zeroize 1.9.2 (alloc)                                                                                                                                                          | Strict timestamp grammar, fallible bounded buffers and controlled access                                              |
+| `aws-lc-rs`           | [aws-lc-rs 1.20.0](https://docs.rs/aws-lc-rs/1.20.0/) with aws-lc-sys                                                                                                                                            | Fixed-width signing, verify returned signatures and qualify [key import](05-crypto-jose.md#mac-adapter) independently |
+| `https`               | Tokio 1.54.2 (net, time, io-util), tokio-rustls 0.26.6, [rustls 0.23.49](https://docs.rs/rustls/0.23.49/) (std, aws_lc_rs, tls12), hyper 1.13.1 (client, http1), hyper-util 0.1.22 (tokio), http-body-util 0.1.5 | One authoritative framing implementation, explicit provider and no hidden request replay                              |
+| `mtc`                 | Reuse core DER and PEM machinery plus bounded TLS vectors                                                                                                                                                        | No verifier or trust bootstrap dependency                                                                             |
+| `tracing`             | tracing 0.1.45 (std)                                                                                                                                                                                             | Marker tests for redaction including nested failures                                                                  |
+
+Disable default features in the candidate manifest. Use hyper-util only for the Tokio I/O bridge and
+http-body-util for one-shot request bodies and frame access. Do not select the legacy client. Hyper
+uses httparse internally. No second decoder operates on the response. See the
+[decision and limits](16-decisions.md#163-http-connector).
+
+The isolated dependency study compiled the candidate selections, including all features, on macOS
+arm64 with Rust 1.99.0 and 1.100.1. The all-feature HTTP variant added nine active normal/build
+packages compared with direct httparse 1.10.1, counting distinct versions across all targets. This
+comparison excludes the mock. The graph contained two syn versions. A lockfile entry for ring was
+inactive in the inspected normal and build features. Repeat the checks with the actual code. AWS-LC
+also requires native build tools. Check C compiler, assembler and any platform-specific CMake or
+bindgen requirements against the
+[pinned build guidance](https://github.com/aws/aws-lc-rs/blob/v1.20.0/README.md) before claiming
+target support.
+
+## 13.3 Dependency policy
+
+Use [cargo-deny](../../dev/deny.toml) with MIT and Apache-2.0 as the general allowlist.
+Version-specific exceptions cover ISC for the AWS-LC and certificate validation stack, BSD-3-Clause
+for native and constant-time dependencies, and Unicode-3.0 for the identifier and IDNA tables. The
+current workspace check covers only two empty packages. The version-specific exceptions apply to an
+isolated candidate graph. Before adoption review SPDX expressions, native source and prebuilt object
+provenance, build scripts and notices. Repeat on each bump. The reviewed aws-lc-sys expression
+permits MIT in its final alternative, so no additional MIT-0 exception is needed. When the first
+workspace dependency lands, remove unused study exceptions and set `unused-license-exception` to
+`deny`. The package check enforces this transition.
+
+Reject ring, OpenSSL, native-tls and RustCrypto rsa. Fail on duplicate versions at the cryptography,
+DER and HTTP boundaries. Review other duplicates individually, including procedural macro tooling.
+Inspect normal, build, development and target-specific feature edges, not just package names in a
+lockfile. Check the downstream application separately and repeat both locked and fresh resolution
+before release.

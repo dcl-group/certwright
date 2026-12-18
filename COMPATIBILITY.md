@@ -1,0 +1,96 @@
+# Compatibility
+
+Design target as of 2026-12-18. **No CA has been tested with certwright.** The workspace is a
+scaffold. A specification, announcement or independently checked test input cannot establish that
+the client works against a provider.
+
+| Surface                                                  | Wire baseline                                                                                                                                                                                          | Client evidence |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
+| DNS-01 and certificate revocation by the issuing account | [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and optional HS256 External Account Binding (EAB)                                                                               | Untested        |
+| ACME Renewal Information (ARI)                           | [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773), AKI and serial content octets                                                                                                                      | Untested        |
+| Profiles                                                 | [ACME Profiles 03](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03), exact advertised names                                                                                          | Untested        |
+| ML-DSA leaf CSR                                          | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), caller-signed DER                                                                                                                                  | Untested        |
+| Extended paths                                           | [MTC 09](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09), [TAI 08](https://datatracker.ietf.org/doc/html/draft-ietf-tls-trust-anchor-ids-08), strict PEM with properties | Untested        |
+
+## Initial restrictions
+
+ES256 is the sole account signing algorithm and HS256 is the sole EAB algorithm. The first leaf
+profile permits uncompressed named P-256/P-384 and pre-signed ML-DSA-44/65/87 requests. RSA,
+Ed25519, P-521 and compressed EC leaf requests are unsupported. This says nothing about issuer keys
+or CA acceptance. The proposed bundled transport is HTTP/1.1-only, without pooling. Extra providers,
+algorithms and formats require their own evidence.
+
+An account lookup requires a
+[known dedicated account key](docs/design/05-crypto-jose.md#account-key-preflight). Importing an
+existing installation requires trustworthy key history. An imported key without a URL supports
+lookup only. A retired issuer needs a
+[revocation-only refresh](docs/design/09-renewal-revocation.md#93-revocation). An EAB key identifier
+must contain 1–1,024 printable ASCII bytes in this profile. An account update with a missing or
+different [contact echo](docs/design/06-directory-accounts.md#contact-update-results) remains
+unconfirmed.
+
+The [nonce profile](docs/design/05-crypto-jose.md#52-replay-protection) requires unpadded base64url
+that decodes to nonempty octets and round-trips exactly. Values with nonzero unused bits or length
+one modulo four cannot be used. Test each CA, including replacement nonces on badNonce. DNS-01
+challenge tokens use a separate literal alphabet rule.
+
+[ARI derivation](docs/design/09-renewal-revocation.md#91-renewal-information) limits serial INTEGER
+content to 20 octets, including any leading zero. For example, a private issuer using all 160 random
+bits with the high bit set would require 21 DER content octets. This profile rejects that serial
+under the [RFC 5280 issuer requirement](https://www.rfc-editor.org/rfc/rfc5280#section-4.1.2.2).
+
+A [CSR](docs/design/07-orders-dns01.md#74-finalization) can identify every ordered name through DNS
+common names, DNS SANs or both. Other subject metadata does not change this comparison. The local
+profile rejects non-DNS alternative names. A CA can apply stricter subject and SAN policy. For a
+flexible MTC collection,
+[preserve each actual format](docs/design/10-recovery.md#completed-downloads) and its original
+representation. No restart adapter has been qualified.
+
+[Profile names](docs/design/06-directory-accounts.md#61-discovery) are limited to 1–256 decoded
+UTF-8 bytes throughout discovery, ordering and recovery. This local limit is independent of the
+description length. Reject larger names without truncation.
+
+[Ordinary PEM](docs/design/08-certificates.md#81-primary-candidate) accepts adjacent certificate
+blocks and, as a compatibility exception, one empty line between them. Extended PEM permits no blank
+separators.
+
+Account and authorization deactivation, account rollover, preauthorization and explicit order
+validity requests are outside this profile. See
+[scope](docs/design/README.md#1-scope-and-ownership). The
+[single-use connector design](docs/design/16-decisions.md#163-http-connector) accepts Hyper's
+normalized chunked framing. It cannot certify raw Content-Length absence.
+
+[Boulder documents missing account order listings](https://github.com/letsencrypt/boulder/blob/v0.20261214.0/docs/acme-divergences.md#section-712).
+The design treats discovery as unavailable and preserves reads of known orders. A
+[Boulder reuse path](https://github.com/letsencrypt/boulder/blob/v0.20261214.0/ra/ra.go#L2277-L2304)
+can return a pending order. Never infer a replacement from matching names. Verify the exact replaces
+echo before continuing. An alreadyRevoked response outside the initially recognized HTTP 400 form
+remains a typed problem. Record actual behavior per build.
+
+The current Cargo lockfile and workspace dependency checks cover two empty scaffolds. An
+[isolated feature study](docs/design/13-features-dependencies.md) informs the design. No algorithm,
+transport, dependency combination or provider has client runtime evidence.
+
+## Provider evidence
+
+Record one row per environment, build, feature set, profile, algorithm and dialect. Move from
+untested to fixture-tested only when the client passes independent vectors. Mark verified only for a
+named environment with a reproducible [record](docs/verification/README.md).
+
+| Environment             | Intended check                    | Known difference or gap                                                                                                                                   | Status   |
+| ----------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| Boulder v0.20261214.0   | Account recovery and replacement  | Source review only. Missing listings and pending order reuse require distinct recovery tests.                                                             | Untested |
+| Local Pebble            | Classic issuance, EAB and renewal | Use the mock for throttling and precise failure injection                                                                                                 | Untested |
+| Let's Encrypt staging   | Classic issuance only             | A staging account is live. Each run requires [explicit authorization and an isolated plan](live/README.md).                                               | Untested |
+| Independent two-path CA | MTC 09 and TAI 08                 | Require [both representations](docs/design/15-testing.md#153-environment-gates), a pinned server, independent verifier, log and authenticated trust data. | Untested |
+
+For MTC 09,
+[compare the authenticated CA and log entry](docs/design/11-mtc.md#issuance-identity-and-path-selection)
+across representations. Path-specific trust anchor IDs may differ. ARI is unavailable pending
+evidence of the RFC identifier and provider acceptance. Revocation of either representation remains
+unqualified. Preserve the primary DER. Record accepted DER, coverage, fixture provenance and known
+differences before enabling either operation.
+
+See the [build matrix](docs/design/13-features-dependencies.md),
+[limits](docs/design/04-transport.md), [reference vectors](docs/vectors/README.md) and
+[draft upgrade policy](docs/design/11-mtc.md).

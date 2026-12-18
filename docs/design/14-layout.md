@@ -1,0 +1,88 @@
+# 14. Repository layout
+
+The repository root holds the project README, dual licenses, release history, security process,
+compatibility table, testing instructions and CI. The Cargo workspace is under
+[dev/](../../dev/Cargo.toml). Its lockfile records only the two scaffold packages. Both packages
+inherit version, edition, MSRV, license, repository URL, publication guard and lints. Each has its
+own package README and licenses so extracted archives stand alone.
+
+| Location           | Responsibility                                                    |
+| ------------------ | ----------------------------------------------------------------- |
+| dev/certwright/src | Client library. Only the crate root exists today.                 |
+| dev/mock/src       | Independent test server scaffold. No production dependency on it. |
+| docs/design        | Numbered design, decisions and open questions                     |
+| docs/vectors       | Synthetic and published inputs with provenance                    |
+| docs/verification  | Per-release evidence                                              |
+| live               | Opt-in external checks                                            |
+| todo               | Active tasks only                                                 |
+
+## 14.1 Planned module boundaries
+
+Expose a small client facade and crate-owned domain types. Keep JSON wire DTOs and conversions
+private. Separate validation and normalization from I/O. Group operations by directory, account,
+order, authorization, challenge, certificate, renewal and revocation. Centralize URL, limits, error,
+scope and resume validation to keep restored resources on the same path as new ones. Group JOSE
+encoding separately from signer and registry adapters. Isolate the connector from the observation
+and admission wrapper. Compile extended properties only with the MTC feature.
+
+Unit tests belong beside invariants. Integration tests and examples use the public API. Introduce an
+isolated fuzz harness when parsers exist. A pure fake transport belongs with client tests. A
+stateful loopback server belongs in the mock crate and must independently decode requests to avoid
+confirming a client bug with the same encoder. Share neither runtime protocol code nor a dependency
+cycle.
+
+## 14.2 JSON boundary
+
+Use one private structural validation pass over immutable, size-limited UTF-8 bytes. A
+[Serde DeserializeSeed](https://docs.rs/serde/latest/serde/de/trait.DeserializeSeed.html) visitor
+carries the shared element, member, key-byte and depth budget. Visit every map and sequence
+recursively, including unknown values. Never use IgnoredAny to skip an unchecked subtree. Before
+descending into a container reject an attempted level 33, counting the root container as one. Keep
+the parser's own recursion defense enabled.
+
+For each active object maintain a set of decoded field names. Check aggregate and per-key lengths
+before inserting an owned name. Exact Unicode scalar equality after JSON unescaping detects
+duplicate known, unknown and dynamic map members, including `type` versus `t\u0079pe`. Do not fold
+case or normalize Unicode. Reject duplicates before conversion to a map can discard them.
+[RFC 8259 §4](https://www.rfc-editor.org/rfc/rfc8259#section-4) recommends uniqueness. This client
+requires it. Require one complete value with only JSON whitespace afterward.
+
+Deserialize the typed DTO from the same immutable bytes with the same JSON parser only after the
+structural pass. Skip validated unknown noncritical values at that point. With ordered sets and
+bounded key lengths the work is O(n log m) for n input bytes and at most m members per object. The
+body cap bounds parser scratch space. Active name storage is bounded by the aggregate decoded-key
+and member limits. Include escaped strings, unknown subtrees, duplicate profile names and trailing
+documents in tests.
+
+## 14.3 Independent mock server
+
+Build a test-only library with a controller and explicit shutdown. A harness can host it in a
+separate loopback process so client termination leaves CA state and counters intact. No public
+listener, ambient trust, external DNS update or live key is required. Each test supplies a
+deterministic clock, isolated state, private loopback endpoints and synthetic TLS identities.
+Generate ephemeral roots and server keys in the harness, supply only the chosen test root to the
+client and rotate to an unrelated root for negative tests. Never publish a fixture key or install a
+system root.
+
+| Controller operation                      | Observable effect                                                                                       |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Start with a scenario                     | Return explicit endpoints, test trust material and an isolated scenario handle                          |
+| Queue a fault by operation and occurrence | Select deterministic response bytes or a barrier, with a bounded use count                              |
+| Pause and release                         | Stop before processing, after effect, after headers or after a selected body offset. Require a timeout. |
+| Inspect the journal                       | Return ordered synthetic event IDs, purpose, status, body byte count and effect counters                |
+| Reset or stop                             | Release barriers, join connection workers, clear state and drop ephemeral material                      |
+
+Keep independent ledgers for received requests, accepted effects, issued certificates and delivered
+bytes. Correlate using scenario-local aliases. Never store raw signatures, bodies, headers, tokens,
+names or account URLs in the journal. Verify JWS and consume each nonce independently of the client.
+A fault after acceptance must preserve the effect after the client disconnects. Use an explicit
+bounded raw-byte writer for split informational heads, conflicting framing in either order,
+coalesced body bytes, truncation and early connection closure. A normalizing server framework cannot
+substitute for these cases.
+
+Evaluate Tokio, rustls with the same explicit AWS-LC provider, an independent request decoder and a
+reviewed test identity generator. Keep mock-only dependencies separate and subject the whole
+workspace to the same license and provider checks. Publish the mock as a separate crate only after
+two independent consumers exercise its controls and redaction and the maintainer authorizes the
+[release](16-decisions.md#162-version-and-release-discipline). Shared versions do not require
+simultaneous publication.

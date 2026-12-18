@@ -1,0 +1,423 @@
+# 4. HTTP exchange contract
+
+## 4.1 One permit, one exchange
+
+1. **Plan.** Check build support, inputs, scope, capability, cancellation, deadline and
+   prerequisites. Classify the exchange by its own purpose. Only the signed registration and
+   finalization POSTs need a registry pin. For those attempts prepare the key binding before the
+   observer [allocates the attempt ID](10-recovery.md#101-durable-records). Pass `None` for the pin
+   intent on all other exchanges, including account lookup. Still enforce the
+   [read-only account key check](05-crypto-jose.md#account-key-preflight) for lookup and
+   bound-account requests. Bind the plan to intent, purpose, resource, scope, generation, snapshot
+   revision, method, exact target, correlation token, deadline and any collection ID. Exclude
+   credentials. Obtain the [key witness](05-crypto-jose.md#55-reservation-lifetime) when required.
+2. **Admit.** Ask the observer for a single-use permit, deferral or denial. No traffic for a refused
+   attempt. For a finalize POST, claim the
+   [order revision](07-orders-dns01.md#order-finalization-fence) atomically at admission. No
+   exclusive HTTP slot, socket or final credit is held by a permit. Only an admitted signed attempt
+   may fetch a nonce or check one out for signing. A replacement set aside at rejection stays
+   unavailable for signing until fresh admission. Each auxiliary
+   [newNonce request](#nonce-exchanges) has its own ID and permit. A single available exchange slot
+   must suffice.
+3. **Sign.** Skip signing and nonce checkout for unsigned requests. Otherwise sign at most once per
+   attempt. On expiry before dispatch, close that attempt as unsent and discard checked-out nonce
+   and signature. Return PermitExpired. Any later admission uses a new ID and fresh signature. Never
+   re-admit a denied, deferred or expired permit. A changed generation also invalidates the snapshot
+   and cached nonces.
+4. **Dispatch.** Acquire one exchange slot under the deadline. The wrapper calls
+   `Observer::dispatch`. Atomically recheck generation, holds, expiry, attempt budget, target,
+   method and the attempt's own witness when required. For finalize, compare the current order
+   revision and owner and mark the order in flight in this transaction. Consume the permit,
+   [reserve collection bytes](08-certificates.md#83-collection-budget) and record the debit once.
+   Only `Dispatch::Recorded` with an acknowledged receipt allows construction of a Dispatched
+   request. `Unsent` and `Deferred` irreversibly fence this attempt and return an unsent proof with
+   no debit, slot or outstanding allowance. Use that proof for
+   [pin release](05-crypto-jose.md#55-reservation-lifetime). On the recorded branch, check
+   cancellation and the deadline. If stopped before handoff, keep the debit and settle with evidence
+   that the transport never started. For a mutation, acknowledged no-handoff settlement yields
+   Cancelled or Deadline with Unsent effect. On a failed or timed-out commit, return Observer with
+   Unknown effect until the journal confirms settlement. Retain the debit, any pin and order fence.
+   Neither branch starts the transport. If still authorized to proceed, start the transport exactly
+   once. Only the transport may begin DNS or connection work, after it receives the dispatch
+   receipt. The connector cannot charge again. Resolve a lost commit acknowledgment by ID. Presume a
+   possible write after handoff unless proven otherwise.
+5. **Observe headers.** Apply [framing rules](#45-http1-response-processing). Use the
+   [separate refusal path](#framing-and-recovery) for a reliably observed invalid head. For an
+   accepted head deliver allowed facts with the attempt, effective URL, receipt time, status, media
+   type, links, Location, retry advice and field errors. The observer commits provisional references
+   and 429/503 holds before acknowledging. Never poll the returned body stream before
+   acknowledgment. Suspend the connector while awaiting it. On failure close the connection and
+   return uncertainty. Limited buffering by TLS and the HTTP decoder is separate from application
+   consumption. Do not expose, parse or act on buffered body data.
+6. **Complete.** Read only an accepted representation with a permitted body, within the committed
+   byte allowance. Validate the body and bindings. Before returning, await `observe(BodyLimit)` on a
+   top-level rateLimited problem even without 429/503 or Retry-After. Merge any existing hold
+   idempotently. Await `observe(Rejected)` on a definitive badNonce even if retry is impossible.
+   Settle usage once for every dispatched attempt, including failures. Follow the
+   [finalize retry decision](10-recovery.md#closing-a-finalization-retry) at settlement. A failed or
+   uncertain commit blocks automatic progress. The caller commits the final snapshot and next work.
+   Release the slot on all exits, before any subsequent attempt.
+
+All network operations, including renewalInfo, pages and additional paths, follow this sequence. The
+transport never replays on disconnect, redirect, timeout, protocol upgrade or a stale connection. No
+request has an automatic retry, including GET and POST-as-GET, except for
+[confirmed badNonce](05-crypto-jose.md#52-replay-protection) on a signed attempt. The specified
+newNonce method fallback is a distinct exchange.
+
+### Nonce exchanges
+
+A HEAD and a permitted fallback GET are separate unsigned exchanges under
+[RFC 8555 §7.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.2). Allocate each with
+`pin = None`. Include the waiting signed attempt's ID in both plans. Record the link at admission.
+Obtain a separate permit for each child and dispatch it with `witness = None`. Apply the same
+observation, deadline and settlement rules. Each committed dispatch spends one HTTP credit,
+including any applicable collection credit. Neither request acquires a nonce for itself.
+
+Keep the parent's existing pin throughout nonce acquisition. A child never creates, replaces or
+releases a registry pin. Its settlement or unsent proof cannot close the parent. Release the child
+slot and recheck the parent's permit, available budget and any existing witness after each exchange,
+including before a fallback GET. Revalidate any required witness again at parent dispatch. Only the
+[specified HEAD outcomes](05-crypto-jose.md#52-replay-protection) allow fallback. If a parent check
+fails or nonce acquisition ends without a usable nonce, stop, discard any checkout and fence the
+unsent parent separately under [section 5.5](05-crypto-jose.md#pin-state-transitions). Preserve the
+child's charge if its outcome is uncertain. A badNonce retry uses the replacement directly.
+
+### Cancellation and commits
+
+Check cancellation and deadline at admission, after signing, after resolution and TLS, before the
+first request write, and while waiting on transport or signer work. Drop the driver, socket and body
+together on interruption. Never hold a storage lock over a network call or signer wait.
+
+Once dispatch, evidence observation, fencing, settlement or a registry transition starts,
+cooperative cancellation cannot interrupt its commit. Use a separate finite caller-supplied commit
+timeout. Stop new network work at the operation deadline. If cancellation arrives during a commit,
+await its bounded outcome, record known facts and stop before additional I/O. If the head or a
+decisive body fact is already available, acknowledge it even on this exit. Cancellation cannot undo
+a write. Drop, process death or a commit timeout can still lose an acknowledgment. Recover by
+attempt ID, preserve holds and uncertain charges, and fence late workers. Never depend on an async
+destructor.
+
+## 4.2 Routing and TLS
+
+These requirements apply to every adapter. Even without bundled HTTPS, reject non-HTTPS URLs and
+disallowed literal addresses locally before dispatch. The connector must enforce the same policy on
+resolution, connected peers and actual requests.
+
+Use HTTPS, explicit trust roots, hostname and chain validation, finite connect and overall
+deadlines. Disable redirects, ambient proxies, ambient credentials, automatic decompression, TLS
+early data and protocol upgrades. Missing or empty trust roots fail closed. Send
+`Accept-Encoding: identity`. Prefer an absent Content-Encoding.
+[RFC 9110 §8.4](https://www.rfc-editor.org/rfc/rfc9110#section-8.4) discourages sending `identity`
+there. Accept a sole `identity` token as a local compatibility exception. Reject other codings
+before body parsing. Keep independently valid holds and locations from a well-framed response.
+
+For [content codings](https://www.rfc-editor.org/rfc/rfc9110#section-8.4.1) and
+[transfer codings](https://www.rfc-editor.org/rfc/rfc9112#section-7), trim only outer SP and HTAB
+and compare tokens ASCII case-insensitively. Where a coding is allowed, require one field with a
+single token. Reject duplicates, lists, parameters, quotes, internal whitespace and empty values.
+Enforce the separate [framing rules](#framing-and-recovery).
+
+[RFC 8555 §6.1](https://www.rfc-editor.org/rfc/rfc8555#section-6.1) requires a User-Agent and
+recommends identifying both products. This profile requires both. At construction provide
+`TransportIdentity` for the installed connector, including custom transports. It contains a required
+connector `ProductVersion` and an optional caller `ProductVersion`. Validate each before
+constructing the client. Require nonempty name and version separated by one slash, each part using
+only ASCII letters, digits, dot, underscore and hyphen. Limit each pair to 64 bytes including the
+slash. Reject whitespace, controls, extra separators and missing components before admission.
+
+The wrapper builds one [User-Agent](https://www.rfc-editor.org/rfc/rfc9110#section-10.1.5) from
+`certwright/` followed by the package version, then the connector and optional caller pairs in that
+order, separated by single spaces. Bind it to the request before admission. Require the transport to
+emit it unchanged, without appending another field. Never include account identifiers or
+credentials.
+
+### Targets and links
+
+Require absolute HTTPS URLs for directory and ACME JSON endpoints. Apply the
+[URI grammar](https://www.rfc-editor.org/rfc/rfc3986#section-2). Reject literal double quotes,
+invalid escapes, controls, spaces, non-ASCII wire URLs, userinfo, backslashes, fragments, ambiguous
+numeric hosts, zone IDs, port zero, out-of-range ports and missing hosts. Reject absolute paths with
+literal or percent-encoded dot segments, including mixed forms. Reject encoded path delimiters that
+an intermediary could reinterpret as separators. For relative HTTP references, resolve literal dot
+segments once under [RFC 3986 §5](https://www.rfc-editor.org/rfc/rfc3986#section-5), reject encoded
+dot segments before resolution and revalidate the result. Never decode and re-encode the query.
+Preserve repeated keys, escape spelling and empty query markers.
+
+Keep the exact resolved absolute URL for the JWS. Compare origins separately by scheme, normalized
+host and effective port. Use the original authority for Host. An empty absolute path maps to the
+required slash in [origin-form](https://www.rfc-editor.org/rfc/rfc9112#section-3.2.1) without
+changing the JWS string. Verify this mapping before signing and the effective target after dispatch.
+No other transport rewrite is allowed.
+
+Resolve HTTP Location and Link only against the actual response URL. A single validated Location can
+produce a provisional order read reference on newOrder 201. For registration 200/201 or lookup 200
+it supplies provisional account evidence for original-key lookup only. Never sign a request to an
+unconfirmed account Location. A complete matching account response can establish a binding. A
+pagination next link is actionable only on a successful orders page. Certificate alternate relations
+are actionable only on a successful matching certificate resource. A challenge up link validates the
+existing parent. Other links, redirects and error locations never confer signing authority.
+Display-only references follow [section 6](06-directory-accounts.md).
+
+### Directory index links
+
+On a well-framed response for a non-directory ACME resource described in
+[RFC 8555 §7.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.1), check the `index` relation in
+the bounded [Link list](08-certificates.md#82-link-traversal). Resolve its target against the actual
+response URL and apply the [link context](https://www.rfc-editor.org/rfc/rfc8288#section-3.2) rules
+before comparison. Ignore a link with an unsupported anchor. Compare the exact validated absolute
+spelling with the configured directory, even for an allowed secondary origin. Do not fetch it.
+
+Record one bounded diagnostic per head. Distinguish a match, absence, malformed or unsafe reference,
+distinct competing targets and a well-formed mismatch. Repeated identical references count once for
+comparison and separately toward the Link limit. Expose only the already known directory on a match.
+Keep foreign or invalid targets out of evidence. This diagnostic alone cannot fail a valid response,
+authorize a request, change the scope or replace the directory. Apply independent constraints on
+other relations. Never promote an index target into an actionable next, up or alternate link. A
+single link combining index with an actionable relation is ambiguous and grants no authority. Do not
+require an index on the directory itself. For the diagnostic, unsafe or malformed index data takes
+precedence over ambiguity, then mismatch. An otherwise well-formed HTTPS reference to another
+directory is a mismatch, even on a different host.
+
+### Address policy
+
+Default to the directory origin. Additional origins require a provider, generation and resource
+purpose. An allowed ARI host gains no account access. No link selects another directory, account or
+root set. Apply the same checks to address literals, every resolution and the connected peer. Reject
+mixed approved and forbidden answers. Normalize IPv4-mapped IPv6 to IPv4 first.
+
+The following conservative default deliberately blocks even globally reachable special-use
+subranges. Review the
+[IANA IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/iana-ipv4-special-registry.xhtml)
+and
+[IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/iana-ipv6-special-registry.xhtml)
+registries when updating this policy. These are local restrictions, not an assertion that all these
+addresses are unroutable.
+
+| Family                                | Default exclusions                                                                                                                                                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| IPv4 local and shared                 | `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`                                                                                               |
+| IPv4 special, tests and documentation | `192.0.0.0/24`, `192.0.2.0/24`, `192.31.196.0/24`, `192.52.193.0/24`, `192.88.99.0/24`, `192.175.48.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`                                              |
+| IPv4 multicast and reserved           | `224.0.0.0/4`, `240.0.0.0/4` including limited broadcast                                                                                                                                                     |
+| IPv6                                  | Outside `2000::/3` after mapped-address handling. This excludes unspecified, loopback, compatible, local, multicast, link-local and the well-known `64:ff9b::/96` and `64:ff9b:1::/48` translation prefixes. |
+| IPv6 exceptions inside global unicast | `2001::/23` including Teredo, `2001:db8::/32`, `2002::/16`, `2620:4f:8000::/48`, `3fff::/20`                                                                                                                 |
+
+Private or loopback deployments require a narrow explicit provider policy. Reject unsupported
+proxies and translation paths whose final destination cannot be authorized. Callers must also block
+local routes and network-specific translation prefixes invisible to the library. Use a resolver that
+limits answer count, work and lifetime. A truncation, incomplete classification or excess answer
+count blocks the attempt. A system resolver returning a subset of addresses cannot prove a policy
+covering every DNS record. Apply the rule to the complete candidate set supplied by the approved
+resolver, including literal hosts. Bound and cancel the lookup itself or require a caller-supplied
+resolver with that guarantee. Resolve once per attempt. Pin approved addresses without another
+lookup. Try distinct addresses alternating families within one connection deadline. A failed TCP
+connect before any HTTP write may fall back to another approved address. Stop on peer mismatch, TLS
+validation failure or possible write. Verify the actual peer before TLS and retain the original DNS
+name for SNI.
+
+## 4.3 Bounds
+
+These are mandatory ceilings for the proposed profile, including custom transports. Callers may
+lower them. Use checked arithmetic and reject excess on declaration and while streaming. Concurrency
+is independently configurable from one through 64 slots per client, default four. Share a caller
+admission ledger across clients for a global limit. Keep every committed attempt debit. Return only
+[proven unused byte allowances](08-certificates.md#83-collection-budget). KiB and MiB are binary
+units.
+
+| Item                                                                                    | Maximum                                                            |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Directory URL / decoded directory body                                                  | 512 bytes / 64 KiB                                                 |
+| Other decoded body / aggregate response headers per exchange                            | 1 MiB / 64 KiB                                                     |
+| Links per response / unique fetched paths per collection                                | 32 / 16                                                            |
+| [Resume v1](10-recovery.md#resume-v1) order JSON / any other resume JSON object         | 1,152 KiB / 1 MiB                                                  |
+| Directed source-target edges in one collection                                          | 512                                                                |
+| Total body bytes across a collection                                                    | 8 MiB                                                              |
+| Other URL, including expanded references / serialized request body                      | 8 KiB / 1 MiB                                                      |
+| CSR DER / certificate DER in a revocation request                                       | 512 KiB each                                                       |
+| A and AAAA answers combined / connection attempts                                       | 32 / 4                                                             |
+| Accepted informational responses / exposed field occurrences across all heads           | 4 / 256                                                            |
+| HTTP/1 cumulative plaintext credit P, including all framing                             | H until body admission, then H + B + 64 KiB if a body is permitted |
+| One pre-acknowledgment plaintext read                                                   | 8 KiB                                                              |
+| Inbound TLS bytes since connection start                                                | 256 KiB + 2 × P, at most 2,560 KiB                                 |
+| GET newNonce error body / nonce header value / DNS token                                | 64 KiB / 512 bytes / 256 bytes                                     |
+| Nonces per partition / per client / age                                                 | 8 / 64 / 5 minutes                                                 |
+| Identifiers / authorizations per order / challenges per authorization                   | 128 / 128 / 32                                                     |
+| Decoded EAB key identifier / connector or caller product-version pair                   | 1,024 / 64 ASCII bytes                                             |
+| Contacts / bytes per contact                                                            | 16 / 2,048                                                         |
+| Profiles / decoded UTF-8 bytes per profile name / bytes per descriptor / CAA identities | 128 / 256 / 4,096 / 128                                            |
+| HTTP attempts per operation, listing or collection                                      | Separate finite caller budgets, checked as u32                     |
+| Orders per page / visited pages / distinct candidates per search                        | 256 / 32 / 1,024                                                   |
+| Problem type / title / detail / instance                                                | 2 KiB / 1 KiB / 4 KiB / 8 KiB                                      |
+| Subproblems, total / nested subproblem arrays                                           | 64 / 1 level                                                       |
+| JSON container depth / total values / members in one object                             | 32 / 32,768 / 1,024                                                |
+| Decoded JSON key / aggregate decoded key bytes                                          | 1 KiB / 128 KiB                                                    |
+| PEM certificates per path / properties / group patterns                                 | 16 / 256 / 256                                                     |
+
+The 256-byte profile name limit is a local restriction in addition to the generic JSON key limit.
+Apply the smaller active limit after unescaping, both to the directory key and to the value in an
+order. Use the same rule for [stored profiles](10-recovery.md#resume-v1).
+
+Apply each attempt budget at its own scope. One dispatch consumes one credit from each applicable
+budget in a single transaction. An operation's allowance cannot replenish the listing or collection
+allowance. The [signed retry limit](05-crypto-jose.md#52-replay-protection) also applies. Recheck
+[restored limits](10-recovery.md#restoring-budgets) before any new work.
+
+H is the effective cumulative head limit and B is the smaller of the applicable response limit and
+the dispatch grant. The 256 KiB TLS allowance covers negotiation and fixed overhead. The factor of
+two allows for record framing, padding and moderate fragmentation. This is a local resource policy.
+Highly fragmented streams or large handshakes can fail even when each
+[TLS record](https://www.rfc-editor.org/rfc/rfc8446#section-5.2) is legal. With the default H,
+pre-acknowledgment and bodyless traffic is limited to 384 KiB of inbound TLS data. A maximum body
+grant raises that ceiling to 2,560 KiB only after acknowledgment. Reject overflow before a socket
+read. Raising a ceiling never resets a counter. Test the constants with real TLS records before
+connector qualification.
+
+An initial JSON object counts as depth one. Count keys after unescaping. Bound wire bytes, decoded
+bytes and all length additions independently. A smaller caller ceiling always wins. Require
+deadlines and positive budgets for discovery and collection work.
+
+For a DER input of n bytes use checked unpadded expansion `B(n) = ceil(4n / 3)`. The signed payload
+field needs `B(json_overhead + B(n))` bytes, plus the outer JWS fields, protected header, signature
+and delimiters. Check raw DER and a conservative bound using actual escaped URL lengths and the
+largest allowed nonce before any nonce request. Recheck the exact serialized size before dispatch.
+Apply to both finalize and revoke.
+
+## 4.4 Time and retries
+
+Inject UTC observation time and monotonic deadline time. The transport delivers clock-independent
+`RetryEvidence` for accepted and refused heads. For each of Retry-After and Date preserve Missing,
+Multiple or the single field value within the aggregate head allowance. Use Unavailable when field
+values must be discarded. Never read a connector wall clock to interpret this evidence. The wrapper
+samples `Clock::utc()` once on receipt before any observer wait and resolves both fields against
+that instant. Only the resolved advice, observation time and permitted diagnostics enter the
+receipt. Discard transient field bytes. Multiple Date fields provide no usable server clock.
+
+Parse unsigned decimal delay seconds or an HTTP date per
+[RFC 9110 §10.2.3](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3). Accept IMF-fixdate,
+obsolete RFC 850 and asctime dates. Interpret a two-digit year against the injected observation time
+using the [rolling fifty-year rule](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.7). Choose
+the latest matching year at most fifty years ahead, comparing the entire date and time before
+validating the weekday. For a leap-day observation whose fiftieth anniversary falls in a non-leap
+year, use February 28 at the same UTC time as the inclusive upper bound. This calendar choice is
+local policy. Reject impossible dates. Preserve missing, invalid, duplicate and overflowing advice
+separately from a zero delay. Accumulate unsigned seconds in u64 with overflow checks. A delay whose
+absolute deadline would exceed year 9999 also overflows the
+[resume format](10-recovery.md#resume-v1).
+
+For an absolute retry time R received at local UTC L, use max(0, R − L). When there is one valid
+server Date D, also include R − D in the maximum. Server time may lengthen a wait but cannot shorten
+it. Treat untrusted extreme delays or unreliable clock evidence as a reason to defer to the caller.
+Never clamp a valid delay to the operation deadline. Record observation, source and absolute
+earliest retry once. Use a monotonic timer in-process and recompute from trusted UTC after restart.
+Delay seconds start at receipt and do not depend on Date.
+
+Commit a hold on 429 or 503 before body consumption. It survives body failure. Also commit a hold
+for a validated top-level [rateLimited problem](https://www.rfc-editor.org/rfc/rfc8555#section-6.6)
+on another 4xx or 5xx before returning. A subproblem alone is insufficient. Merge by attempt ID and
+scope without shortening any hold. Missing or invalid advice requires a finite positive fallback
+specified by the caller or an explicit blocked state until review. Never substitute zero. A
+successful ARI interval is polling advice for that certificate. A 202 interval applies only to the
+optional path.
+
+## 4.5 HTTP/1 response processing
+
+Every HTTP/1 adapter must meet the input, acknowledgment and evidence guarantees below. Custom
+adapters may implement equivalent bounds with another decoder or stricter observable framing checks.
+The bundled connector will use one direct TLS connection per exchange with the low-level
+[Hyper 1.13.1 HTTP/1 client](https://docs.rs/hyper/1.13.1/hyper/client/conn/http1/index.html).
+Negotiate HTTP/1.1 only. Send one request in origin-form, an explicit Host, Content-Length for a
+known request body and `Connection: close`. Reject HTTP/0.9, unexpected versions, upgrades and
+tunnels. No pool, pipelining, HTTP/2, forwarded response, proxy mode or detached task. Drop the
+sender, driver, unread data and socket together. The
+[trade-offs](16-decisions.md#163-http-connector) are part of the contract.
+
+### Bounded input before the final head
+
+Use one HTTP decoder. Keep permissive switches for invalid names, whitespace before the colon,
+obsolete folding and ignored fields off. Set
+[per-head limits](https://github.com/hyperium/hyper/blob/v1.13.1/src/client/conn/http1.rs#L490-L519)
+for fields and bytes. A buffer size is neither a cumulative limit nor a substitute for one. For
+small caller caps, respect the library's minimum buffer size and lower the I/O allowance.
+
+1. Bound ciphertext reads from the socket, including TLS negotiation. Apply a separate plaintext
+   counter between TLS and Hyper. Until the final head is returned, supply at most H bytes in total,
+   where H is the effective header ceiling. Count every byte delivered, including status lines,
+   delimiters, interim responses and read-ahead. Do not scan for delimiters, parse fields or reset
+   the counter at a 1xx.
+2. Allow at most one successful read of up to min(8 KiB, remaining credit) per driver turn. Yield to
+   the response future before granting another. At zero credit suspend reads, give the ready final
+   head priority, and fail if the decoder still needs input for that head. Never turn exhaustion
+   into EOF. A head ending exactly at H can succeed.
+3. [on_informational](https://github.com/hyperium/hyper/blob/v1.13.1/src/ext/informational.rs#L18-L27)
+   records only bounded counts and a sticky refusal flag. Reject excess responses or fields, invalid
+   versions and forbidden framing fields on 1xx. Never use interim nonces, locations or links. A
+   callback cannot stop Hyper from processing more bytes already buffered. Check the flag before
+   more reads and before exposing a final head, even when the final response arrived in the same
+   read. Reject 101 separately.
+4. Hold the connection while the observer commits. For HEAD, 204 or 304, close after observing the
+   final head without resuming the driver, increasing either credit or polling a body. For an
+   accepted response permitted to carry a body, resume within the [phase limits](#43-bounds). Raise
+   total plaintext credit to H + B + 64 KiB measured from the first byte. Count coalesced bytes
+   once. Enforce B separately on declared length and every delivered data frame before storage or
+   parsing. A frame crossing B fails and consumes the remaining grant. Bound wire work even for tiny
+   chunks, extensions and empty data. This policy specifies total bytes, without claiming exact
+   chunk counts or exact overhead measurements from a decoded stream.
+
+### Framing and recovery
+
+Apply [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) to the message exposed by
+the decoder. Require exactly one decimal Content-Length field, a single Transfer-Encoding field
+containing only [case-insensitive](#42-routing-and-tls) `chunked`, or permitted close delimiting for
+a body. Refuse even identical repeated lengths, comma lists, combined codings, unannounced upgrades
+and any visible conflict. Reject a Trailer declaration and any trailer frame, even after valid data.
+Require end of message before returning parsed content. For close delimiting require authenticated
+TLS closure. If the adapter cannot distinguish truncation, reject this form. Never reuse surplus
+bytes.
+
+HEAD, informational, 204 and 304 responses have no body. On HEAD, including HEAD 200, and on 304
+accept one valid Content-Length or a sole `Transfer-Encoding: chunked` as hypothetical GET metadata
+unless the status forbids it. Neither indicates actual bytes to read or charge. This also applies
+when the decoder exposes only the coding. A 304 cannot satisfy an operation that requires 200.
+Status prohibitions take precedence even for HEAD. Reject Content-Length and Transfer-Encoding on
+1xx and 204 under [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110#section-8.6) and
+[RFC 9112 §6.1](https://www.rfc-editor.org/rfc/rfc9112#section-6.1). Never poll a bodyless stream.
+Reject observable body data where forbidden and close unconditionally. Buffered surplus bytes can be
+invisible to the caller.
+
+| Observation                                                                     | Evidence allowed                                                                                                 |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Missing final head, decoder error, interim refusal or exceeded header allowance | No actionable metadata. Close and retain the dispatch record.                                                    |
+| Complete final head with a detectable framing violation                         | No body poll, reference or nonce. A reliable 429 or 503 requires a hold.                                         |
+| Accepted head with one independent field invalid                                | Keep independently valid facts. Duplicate Location yields no reference. Invalid Retry-After cannot waive a hold. |
+| Accepted head with an incomplete or invalid body                                | Keep provisional Location and holds. No confirmed success, retry from a problem, or promotion of a reference.    |
+
+Use [`Received::FramingRefused`](api-contract.rs) for a complete but refused head with a reliable
+final status. Stop the driver and close without polling the body. If the wrapper detects the
+violation on `Received::Head`, discard the unpolled body and take the same branch. Retain only the
+expected framing policy, status and [clock-independent retry evidence](#44-time-and-retries). The
+wrapper creates a `RefusalReceipt` with the status, policy, UTC receipt time and resolved advice.
+Associate it with the original attempt and scope. A refusal takes the place of the ordinary header
+event. Exclude all URLs, links, nonces, other fields and body data. Await `observe(FramingRefused)`,
+commit the [429 or 503 hold](#44-time-and-retries) and settle usage before returning
+InvalidResponse. Preserve uncertainty of any possible mutation. A failed commit returns Observer and
+blocks progress until recovery.
+
+For example, repeated identical Content-Length fields can reach the client but violate local policy.
+Honor independently valid Retry-After on such a refusal. If the decoder requires the response to be
+discarded under [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3), never use its
+field values. With a reliably exposed final 429 or 503 apply only local fallback or blocking. An
+adapter error without a reliable final head carries no status or advice. Never reconstruct either
+from raw bytes, debug text or a second HTTP parser.
+
+Hyper
+[removes Content-Length](https://github.com/hyperium/hyper/blob/v1.13.1/src/proto/h1/role.rs#L1176-L1181)
+when Transfer-Encoding is present. A sole exposed chunked coding therefore includes wire messages
+that carried both fields. The bundled profile explicitly follows transfer coding precedence in this
+case. It cannot certify raw field absence or strict CRLF
+([RFC 9112 §2.2](https://www.rfc-editor.org/rfc/rfc9112#section-2.2) allows LF). A connector that
+exposes both fields must reject the conflict. Report the decoder policy in evidence. Never claim
+that a normalized head passed a raw-field check.
+
+Even on an accepted chunked 201, Location can authorize only the scoped reconciliation read in
+[section 4.2](#42-routing-and-tls). Require the correct operation, account, origin, generation and
+fresh admission. Confirm the returned resource and intent before any mutation. Never persist raw
+headers, relay the response or derive authority from a redirect.

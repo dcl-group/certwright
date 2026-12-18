@@ -1,0 +1,125 @@
+{
+  "source": "draft-ietf-tls-trust-anchor-ids-08 sections 7 through 7.3",
+  "cases": [
+    {
+      "hex": "0000",
+      "result": "empty"
+    },
+    {
+      "hex": "00080000000481fd5901",
+      "result": "id-32473.1"
+    },
+    {
+      "hex": "0005fffe0001ab",
+      "result": "preserve-unknown"
+    },
+    {
+      "hex": "000a00000001010000000101",
+      "result": "reject-duplicate-id"
+    },
+    {
+      "hex": "0008fffe0000fffe0000",
+      "result": "reject-duplicate-unknown"
+    },
+    {
+      "hex": "0008ffff0000fffe0000",
+      "result": "reject-unsorted"
+    },
+    {
+      "hex": "00050000000201",
+      "result": "reject-truncated-value"
+    },
+    {
+      "hex": "000000",
+      "result": "reject-trailing-octet"
+    },
+    {
+      "hex": "0006000100020000",
+      "result": "reject-empty-groups"
+    },
+    {
+      "hex": "00260000000481fd59010001001a001809910b910b02026481480d81fd5981fd5903032a80648148",
+      "result": "id-and-two-groups"
+    },
+    {
+      "hex": "00080001000400020201",
+      "result": "reject-truncated-pattern"
+    },
+    {
+      "hex": "00060002000201ff",
+      "result": "preserve-reserved"
+    },
+    {
+      "hex": "00050000000100",
+      "result": "id-zero"
+    },
+    {
+      "hex": "0024000000200101010101010101010101010101010101010101010101010101010101010101",
+      "result": "id-32-components"
+    },
+    {
+      "hex": "000400000000",
+      "result": "reject-empty-id"
+    },
+    {
+      "hex": "002500000021010101010101010101010101010101010101010101010101010101010101010101",
+      "result": "reject-long-id"
+    },
+    {
+      "hex": "000700000003018000",
+      "result": "reject-nonminimal-id"
+    },
+    {
+      "hex": "00050000000181",
+      "result": "reject-truncated-id"
+    },
+    {
+      "hex": "0009000100050003028001",
+      "result": "reject-infinite-lower"
+    },
+    {
+      "hex": "0009000100050003020201",
+      "result": "reject-inverted-range"
+    },
+    {
+      "hex": "000700010003000100",
+      "result": "reject-empty-pattern"
+    },
+    {
+      "hex": "00080001000400020101",
+      "result": "reject-unpaired-lower"
+    },
+    {
+      "hex": "0009000100050003020181",
+      "result": "reject-incomplete-bound"
+    },
+    {
+      "hex": "00",
+      "result": "reject-missing-length"
+    },
+    {
+      "hex": "0001",
+      "result": "reject-truncated-list"
+    },
+    {
+      "hex": "0003000200",
+      "result": "reject-truncated-entry"
+    },
+    {
+      "hex": "00080001000400010101",
+      "result": "reject-groups-length"
+    },
+    {
+      "hex": "00130001000f000d0c818080808080808080800080",
+      "result": "large-bound"
+    },
+    {
+      "hex": "000a00010006000403008100",
+      "result": "finite-upper-128"
+    },
+    {
+      "hex": "0012000100050003020102000100050003020102",
+      "result": "reject-duplicate-groups"
+    }
+  ]
+}

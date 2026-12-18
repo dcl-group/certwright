@@ -1,0 +1,103 @@
+# 16. Design decisions and release gates
+
+| Decision                                                                                                     | Reason and consequence                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Offer one operation at a time                                                                                | A scheduler can commit a location before another request. A script needs an explicit loop.                                                                                                                                                                                  |
+| Separate admission, dispatch and header acknowledgment                                                       | A reservation can expire while signing. A response body can be lost after a durable hold.                                                                                                                                                                                   |
+| Preserve exact target and separately compare origin                                                          | A normalized URL can authorize the same host yet change the JWS input.                                                                                                                                                                                                      |
+| Use [Hyper on one HTTP/1.1 connection](#163-http-connector) per exchange                                     | Bound input at the TLS and HTTP interfaces. Each request pays for its own handshake. Normalized framing limits the evidence available.                                                                                                                                      |
+| Keep signer, crypto and registry separate                                                                    | A nonexportable account key cannot establish global key separation alone.                                                                                                                                                                                                   |
+| Keep the [registration or finalization pin](05-crypto-jose.md#55-reservation-lifetime) on the signed attempt | Nonce acquisition leaves the parent pin intact. An eligible badNonce retry incurs a new reservation and admission after closing its predecessor.                                                                                                                            |
+| Apply [one profile name limit](06-directory-accounts.md#61-discovery) at every boundary                      | The 256-byte cap keeps selected names representable in resume v1. Reject over-limit input and retain the original evidence for reconciliation.                                                                                                                              |
+| Validate [restored budgets](10-recovery.md#restoring-budgets) against current grants                         | A wider storage integer cannot raise a limit. Under tighter policy existing work may require explicit reconciliation before it can continue.                                                                                                                                |
+| Check [existing account roles](05-crypto-jose.md#account-key-preflight) even for lookup                      | A negative search for a leaf can race a new reservation. Imports require trustworthy inventory history and a stable claim.                                                                                                                                                  |
+| Preserve [completed representations by reference](10-recovery.md#completed-downloads)                        | A DER leaf omits the PEM properties block. Keep one protected original per target and revision-linked decisions. Stores must commit references atomically and revalidate on restore.                                                                                        |
+| Allow [larger local order records](10-recovery.md#resume-v1)                                                 | Location and local bindings can make a stored order larger than its wire body. Budget up to 128 KiB more per order. Keep the existing HTTP and URL limits.                                                                                                                  |
+| Serialize [finalization by order](07-orders-dns01.md#order-finalization-fence)                               | Operation IDs and CSR pins alone cannot arbitrate different keys. Persist a common fence. When a delayed effect cannot be excluded, this can leave the order blocked until expiry.                                                                                          |
+| Bind [release proofs](05-crypto-jose.md#pin-state-transitions) to both stores                                | Local counters can coincide. Authenticate the full allocation across stores and preserve namespace history on migration.                                                                                                                                                    |
+| Issue [deadlines per client](02-public-api.md#25-time-cancellation-and-adapter-coordination)                 | Equal durations can have different origins. Recreate deadlines on restore or client replacement.                                                                                                                                                                            |
+| Pass connector identity at construction                                                                      | A custom transport cannot append product information after admission. Each adapter needs validated configuration.                                                                                                                                                           |
+| Separate a [refused head](04-transport.md#framing-and-recovery) from a decoder failure                       | Preserve conservative backoff when a status is observable without exposing a stream or signing target.                                                                                                                                                                      |
+| Compare [verified issuance](11-mtc.md#issuance-identity-and-path-selection) separately from the TLS path     | The CA and log must match even when path-specific anchor IDs differ. Store both kinds of evidence.                                                                                                                                                                          |
+| Bind a [badNonce successor](10-recovery.md#closing-a-finalization-retry) to a specific rejected attempt      | No durable nonce. A stopped worker can relinquish its reservation without releasing a successor's fence.                                                                                                                                                                    |
+| Separate [revocation-only access](09-renewal-revocation.md#93-revocation)                                    | A retired issuing account needs a dedicated refresh and gives no access to issuance.                                                                                                                                                                                        |
+| Resolve retry advice with the wrapper's injected clock                                                       | Custom transports need only preserve the bounded field evidence. The same clock governs accepted and refused heads.                                                                                                                                                         |
+| Handle unsupported account listing                                                                           | [Boulder documents this divergence](https://github.com/letsencrypt/boulder/blob/v0.20261214.0/docs/acme-divergences.md). An omitted orders URL makes listing Unsupported. Known orders remain readable. Only the original creation with a lost Location remains unresolved. |
+| Keep classic and MTC evidence separate                                                                       | An unverified draft can be disabled without losing conventional operations.                                                                                                                                                                                                 |
+
+## 16.1 Delivery order
+
+1. Record the design, threat model, transport contract and independent vectors in the repository.
+   Implement exchange hooks and failure tests before building mutations. Freeze the conventional API
+   only after a minimal consumer, a scheduler and a process-restart example compile and run.
+2. Qualify classic DNS-01 with EAB, profiles, ARI, revocation and observable failures. Consumers
+   qualify their own storage, policy and rollout independently.
+3. Qualify the versioned extension with the two-path consumer example and independent proof
+   verification. Rehearse disabling new requests without abandoning pending work.
+
+Plan separate crates.io packages for `certwright` and `certwright-mock`. The mock is test tooling.
+Its release requires a documented API,
+[independent consumer tests](14-layout.md#143-independent-mock-server), isolation checks,
+compatibility review and its own authorization. The client must build and run its minimal example
+without a published mock.
+
+## 16.2 Version and release discipline
+
+Both packages inherit the repository URL for `dcl-group/certwright` on GitHub. The intended
+crates.io owners for each are the user `dmitrybikman` and the team `github:dcl-group:crates`.
+Recheck the intended accounts before registration and verify both owner lists after assignment.
+Repository metadata alone provides no evidence of hosting, registration or ownership.
+
+The unpublished 0.1.0 scaffold has no API compatibility promise. Select the first public version
+during release review. An unpublished number alone does not establish a release line. For published
+versions use [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html). Before 1.0
+reserve minor increments for breaking changes and preserve compatibility within a minor line. Review
+public types, feature implications, MSRV and resume schemas separately. Synchronize package versions
+while the mock and client share a release. Record behavior changes in the changelog.
+
+Before release recheck standards, errata, CA documentation, dependencies, licenses, provenance and
+advisories. Record feature and CA evidence, toolchains and limits. Run formatting, strict Clippy,
+tests, rustdoc with examples, dependency checks and clean package verification. Check the private
+reporting channel. Confirm both package names and ownership immediately before registration. Remove
+the publication guard only for an authorized release. Registration, publication, pushing and tagging
+each require explicit authorization.
+
+## 16.3 HTTP connector
+
+Use `hyper::client::conn::http1` for the first bundled connector. The
+[exchange contract](04-transport.md#45-http1-response-processing) requires a caller-owned driver, an
+exact request target and a bounded stream between TLS and the HTTP decoder. A connection per
+exchange costs a DNS decision, TCP connection and TLS handshake. It removes the next request on that
+socket as a destination for surplus response bytes. It cannot establish how an upstream service
+parsed a message.
+
+| Choice                                                                                            | Consequence                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Low-level Hyper                                                                                   | Own the peer, TLS session, driver and byte counters. Reuse an existing framing decoder. Accept the limits of normalized headers.                                                                                                                                                               |
+| reqwest                                                                                           | [Redirect, proxy and retry policies](https://docs.rs/reqwest/latest/reqwest/struct.ClientBuilder.html) are configurable. Its high-level URL and connection interfaces do not provide the required direct control over each driver poll, exact origin-form bytes and pre-head plaintext credit. |
+| Direct Tokio/rustls and [httparse](https://docs.rs/httparse/1.10.1/httparse/struct.Response.html) | Preserve field occurrences with fewer packages. Own HTTP serialization, framing precedence, informational responses, chunk extensions, trailers, EOF, cancellation, fuzzing and maintenance.                                                                                                   |
+| Raw header scanner in front of Hyper                                                              | Two implementations can disagree on boundaries. A substring search can also match body bytes. Exclude both approaches.                                                                                                                                                                         |
+
+[RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) gives transfer coding priority
+and recommends treating both fields together as an error. Accepting normalized chunked responses
+trades that diagnostic for a single maintained decoder. Restrict this choice to a direct,
+authenticated, single-use connection. Never interpret hidden fields through debug output or private
+extensions. Where a caller requires raw conflict rejection, use a qualified single-decoder custom
+transport or refuse the configuration before admission. Reopen this decision before adding proxy
+support, connection reuse or a different HTTP version. HTTP/2 needs its own admission, stream reset,
+retry, compression and header limit analysis.
+
+A synthetic plaintext study of Hyper 1.13.1 on both supported toolchains confirmed that either field
+order hides the length, per-head limits alone let an 80 KiB sequence pass, and a cumulative input
+gate can accept 65,536 bytes while refusing the next byte. In separate synthetic 429 and 503
+responses, identical duplicate lengths exposed status and retry advice for local refusal.
+Conflicting lengths failed decoding before any head was available. A callback recorded nine
+coalesced interim responses before control returned. A sticky refusal prevented use of the final
+response. An isolated Hyper and tokio-rustls experiment over an in-memory pipe repeated the boundary
+checks under TLS 1.2 and 1.3. A close-delimited response without
+[authenticated closure](https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html) could
+deliver data before failing at EOF. Require successful end of message before acceptance, even if a
+parser already has enough data for a complete object. A 1 MiB response passed within credit.
+One-byte TLS records exhausted the configured ciphertext budgets during either headers or body. This
+study supports the resource policy. [Connector qualification](17-open-points.md) still requires the
+actual adapter, operating-system sockets, resolver, observer, cancellation and accounting paths.

@@ -1,0 +1,21 @@
+{
+  "source": "RFC 8555 sections 6.2, 6.3 and 7.5.1, synthetic inputs",
+  "publicKey": {
+    "kty": "EC",
+    "x": "FePlJQiFGMl9PrLKnhD6UlPZGdikpsWzvcf5juySciA",
+    "y": "tqOAg-0jBJxIPen6jhuhtJQdQyWIuFAb1IiuwygiyyA",
+    "crv": "P-256"
+  },
+  "url": "https://ca.example/challenges/7",
+  "kid": "https://ca.example/accounts/1",
+  "postAsGet": {
+    "protected": "eyJhbGciOiJFUzI1NiIsImtpZCI6Imh0dHBzOi8vY2EuZXhhbXBsZS9hY2NvdW50cy8xIiwibm9uY2UiOiJjM2x1ZEdobGRHbGpJRzV2Ym1ObElERSIsInVybCI6Imh0dHBzOi8vY2EuZXhhbXBsZS9jaGFsbGVuZ2VzLzcifQ",
+    "payload": "",
+    "signature": "4_IeGJLZksnh4FLElL_NHX2raXeUsBAL-ylrv9q4WS3-SqQINWE43l80J1-kdHH1wU7owCt6oxO53VI9ylTQsw"
+  },
+  "acknowledge": {
+    "protected": "eyJhbGciOiJFUzI1NiIsImtpZCI6Imh0dHBzOi8vY2EuZXhhbXBsZS9hY2NvdW50cy8xIiwibm9uY2UiOiJjM2x1ZEdobGRHbGpJRzV2Ym1ObElESSIsInVybCI6Imh0dHBzOi8vY2EuZXhhbXBsZS9jaGFsbGVuZ2VzLzcifQ",
+    "payload": "e30",
+    "signature": "dvgMGMNImQgbz2-6Qv8WgQZ0dXv86aECUbv8tVFGMoFsKtsd03fj-BWpEaiyf19e-XGkwpR7FerAkBtGnuXdrA"
+  }
+}

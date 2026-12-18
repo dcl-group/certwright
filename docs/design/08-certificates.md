@@ -1,0 +1,116 @@
+# 8. Certificate responses
+
+## 8.1 Primary candidate
+
+Download only from a validated valid-order certificate URL by authenticated POST-as-GET. Declare the
+accepted media types. Parse the actual response type and parameters before decoding. Ordinary
+issuance uses `application/pem-certificate-chain` under
+[RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.4.2).
+[Verified erratum 5983](https://www.rfc-editor.org/errata/eid5983) places the next BEGIN boundary
+immediately after the previous block's terminating line ending. There is no blank line. The final
+line ending is part of each
+[strict RFC 7468 message](https://www.rfc-editor.org/rfc/rfc7468#section-3).
+
+For ordinary PEM only, deliberately deviate from the erratum by also accepting exactly one empty
+line between adjacent certificates. This accommodates the original
+[RFC 8555 §9.1 grammar](https://www.rfc-editor.org/rfc/rfc8555#section-9.1). Reject two or more
+empty lines, whitespace-only lines and leading or trailing blank lines. The
+[extended format](11-mtc.md#113-property-decoding) always requires direct adjacency, including after
+the properties block. Recognize LF, CRLF and CR as line endings per RFC 7468. Require a final line
+ending. Use exact labels, 64 base64 characters on nonfinal lines and canonical padding on the last
+line. Require at least one certificate and complete, bounded DER objects. Reject extra data,
+unexpected labels, private keys, invalid base64, malformed lengths, empty chains and a negotiated
+format mismatch.
+
+Return the original bounded representation, ordered DER blocks (leaf first), media type, source,
+relation, links, observation and any path properties together. Keep the candidate explicitly
+unverified. For restart, preserve each completed representation in an
+[authenticated artifact](10-recovery.md#completed-downloads). Only the consumer can check signature
+chains, trust anchors, SANs, validity, usage, issuer and the reserved public key. An order status is
+insufficient evidence. The caller can download again using the saved order without another DNS
+challenge.
+
+## 8.2 Link traversal
+
+Parse every [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288#section-3) field as a list, respecting
+angle brackets, quoted strings, escaped characters and relation lists. Reject ambiguous repeated rel
+or anchor parameters on a link as a local restriction. Match complete registered relation tokens
+case-insensitively. Ignore an unsupported anchor context. Never split blindly on commas. Validate
+each resolved target under the original scope.
+
+For `alternate` under [RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.4.2) the
+client requires byte-identical end-entity DER. Intermediates can differ. This rule cannot establish
+trust. The distinct [optional relation](11-mtc.md#112-download-sequence) has meaning only in the
+selected MTC dialect. For a classic order leave it inert.
+
+Bind one ordered Accept list to the account, issuance and collection. Require the exact same list on
+every request and after restore. A flexible MTC list can accept either representation. Record the
+actual media type separately. A different list cannot reuse this collection or silently refresh its
+budget.
+
+Keep the [edge records](10-recovery.md#resume-v1) separately from the set of fetched targets. For
+each accepted source response record its attempt ID, destination and relations. Before adding a
+directed edge, reject a self-link or any target that already reaches its source through accepted
+edges. Serialize this check and insertion across workers. Rebuild this bounded graph on restart. A
+target shared by two branches is allowed. Retain both incoming edges and deduplicate the fetch
+within the collection using the exact resolved URL. Never auto-follow a link.
+
+Preserve every applicable relation constraint. An ordinary edge cannot be downgraded by also
+advertising it as optional. For a target with both relations require the same leaf, consumer
+identity verification and ordinary status rules. Recheck a prior result against new constraints
+before using it via a new edge. A pending optional result cannot satisfy an ordinary edge. Reject
+ambiguous or unauthorized references before dispatch.
+
+Serialize relation changes and visits by collection and exact target. Allow one in-flight fetch per
+target. If a new ordinary edge reaches an optional target that already returned 202, keep the same
+path slot and the target's existing poll delay, expiry, holds and charges. When due, a separately
+admitted fetch may reuse that slot with a fresh HTTP and byte grant under the stricter ordinary
+rules. A new 202 then fails that path. Retire the earlier pending row with the failure, keeping its
+attempt history. Never fork a timer, shorten the delay or bypass a missing-advice decision through
+another edge. Recheck all current constraints before attaching an in-flight result. Preserve the
+primary and previously validated paths on failure.
+
+Charge a collection for primary and subsequent path retrievals. Bound unique paths, elapsed time,
+bytes and admitted attempts including retries. Persist visited targets and remaining budgets across
+restarts. A permitted re-poll of a pending target consumes attempts and bytes without expanding the
+graph again. Preserve an accepted primary even on a loop, oversize optional path, invalid property
+list or exhausted optional budget. Never silently substitute an alternate.
+
+Require 200 for a completed certificate response. A 202 on primary or ordinary alternate is a
+protocol failure. Only the [MTC extension](11-mtc.md#112-download-sequence) can yield a pending
+download. Handle a framing, limit or I/O error independently for each path.
+
+## 8.3 Collection budget
+
+Bind one collection ID to the issuance, scope, visited set, remaining attempt and path counts,
+absolute UTC expiry and byte ledger. Primary and alternate downloads, including failed reads,
+retries and deferred polls, share the ledger. Auxiliary nonce exchanges charge HTTP attempts and no
+path slots. A pending poll reuses the target's slot.
+
+At dispatch reserve a response allowance keyed by collection and attempt. HEAD always reserves zero
+and never consumes a body, even on an error. A permitted Content-Length or chunked coding on HEAD is
+hypothetical metadata only. GET newNonce reserves up to 64 KiB for errors. On a completed 204,
+settle at zero and return that allowance. Apply the
+[bodyless rules](04-transport.md#framing-and-recovery) to the fields and any observable surplus
+data. Charge other GET error bodies and every path response, including optional 202 bodies, to the
+ledger. Bound each ordinary path response by 1 MiB or its smaller granted share.
+
+Reserve path slots and bytes atomically with dispatch. Settled charges plus outstanding allowances
+cannot exceed 8 MiB. When all remaining bytes are temporarily reserved, defer without a recorded
+dispatch. At admission return `Admission::Defer`. At dispatch return `Dispatch::Deferred` with the
+fenced proof, no debit and no remaining permit for that attempt. Recheck after settlement under the
+original deadline using a fresh attempt and admission. BudgetExhausted means the available budget
+has been irreversibly consumed. If partial headroom remains, grant no more than that share or defer
+before dispatch. Enforce the allowance on declared and streamed content. A full-size reservation is
+not evidence that bytes were actually read.
+
+The observer returns the committed allowance with the dispatch acknowledgment. Pass it to the
+transport as a hard bound and report consumption to the observer before continuing. A declared
+excess or streaming failure has no authority to exceed that bound.
+
+Settle a completed attempt once using its measured consumption, returning only proven unused bytes.
+On crash or uncertain consumption retain the entire allowance as spent. Replaying a settlement
+cannot refund twice. Restore the ledger and original expiry before admitting more work. Compute the
+local monotonic deadline from the remaining trusted UTC interval and the caller's shorter deadline.
+Stop on expiry or unreliable time. Never reset a budget on restart or discard an accepted primary
+when the collection ends.

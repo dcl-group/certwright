@@ -1,0 +1,141 @@
+# 3. Resource bindings and errors
+
+## 3.1 Identity
+
+A scope is an opaque caller identifier plus a configuration generation and exact directory URL.
+Compare the entire tuple. Two providers can use the same directory with different accounts, roots
+and quotas. Each client handles exactly one such scope. A generation change invalidates pending
+permits and cached nonces. Migrating a known account to a new generation requires explicit
+revalidation by the caller.
+
+| Handle          | Required evidence beyond scope                                                               |
+| --------------- | -------------------------------------------------------------------------------------------- |
+| Account         | Validated account URL, registry namespace, account claim and matching public key fingerprint |
+| Order           | Account, order URL, expected identifier set, profile and replacement binding                 |
+| Authorization   | Account and membership of its URL in the observed order                                      |
+| Challenge       | Authorization, type and URL from its challenge list                                          |
+| Certificate     | Account, valid order, certificate URL and selected dialect                                   |
+| Additional path | Original issuance, source response, relation and approved resolved URL                       |
+
+An authorization may be reused across orders. Keep the parent association on the handle used by this
+operation. Never derive membership by matching a DNS name. Validate bindings before calling a
+signer. The current policy must also authorize resolution and connection.
+
+Handles have private constructors. An owned snapshot records what the CA said at a particular time.
+Reading an updated snapshot leaves earlier ones intact. A stale snapshot cannot override a newer
+application generation. A provisional location permits reconciliation only. A provisional order
+allows an admitted order read. A provisional account location is a comparison value for a lookup
+with the original key. Evidence exposes these as separate types. A provisional account cannot be
+converted to an account binding or used as a signing target.
+
+## 3.2 Result contract
+
+Every Client operation returns a typed value or failure with its operation ID and caller correlation
+token. The observer sees every exchange including auxiliary attempts. The result names the decisive
+attempt and exposes its available metadata. Success and failure both carry the
+[same evidence type](api-contract.rs). Keep an ordered summary for every allocated attempt,
+including deferred and unsent attempts, parent IDs for auxiliary work, separate stages, status when
+received, observer results, definitive rejections and the final decision. Preserve allocation order
+even when a child is dispatched before its parent. A local refusal has no fabricated HTTP status.
+For accepted heads, metadata includes observed time, purpose, scope reference, operation, attempt,
+status, media type, safe validated links and location, retry advice and bounded diagnostics. Access
+to sensitive fields must be explicit. A [framing refusal](04-transport.md#framing-and-recovery)
+exposes only bounded status and hold evidence with local attempt metadata.
+
+Report the error category, last observed stage and certainty of the mutation independently. A nonce
+fetch can have an HTTP response while the intended order was never sent. A complete 201 whose
+validated identifier set differs from the request must produce `BindingMismatch` and
+`BindingConflict::Confirmed` together. The effect of the requested creation remains Unknown. The
+confirmed conflict requires quarantine even when a Location was recorded. A confirmed rejection of
+one attempt does not settle a later attempt.
+
+| Last observation                                                     | Effect of the requested mutation         | Next step                                                                                              |
+| -------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Admission refused or nonce fetch failed before the signed request    | Unsent                                   | Resolve the prerequisite and request fresh admission                                                   |
+| Dispatch recorded, response lost                                     | Unknown                                  | Reconcile using the recorded intent and attempt ID                                                     |
+| Order headers acknowledged, 201 with a validated Location, body lost | Unknown, provisional reference available | Read that order through the original account                                                           |
+| Complete 201 with a validated but different identifier set           | Unknown, confirmed conflict              | Quarantine. Do not read the recorded Location.                                                         |
+| Complete, definitive badNonce rejection                              | Rejected for this attempt                | The client records it before applying the [bounded retry rule](05-crypto-jose.md#52-replay-protection) |
+| Complete, validated order returned                                   | Confirmed by the CA                      | Commit the snapshot before following authorizations                                                    |
+
+The last row describes the running process. After a crash the next worker can rely only on
+[committed evidence](10-recovery.md#102-crash-boundaries).
+
+The [Rust appendix](api-contract.rs) defines `FailureKind`, `Stage` and `Certainty`. Stage is the
+furthest established fact for the decisive attempt. Local is valid with no attempt. Effect concerns
+the requested mutation. Use NotApplicable for a pure read, Unsent before any possible effect,
+Unknown after a possible effect, Rejected on definitive refusal and Confirmed on verified success. A
+recorded dispatch is a recovery boundary. Even if the wrapper never started transport, Unsent after
+that boundary requires [committed no-handoff evidence](04-transport.md#41-one-permit-one-exchange).
+A failed settlement in that branch leaves the mutation Unknown. The durable ledger can lag the
+running process. A failed settlement after a confirmed effect is still an error with Confirmed
+certainty.
+
+| Failure kinds                                                      | Caller action                                            |
+| ------------------------------------------------------------------ | -------------------------------------------------------- |
+| InvalidInput, Unsupported, PolicyDenied, KeyConflict               | Correct prerequisites. No substitution.                  |
+| Deferred, PermitExpired, BudgetExhausted                           | Reconsider time and credit. Preserve holds.              |
+| Registry, Signer, Crypto, Transport, Observer, Cancelled, Deadline | Inspect stage and effect before further work.            |
+| InvalidResponse, BindingMismatch                                   | Reconcile provisional evidence or quarantine a conflict. |
+| Acme, RateLimited, Unavailable                                     | Apply operation-specific policy and retry advice.        |
+
+An `Ok(Observed<AccountSnapshot>)` confirms a valid observation. For
+[unconfirmed contact updates](06-directory-accounts.md#contact-update-results) the decisive attempt
+still has Unknown effect. Its origin records the discrepancy. A successful account read has
+NotApplicable effect.
+
+For order creation and subsequent `read_order` calls record any `BindingMismatch` in
+`Evidence::binding_conflict`. `BindingConflict::Provisional` describes inconsistent response
+evidence requiring a separate read. A missing or wrong profile or replacement echo alone stays
+provisional. `BindingConflict::Confirmed` requires positive evidence of a conflict, such as a
+complete, validated identifier set different from the one requested or an authoritatively
+established foreign account. A truncated or malformed object cannot establish that conflict. A
+confirmed conflict takes precedence over `Certainty::Unknown` in
+[`classify_creation`](api-contract.rs). Quarantine the evidence even if it includes a previously
+recorded Location. Preserve the conflict if an observer failure masks the original error. Await
+`observe(Quarantine)` to invalidate read authority across workers and restarts. Include the
+observing attempt, original creation journal and attempt, and any validated order reference. On
+reread, bind the observing attempt to that original record through its plan. A reread keeps
+NotApplicable effect even on a confirmed conflict. A failed commit blocks further work until the
+evidence has been reconciled. Permit no automatic read, adoption or mutation through that reference.
+
+The operation handles eligible badNonce retries internally. A later success includes every earlier
+rejection. Stop on any failed prerequisite, cancellation, invalid nonce or exhaustion, returning the
+decisive cause and prior evidence. A failed attempt to acquire a fresh permit after a rejection does
+not convert that rejection into an unknown write. Never replay a different problem type.
+
+Pending is a successful typed alternate outcome. Every parsed certificate candidate is unverified.
+Neither requires parsing an error message. Preserve ACME problem type identifiers, status,
+subproblems and affected identifiers, including unknown types under limits. Keep hostile detail and
+instance URLs outside ordinary formatting. Unknown resource states block progression.
+
+Parse a single Content-Type under
+[RFC 9110 §8.3.1](https://www.rfc-editor.org/rfc/rfc9110#section-8.3.1). Compare type, subtype and
+parameter names case-insensitively. For application/json and application/problem+json allow no
+parameters or a single UTF-8 charset, case-insensitive and optionally quoted. Validate actual UTF-8.
+Reject duplicate parameters, unknown charsets, other parameters and ambiguous or missing required
+media types. Certificate formats accept no parameters. No media type is required for a successful
+bodyless response. [Check the entire JSON structure](14-layout.md#142-json-boundary) before
+interpreting fields.
+
+An action based on a problem requires the expected operation, HTTP status, a complete
+application/problem+json document and one exact top-level type. Compare decoded field names and
+reject duplicates even through JSON escapes. A subproblem, conflicting status, wrong media type or
+unknown type cannot trigger replay, prove account absence or establish terminal revocation. Require
+400 for badNonce on a signed exchange and for accountDoesNotExist on lookup only. Apply
+[403 userActionRequired](06-directory-accounts.md#63-consent-and-external-binding),
+[403 orderNotReady and 400 badCSR](07-orders-dns01.md#74-finalization),
+[rateLimited on 4xx or 5xx](04-transport.md#44-time-and-retries) and the
+[revocation status policy](09-renewal-revocation.md#93-revocation) in their respective contexts. A
+missing optional problem status is valid. A present status must agree with the HTTP status to drive
+an action. Header holds remain effective independently. Allow a single bounded subproblems array
+with per-item identifiers. Reject a top-level identifier and, as a local complexity limit, nested
+subproblems. Redact even unknown types and expose only a sanitized error source.
+
+## 3.3 Capability order
+
+Validate build support, input, scope and cached directory capabilities before side effects. When a
+build feature is absent, fail before network or key access. Discovery is a separate operation. A
+missing remote capability blocks the corresponding mutation. A missing optional endpoint and a
+malformed advertised endpoint produce different results. A policy change can tighten admission
+between discovery and dispatch.

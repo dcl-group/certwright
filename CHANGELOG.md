@@ -1,0 +1,29 @@
+# Changelog
+
+## Unreleased
+
+- Set up a Rust 2024 workspace. Version 0.1.0 is an unpublished scaffold with no API compatibility
+  promise. Select the first public version at release review.
+- Set the shared GitHub repository in both manifests. Planned separate crates.io releases for the
+  client and the mock. Publication remains disabled for both packages.
+- Documented the proposed API, consent, key separation, recovery records, verification
+  responsibilities and limits. Selected a single-use Hyper HTTP/1.1 design with bounded input and
+  explicit normalized framing rules.
+- Clarified repeated key reservations, one client per provider configuration, DNS-01 public key
+  binding, provisional account evidence, collection graphs and bodyless response budgets.
+- Specified how pending registrations retry after badNonce, how nonce exchanges preserve parent key
+  reservations and how restored budgets are checked. Aligned profile name limits across discovery,
+  orders and recovery. Clarified DNS approval and PEM separators.
+- Required read-only account key checks, per-order finalization coordination and release proofs
+  bound to both stores. Specified deadline ownership, EAB identifier limits, connector identity,
+  unconfirmed contact updates and quarantine of confirmed order conflicts.
+- Distinguished observable framing violations from missing heads, specified index diagnostics and
+  coding comparisons, and separated MTC issuance identity from path-specific trust anchors.
+- Specified cleanup of abandoned finalize retries, restricted retired-account access, and moved
+  retry timing to the wrapper. Linked collection charges to authenticated attempts and shared one
+  poll schedule per pending target. Extended conflict handling through restart.
+- Distinguished registry conflicts, deferrals and outages. Specified CSR name comparison,
+  registration contact omission, the storage allowance for large orders and authenticated recovery
+  of original certificate representations.
+- Added reference vectors, dependency policy and Linux CI checks for the design and scaffold. No
+  ACME operation, CA integration or TLS connector is implemented.

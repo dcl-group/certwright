@@ -1,0 +1,188 @@
+# 7. Orders and DNS-01
+
+## 7.1 Names and order membership
+
+Accept a nonempty set of ASCII DNS names. Strip at most one literal leftmost `*.` for validation.
+Retain the wildcard bit in the order identity. Reject an empty base, any other asterisk, trailing
+dot, IP literal, whitespace, underscore or empty label. Lowercase ASCII before comparing requests,
+echoes, authorizations and CSR names. A host label is 1–63 octets of letters, digits or hyphens
+without a leading or trailing hyphen. Reserve positions three and four both hyphens for validated
+xn-- labels only. Apply strict [UTS #46](https://www.unicode.org/reports/tr46/) processing with
+STD3, hyphen, Bidi and joiner checks and require the exact lowercased ASCII round trip. A failed or
+fake A-label is invalid. This profile does not claim general Unicode input or every IDNA2008
+registration check. Conversion of user-supplied Unicode remains an application step.
+
+Require the complete DNS-01 owner to fit
+[RFC 1035 §2.3.4](https://www.rfc-editor.org/rfc/rfc1035#section-2.3.4) before newOrder.
+`_acme-challenge.` adds 16 ASCII octets, leaving 237 octets for the base under the 253-octet
+presentation limit (255 wire octets including the root). Check the order name and generated owner
+independently. Never feed the service label into host-name IDNA. A single label is syntactically
+possible for private deployments. The caller decides public suffix, registrability and name policy,
+including wildcards over a single label. Reject normalized duplicates and compare echoed sets
+independent of order.
+
+Create with identifiers and only the selected advertised profile and eligible replacement ID.
+Require 201 and a usable Location. A complete validated identifier mismatch requires both Unknown
+effect and [confirmed conflict](03-semantics.md#32-result-contract). Quarantine it before any read.
+Return control before authorization reads. Bind the order to its original account, request and
+stable echoes. Check order expiry and required fields for the observed status. Require expires on
+pending and valid orders. A new 201 may start pending or ready. Unexpected processing or valid
+before this intent supplied a CSR is an anomaly requiring reconciliation. Preserve terminal
+failures. Record the validated absolute finalize URL and authorization URL set at the first
+trustworthy read. Require exact stability on reread as a local anti-substitution rule. Quarantine
+changes before any CSR submission. See
+[RFC 8555 §7.1.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) and
+[§7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4).
+
+## 7.2 State transitions
+
+| CA state   | Permitted action                                                                                                     |
+| ---------- | -------------------------------------------------------------------------------------------------------------------- |
+| pending    | Read the listed authorizations. Reuse valid ones. Surface terminal states, expiry and problems.                      |
+| ready      | Require both the key reservation and the [order fence](#order-finalization-fence) before submitting the checked CSR. |
+| processing | Read this order again after the indicated delay.                                                                     |
+| valid      | Require a validated certificate URL. Permit repeat downloads after restart.                                          |
+| invalid    | Return context and problem. A replacement needs a separate caller decision.                                          |
+| unknown    | Preserve the bounded status and stop.                                                                                |
+
+An order can begin ready. Do not assume one authorization per name. Retain the original
+authorization URL set, each expiry and the wildcard flag. An authorization for a wildcard contains
+the base name with `wildcard: true`. For a non-wildcard accept an absent member or `wildcard: false`
+under [verified erratum 6364](https://www.rfc-editor.org/errata/eid6364). Reject non-booleans and
+any wildcard prefix in an authorization identifier. Compare the resulting pair against the order.
+
+Apply [RFC 8555 §7.1.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.6) to authorizations on
+an active order. An expired order or terminal failed authorization blocks progression immediately,
+even when a cached order still says ready. Reread the order. Keep the CA's observed status
+separately from local ineligibility. A later authorization expiry alone does not revoke a
+certificate.
+
+| Authorization                           | Action                                                                               |
+| --------------------------------------- | ------------------------------------------------------------------------------------ |
+| pending                                 | Require one unambiguous DNS-01 choice to present. Ignore unrelated challenge types.  |
+| valid                                   | Require a valid `expires` timestamp in the future before reuse. Skip challenge work. |
+| invalid, expired, deactivated, revoked  | Stop issuance for this order, preserve the problem and reconcile.                    |
+| unknown, malformed or past local expiry | Stop. Do not assume success or extend an expiry.                                     |
+
+| Selected challenge        | Action                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| pending                   | Bind the observed URL and material. Require a new approval before any acknowledgment.                               |
+| processing                | Preserve the TXT value and poll under the caller's policy. No acknowledgment.                                       |
+| valid                     | Wait for authoritative authorization status. No acknowledgment.                                                     |
+| invalid                   | Terminal. Return the problem even if authorization still says pending. No acknowledgment or challenge substitution. |
+| unknown or missing status | Stop.                                                                                                               |
+
+When no DNS-01 choice exists return Unsupported. Multiple DNS-01 choices are ambiguous. A missing or
+unusable choice cannot trigger HTTP-01 or TLS-ALPN-01. Require HTTP 200 for successful order and
+authorization reads.
+
+## 7.3 Present, observe, acknowledge
+
+For `example.org` and `*.example.org`, two pending challenges can produce distinct TXT values at
+`_acme-challenge.example.org`. A read never submits an answer. Under
+[RFC 8555 §8.4](https://www.rfc-editor.org/rfc/rfc8555#section-8.4) the token is a literal ASCII
+string in the alphabet `[A-Za-z0-9_-]`. Apply a length screen of 22–256 octets. Twenty-one such
+symbols cannot carry 128 bits. The lower bound does not establish server entropy. The upper bound is
+client policy. Preserve the exact token, including lengths congruent to one modulo four and final
+symbols with nonzero low bits. Never decode it as a byte array, trim, normalize or insert padding.
+Hash the ASCII token, a period and the bound account JWK thumbprint with SHA-256. Supply the
+validated `AccountKey` from `Signer::public()` to `dns01`. Verify its canonical SPKI fingerprint
+against the order's account identity first. Compute the
+[RFC 7638 thumbprint](https://www.rfc-editor.org/rfc/rfc7638#section-3) from the public JWK,
+including fixed-width coordinates under [erratum 7565](https://www.rfc-editor.org/errata/eid7565).
+Never substitute the registry fingerprint or a persisted thumbprint. On restore obtain the current
+public key and repeat the binding check. This local operation requests no signature or nonce.
+
+Return the unpadded base64url digest as the TXT value and the exact owner. The value becomes public
+on publication. Exclude it and the token from routine diagnostics even after publication. See the
+[separate nonce rule](05-crypto-jose.md#52-replay-protection).
+
+Before exposing DNS material, match the base identifier and wildcard flag to a requested name.
+Reject out-of-scope authorizations. Bind the caller's propagation approval to the scoped account,
+order, authorization, challenge URL and wildcard flag. Include the exact owner and TXT string
+returned by `dns01` and the literal token from that challenge. Compare all three byte for byte
+before acknowledgment. A second hash is unnecessary. A matching owner alone cannot distinguish the
+apex and wildcard challenges. A change to any bound field invalidates the approval. Keep it in
+memory only. After restore obtain a new observation, check propagation and require fresh approval.
+
+The caller publishes each value independently, proves propagation and explicitly authorizes one
+logical acknowledgment. An internal [badNonce retry](05-crypto-jose.md#52-replay-protection) must
+preserve that binding and recheck approval. Never transfer approval to a second operation. Skip a
+processing or valid challenge. If the reply is lost, read both challenge and authorization before
+considering another acknowledgment. Apply the
+[uncertain mutation rule](10-recovery.md#103-reconciling-mutations). A stale propagation check
+cannot be reused. Do not remove a sibling value when cleaning up.
+
+Require HTTP 200 and a consistent updated challenge on acknowledgment or direct read. Check any up
+relation against the bound authorization after resolution. A conflicting or ambiguous up relation
+blocks progression. Absence never permits inferring a parent from a URL.
+
+A processing challenge can include an error during a validation retry. Keep the TXT value in place
+and follow authorization status. Require a challenge status and distinguish a retry hint on a
+challenge from an authorization polling interval. Review
+[RFC 8555 errata](https://www.rfc-editor.org/errata/rfc8555) 5729, 5732, 6364, 7565 and 8883 when
+updating the corresponding vectors.
+
+## 7.4 Finalization
+
+The caller checks the CSR signature, algorithm, all requested names and ownership of the reserved
+leaf key, including any application-specific SAN requirements. The client also checks the
+[exact DER and key separation](05-crypto-jose.md) and preflights the identifiers before any nonce
+request. Under [RFC 8555 §7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4) compare the union
+of the following DNS values with the normalized order set. Order is immaterial.
+
+- Read every commonName in the
+  [PKCS #10 subject](https://www.rfc-editor.org/rfc/rfc2986#section-4.1), including distinct names
+  in separate RDNs. Require each to be an unambiguous ASCII DNS name after decoding. Validate the
+  structure of other subject fields, such as organizationName, but exclude them from DNS comparison.
+- Read every [dNSName](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.6) from the
+  subjectAltName extension in extensionRequest under
+  [RFC 2985 §5.4.2](https://www.rfc-editor.org/rfc/rfc2985#page-17). That attribute is
+  single-valued. Locally reject multiple extensionRequest attributes, repeated extension OIDs, an
+  empty SAN or a SAN GeneralName of any other type. Never choose one of two conflicting extension
+  sets.
+
+Accept CN only, SAN only or both. Count a name present in both sources once. Apply
+[the DNS name rules](#71-names-and-order-membership) to each source separately. Reject malformed
+encodings, normalized duplicates within one source, missing names and extra names before nonce
+acquisition. CA or application policy may impose stricter subject and SAN rules. This syntactic
+comparison cannot prove possession or satisfy application SAN or trust policy. POST to the exact
+validated `finalize` URL from the ready order using the bound account. Put the original DER in `csr`
+as unpadded base64url. Never regenerate it. Expect HTTP 200 with an updated order, possibly already
+valid.
+
+### Order finalization fence
+
+A `ReadyOrder` is a snapshot. A leaf pin protects the key's purpose. Neither gives exclusive
+permission to finalize. All workers and clients able to finalize this order must use the same
+authoritative order record through their observer. Key it by the stable provider, directory, bound
+account and exact order URL. Resolve aliases to one record or refuse coordination. Do not partition
+it by generation, operation, CSR, key, worker or journal. A single-process example may keep the
+record in memory only for its isolated lifetime.
+
+1. At `Observer::admit` atomically compare the plan with the latest committed ready revision,
+   generation, account, order expiry, known authorization status and expiry, order URL and finalize
+   target. Claim that revision for the journal, attempt, operation, leaf fingerprint and digest of
+   the immutable CSR. Deny a stale view. Defer a competitor without a permit, even with an identical
+   CSR. Fence only the losing allocation and release only its own pin.
+2. At `Observer::dispatch` compare the owner and all bindings again with current state. Mark the
+   order in flight in the same transaction that consumes the permit and records the debit. Refuse on
+   any change, including a newer ready revision. Never hold a database lock across signing, a nonce
+   exchange or other I/O. Nonce children cannot move the order fence.
+3. Keep the [finalization record](10-recovery.md#finalization-record) across worker loss, failed
+   commits and new reads. A later ready response, a lease timeout or a new operation ID cannot clear
+   an unresolved dispatch. Without shared atomic coordination, refuse finalization before sending. A
+   successful response blocks resubmission while the updated order awaits commitment.
+
+Apply the following rules to a settled refusal or an uncertain result.
+
+- For 403 `orderNotReady` reread the saved order. After a fresh ready observation the caller may
+  approve a separately admitted submission of the same checked CSR.
+- For a definitive `badCSR` refusal, recognize HTTP 400 as local policy. The RFC recommends leaving
+  the order ready. Reread it. An amended CSR requires a new caller decision and full validation,
+  including a new exclusion witness, on a ready order. Keep the original reservation history.
+- After an uncertain submission, a ready read cannot exclude delayed issuance. Preserve the exact
+  CSR and apply [section 10.3](10-recovery.md#103-reconciling-mutations). While the earlier effect
+  remains unresolved, block all finalize POSTs, including the same CSR. After evidence excludes a
+  delayed effect, require a fresh ready revision, explicit approval and the identical CSR and key. A
+  processing or valid result needs no submission. A polling deadline never creates a new order.

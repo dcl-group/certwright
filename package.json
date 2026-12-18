@@ -1,0 +1,11 @@
+{
+  "name": "certwright-docs",
+  "private": true,
+  "scripts": {
+    "format:check": "prettier --check \"**/*.{md,json,yml,yaml,mjs}\"",
+    "vectors": "node docs/vectors/check.mjs"
+  },
+  "devDependencies": {
+    "prettier": "3.10.3"
+  }
+}

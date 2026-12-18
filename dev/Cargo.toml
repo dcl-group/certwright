@@ -1,0 +1,34 @@
+[workspace]
+members = ["certwright", "mock"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+rust-version = "1.99.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dcl-group/certwright"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+# Prefer a redacted implementation. Deliberate omission needs a justified local exception.
+missing_debug_implementations = "deny"
+
+[workspace.lints.clippy]
+# Library code does not panic; tests may (see clippy.toml).
+arithmetic_side_effects = "deny"
+fallible_impl_from = "deny"
+exit = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+pedantic = { level = "warn", priority = -1 }

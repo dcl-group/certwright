@@ -1,0 +1,230 @@
+# 2. Public API proposal
+
+## 2.1 Construction
+
+A `Client<T, O, C, K>` owns a transport, an observer, a clock and a cryptography adapter. Pass these
+four values, validated `Limits`, an explicit `RoutingPolicy` and a
+[checked connector identity](04-transport.md#42-routing-and-tls) to `Client::new`. Construction does
+no I/O. The [compile-checked appendix](api-contract.rs) specifies required arguments, ownership,
+adapter boundaries and return paths. Its opaque types stand for validated values. The Operations
+trait groups proposed inherent methods for type checking. Consumers will not implement that trait.
+The appendix is outside the crate. Public extensible enums are non-exhaustive. Fallible operations
+use Result. Forbid unsafe code and panicking library paths.
+
+Use a checked limits builder with the [ceilings in section 4.3](04-transport.md#43-bounds) and
+explicit finite connect and exchange timeouts. Reject inconsistent, overflowing or excessive
+settings. One client covers exactly one immutable scope tuple of provider ID, generation and
+directory URL. Its routing policy selects the trust roots, authorized destinations by purpose,
+resolver and required framing capabilities for that tuple. Reject any scope or transport capability
+mismatch before key access, admission or network use. Changing roots, provider, directory or policy
+generation requires a new client and explicit restoration. Fence earlier generations in the observer
+before enabling new work.
+
+The caller assigns a unique 16-byte ID to each intent. Supply an `OperationContext` on every ACME
+operation with that ID, scope, correlation token, a
+[client-issued deadline](#25-time-cancellation-and-adapter-coordination), cancellation signal,
+finite commit timeout and attempt limit. The observer assigns an
+[attempt ID](10-recovery.md#101-durable-records) per planned exchange before admission, including
+each nonce fetch, auxiliary read and signed retry. An in-memory observer is sufficient for a
+one-shot program. A durable observer must commit before it acknowledges.
+
+An `Account<'a, S, R, State>` borrows the current validated directory snapshot, a signer, a registry
+and a binding. The default State is Confirmed. The directory supplies newNonce, newOrder, profiles,
+renewalInfo and revokeCert, as applicable. Refreshing creates a new view over the same binding only
+after checking the exact directory, scope and generation. Drop cached nonces and invalidate permits
+on an endpoint or policy revision change. Never mix snapshots inside an attempt. A scope generation
+change requires explicit restore.
+
+## 2.2 Operations
+
+Every ACME operation returns an owned [observed result or failure](03-semantics.md). The common
+context is omitted below. The standalone `AriIdentifier::from_leaf_der` constructor is pure. Its
+type is shown as `FromLeafDer` in the appendix. It requires neither a client nor an operation
+context and produces no exchange evidence. **Account** means a confirmed view including the
+directory, signer and registry. A read on an account uses signed POST-as-GET. Only local operations,
+directory discovery and ARI omit ACME signing.
+
+| Operation                      | Additional inputs                                                                            | Successful result                                                                     | Effect                                |
+| ------------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
+| `directory`                    | Approved URL                                                                                 | Validated snapshot with observation time                                              | GET                                   |
+| `lookup_account`               | Account identity (directory, signer, registry, existing claim)                               | Existing account or definitive absence                                                | Signed lookup                         |
+| `register_account`             | Pending account (directory, signer, registry, key claim, optional EAB), contacts and consent | Created or existing account                                                           | May create                            |
+| `resume_account`               | Directory, signer, trusted existing account reference                                        | Unconfirmed binding                                                                   | Local                                 |
+| `read_account`                 | Active, unconfirmed account view                                                             | Snapshot with confirmed binding if usable                                             | Read                                  |
+| `read_account_for_revocation`  | Retired, unconfirmed issuing account and trusted issuance record                             | Revocation-only binding on valid status                                               | Read                                  |
+| `update_contacts`              | Account, explicit contacts                                                                   | Observed snapshot and [echo outcome](06-directory-accounts.md#contact-update-results) | Update                                |
+| `new_order`                    | Account, DNS set, optional profile and eligible predecessor                                  | Located order                                                                         | May create                            |
+| `read_order`                   | Account, known or provisional order reference                                                | Reconciled order                                                                      | Read                                  |
+| `list_orders`                  | Account, optional scoped cursor, listing budget                                              | One page of candidate references and next cursor                                      | Read                                  |
+| `inspect_order`                | Account, listed candidate, listing budget                                                    | Read-only evidence                                                                    | Read                                  |
+| `read_authorization`           | Account, order-bound authorization reference                                                 | Status, expiry and challenges                                                         | Read                                  |
+| `dns01`                        | Validated public account key, order and observed authorization                               | Unique DNS-01 challenge, owner and TXT to publish                                     | Local                                 |
+| `acknowledge`                  | Account, one-use approval bound to the challenge, owner, token and TXT string                | Updated challenge                                                                     | Trigger validation                    |
+| `read_challenge`               | Account, scoped challenge reference                                                          | Status and problem                                                                    | Read                                  |
+| `finalize_csr`                 | Account, ready order, immutable signed DER                                                   | Updated snapshot                                                                      | Request issuance                      |
+| `download`                     | Account, valid-order certificate reference, formats, collection budget                       | Primary candidate and links                                                           | Read                                  |
+| `download_alternate`           | Account, approved path, formats, same collection budget                                      | Candidate or optional pending                                                         | Read                                  |
+| `AriIdentifier::from_leaf_der` | Leaf DER                                                                                     | Identifier or explicit absence                                                        | Local                                 |
+| `renewal_info`                 | Directory, eligible predecessor with ID, expiry and replacement state                        | Window and advice or unavailable                                                      | HTTPS GET without ACME authentication |
+| `revoke`                       | Revocation-only issuing account, issuance record, original DER, optional reason              | Terminal outcome                                                                      | Revoke                                |
+
+`AccountIdentity` supplies a stable claim independently of the signer. Lookup accepts no
+registration data. A `PendingAccount` adds registration-only credentials. An account snapshot
+exposes an unconfirmed read reference for future refreshes and a confirmed binding only when the
+status and evidence permit use. Call `Confirmed::as_unconfirmed()` to borrow a refresh reference for
+`read_account` without retaining an older snapshot. A provisional registration or lookup location is
+separate evidence. It cannot be passed to `resume_account` or `read_account`. Reconcile it by
+original-key lookup. An active restored account must complete `read_account` before other
+account-bound requests. For a retired issuer, use the
+[revocation-only refresh](09-renewal-revocation.md#93-revocation). Neither path accepts a
+provisional account Location. This conservative extra read checks status and binding before a saved
+resource becomes a signing target. Reuse the confirmed view across polls within one process and
+generation.
+
+A decoded resume record has no authority until [restoration](10-recovery.md) succeeds. Listed
+candidates never grant mutation rights. Listing and candidate inspection share the search's
+`ListingBudget`. Its page, candidate and HTTP limits survive each call and
+[restart](10-recovery.md#restoring-budgets). Both path operations receive a shared
+`CollectionBudget` reference with collection ID, scope, issuance, limits and expiry. It identifies
+one [authoritative ledger](08-certificates.md#83-collection-budget). Copying a reference never
+copies spending rights.
+
+## 2.3 Consumer walkthroughs
+
+**One-shot program.** Supply explicit roots, an in-memory observer and a registry that excludes the
+account key from certificate requests. Use only a fresh isolated inventory. The volatile observer
+cannot recover across exits or authorize automatic signed retries. If the process exits after a
+possible write, follow the [unknown-outcome rule](10-recovery.md#102-crash-boundaries). Do not rerun
+that intent as a new script invocation.
+
+1. Read the directory. For an existing account, use the stored signer and its
+   [account claim](05-crypto-jose.md#account-key-preflight) in `lookup_account`. For a new account,
+   select a fresh dedicated key and explicitly authorize registration with current terms and any
+   required [external binding](06-directory-accounts.md). Record the confirmed URL in the inventory
+   before using the account.
+2. Call `new_order` with the confirmed account and names. On success retain the snapshot and
+   Location before any authorization read. For pending skip to step 4, for ready to step 5. Stop on
+   terminal or inconsistent state.
+3. On failure inspect the [typed branches](api-contract.rs) in `classify_creation`. Quarantine a
+   [confirmed conflict](03-semantics.md#32-result-contract) regardless of the mutation's certainty.
+   A truncated 201 can carry a provisional Location. Preserve the evidence and admit a separate
+   `read_order` through the original account before DNS work. Without a trusted Location, stop and
+   investigate. A durable caller can use `list_orders` and `inspect_order` under
+   [section 10.4](10-recovery.md#104-missing-order-location). An inconclusive read gives no
+   authority for another order.
+4. For a pending order, reuse valid authorizations. For each required
+   [DNS-01 challenge](07-orders-dns01.md), publish the TXT value independently, confirm propagation
+   and approve acknowledgment. Read the authorization and order within a deadline. Keep the TXT
+   value during validation retries and remove only that value when validation ends. Stop on failure
+   or unknown status.
+5. For a ready order, sign a certificate signing request (CSR) with the separate leaf key. Check its
+   signature, names and key ownership before calling [`finalize_csr`](05-crypto-jose.md). Read a
+   processing order until valid within the remaining budget.
+6. [Download](08-certificates.md) the unverified chain and independently check identity, key,
+   validity, usage and trust before deployment.
+
+**Concurrent service.** Keep one client per active scope tuple. Two providers at the same endpoint
+have different clients and can have different roots. Multiple accounts in one scope can share a
+client. Partition account bindings, nonces and quotas. Share a registry across all providers and
+coordinate the observer ledger where limits span clients. Use one context per operation. Schedule
+each read independently. Attribute a 429 to its own exchange. Never infer ownership from a host
+name. Coordinate [finalization per order](07-orders-dns01.md#order-finalization-fence) even when
+workers use different operation IDs or leaf keys.
+
+**Durable scheduler.** Commit intent, dispatch and header facts in order. Commit the returned
+snapshot before requesting another operation. Restore after a simulated stop, call `resume_account`
+then `read_account` to confirm the stored binding, reconcile the provisional location and continue.
+Persist the [original primary](10-recovery.md#completed-downloads), acceptance and optional work
+atomically. A 202 schedules the pending target independently. Restore completed paths without
+silently downloading them again. Replay with an injected clock, then repeat across an actual process
+boundary.
+
+The first release requires compiling examples of these flows. No background workers or unbounded
+convenience poller. A future poller must accept a clock, deadline, cancellation and delay policy and
+return control when a delay exceeds the remaining budget.
+
+## 2.4 Adapter shape
+
+The proposed call shape is `client.new_order(&op, &account, input).await` returning
+`Result<Observed<OrderSnapshot>, Failure>`. Both branches carry evidence. A short-lived account view
+borrows the confirmed account handle, signer and registry. A shared client accepts concurrent calls
+through a shared reference. Keep all mutable request context local.
+
+For example, the server can send 201 and a valid Location, then truncate the body. The failure
+carries the provisional reference. Save it and call `read_order` before touching DNS. Without a
+usable location follow [section 10.4](10-recovery.md#104-missing-order-location). A failed call
+alone never authorizes another order. Dropping the future leaves no returned failure to inspect.
+
+| Interface | Contract                                                                                                                      |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Signer    | Expose a pinned public identity and asynchronously sign borrowed exact bytes                                                  |
+| Crypto    | Provide fallible digest, public-key validation, signature verification and scoped EAB MAC                                     |
+| Registry  | Check existing account roles, reserve registration and CSR pins, revalidate and release under proof                           |
+| Observer  | Allocate IDs, admit, commit dispatch and limits, observe headers, rejections and holds, settle usage, fence unsent attempts   |
+| Transport | Start once, report a head or [framing refusal](04-transport.md#framing-and-recovery), read an accepted body only under bounds |
+| Clock     | Provide UTC, monotonic time and wakeable deadlines                                                                            |
+
+Use Send + Sync collaborators, crate-owned data and explicit Send bounds on returned futures. The
+client wrapper alone constructs a dispatched request after observer acknowledgment. If the operation
+can proceed, invoke transport start once under the
+[dispatch and cancellation rules](04-transport.md#41-one-permit-one-exchange). The body owns the
+connection driver and is consumed at most once. A denial, timeout or failed observation drops it.
+Cooperative cancellation returns `Err(Failure)` with `FailureKind::Cancelled`, the last stage,
+certainty and any recorded evidence. An uncertain commit takes precedence as an observer failure
+with cancellation recorded in metadata. Dropping the operation future returns nothing. Use the
+durable record to recover. Prefer static dispatch. An enum adapter can host heterogeneous signers
+without forcing boxing on all callers. Do not retain client-wide locks across awaits.
+
+With no default features, pass the caller's Crypto implementation at construction. For registration
+only, pass an optional scoped EAB handle carrying a provisioned MAC key reference and the
+[checked external key ID](05-crypto-jose.md#51-signing-contract). The client constructs the exact
+inner signing input. The Crypto implementation computes the fallible HS256 MAC with that handle and
+returns the fixed-width result. The application can keep the key in a separate secret service. A
+missing required capability fails before any ACME traffic. Never invoke this operation on lookup.
+Keep JOSE encoding, nonce state, header validation and budget arithmetic private. Exercise the same
+interfaces in the minimal consumer before adding any further public traits.
+
+## 2.5 Time, cancellation and adapter coordination
+
+`Clock::utc` supplies observation time. `Clock::now` and `Clock::sleep_until` use durations from one
+fixed monotonic origin. Call `Client::deadline_after` with a positive interval. A zero interval is
+ZeroInterval. An unrepresentable result is Overflow. Both map to InvalidInput, without an attempt.
+The [appendix](api-contract.rs) checks addition and binds the resulting opaque `Deadline` to a
+private token owned by this client. Sharing the client shares that domain. A newly constructed
+client gets its own domain even with equal clock readings. Never replace the clock in place or
+compare raw ticks from different domains.
+
+Before key access, admission or traffic, check `Client::remaining`. Reject a foreign deadline as
+InvalidInput and an elapsed one as Deadline. Check the domain before reading ticks. On restore
+derive a fresh deadline from the remaining trusted interval. A fake clock can advance a counter and
+wake every due sleeper.
+
+The borrowed `CancelSignal` is level-triggered. Once cancellation is requested, all current waiters
+must wake and future polls must be ready. Register the waker and recheck cancellation to avoid a
+lost wakeup. A caller that never cancels can supply an always-pending signal. Never persist the
+signal, domain token or monotonic ticks.
+
+The core can poll pinned work, a clock sleeper and cancellation with
+[standard futures](https://doc.rust-lang.org/stable/std/future/fn.poll_fn.html). Give a ready stop
+signal or expired deadline priority over starting new I/O. Apply the
+[commit rules](04-transport.md#41-one-permit-one-exchange) once an evidence write starts. Blocking
+storage belongs behind the caller's async adapter.
+
+`ExclusionWitness` is a crate-owned value shared by Registry and Observer. Its private fields carry
+the journal and registry namespaces, opaque pin identifier and
+[exact binding](05-crypto-jose.md#55-reservation-lifetime). Adapters construct it through a checked
+binding supplied by the library. It has no authority outside the issuing registry. Dispatch
+validates that registry and binding atomically with the debit or verifies a durable cross-store pin.
+Unrelated adapter combinations fail closed.
+[Registry errors and pre-admission deferrals](05-crypto-jose.md#registry-outcomes) have distinct
+outcomes. Fallible callbacks return bounded categories. No adapter error becomes a raw public error
+source.
+
+A transport declares its framing policy before admission and repeats it on both `Received::Head` and
+`Received::FramingRefused`. Reject mismatches. Construct a sanitized receipt from the bounded head.
+A caller adapter gets checked access to plan and dispatch fields and can create permits, receipts
+and proofs only for the corresponding journal, attempt and scope. Compare the returned
+[allocation and proof bindings](05-crypto-jose.md#pin-state-transitions) on every pinned attempt.
+Dispatch success records the byte allowance even if no head arrives. Settlement returns a release
+proof only for a proven terminal attempt. A cost settlement alone cannot release an unresolved key
+pin.

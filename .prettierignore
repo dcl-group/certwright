@@ -1,0 +1,10 @@
+**/target/
+node_modules/
+Cargo.lock
+package-lock.json
+*.lock
+*.local.*
+/TZ_*.md
+/AUDIT_*.md
+docs/research/
+**/tests/fixtures/

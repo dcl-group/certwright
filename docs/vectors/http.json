@@ -1,0 +1,131 @@
+{
+  "source": [
+    "RFC 8288 section 3",
+    "RFC 9110 sections 5.6.7 and 10.2.3",
+    "RFC 7468 section 3",
+    "RFC 8555 section 9.1 and erratum 5983",
+    "Trust Anchor IDs 08 section 7.3",
+    "MTC 09 section 9.1"
+  ],
+  "observed": "2026-12-18T00:00:00Z",
+  "retry": [
+    { "fields": [], "result": "missing" },
+    { "fields": ["1", "2"], "result": "ambiguous" },
+    { "fields": ["1, 2"], "result": "invalid" },
+    { "fields": ["-1"], "result": "invalid" },
+    { "fields": ["0"], "result": 0 },
+    { "fields": ["005"], "date": "Thu, 17 Dec 2026 23:59:50 GMT", "result": 5 },
+    { "fields": ["18446744073709551616"], "result": "overflow" },
+    { "fields": ["18446744073709551615"], "result": "overflow" },
+    { "fields": ["Fri, 18 Dec 2026 00:01:00 GMT"], "result": 60 },
+    { "fields": ["Friday, 18-Dec-26 00:01:00 GMT"], "result": 60 },
+    { "fields": ["Fri Dec 18 00:01:00 2026"], "result": 60 },
+    { "fields": ["Thu, 17 Dec 2026 23:00:00 GMT"], "result": 0 },
+    {
+      "fields": ["Fri, 18 Dec 2026 00:01:00 GMT"],
+      "date": "Thu, 17 Dec 2026 23:59:50 GMT",
+      "result": 70
+    },
+    {
+      "fields": ["Fri, 18 Dec 2026 00:01:00 GMT"],
+      "date": "Fri, 18 Dec 2026 00:00:10 GMT",
+      "result": 60
+    },
+    { "fields": ["Fri, 18 Dec 2026 00:01:00 GMT"], "date": "invalid", "result": 60 },
+    { "fields": ["Friday, 18-Dec-76 00:00:00 GMT"], "result": 1577923200 },
+    { "fields": ["Saturday, 18-Dec-76 00:00:01 GMT"], "result": 0 },
+    { "fields": ["Friday, 18-Dec-76 00:00:01 GMT"], "result": "invalid" },
+    { "fields": ["Fri, 31 Feb 2026 12:00:00 GMT"], "result": "invalid" },
+    { "fields": ["Fri, 18 Dec 2026 00:00:00 UTC"], "result": "invalid" },
+    {
+      "observed": "2024-02-29T12:30:00Z",
+      "fields": ["Wednesday, 28-Feb-74 12:30:00 GMT"],
+      "result": 1577836800
+    },
+    {
+      "observed": "2024-02-29T12:30:00Z",
+      "fields": ["Thursday, 28-Feb-74 12:30:01 GMT"],
+      "result": 0
+    },
+    {
+      "observed": "2024-02-29T12:30:00Z",
+      "fields": ["Friday, 01-Mar-74 12:30:00 GMT"],
+      "result": 0
+    }
+  ],
+  "base": "https://ca.example/certificates/7",
+  "links": [
+    {
+      "fields": [
+        "<8>; rel=\"Alternate\"; title=\"one, two\", <9>; rel=\"up alternate\"",
+        "</other/10>; rel=alternate"
+      ],
+      "result": [
+        ["https://ca.example/certificates/8", "alternate"],
+        ["https://ca.example/certificates/9", "alternate"],
+        ["https://ca.example/other/10", "alternate"]
+      ]
+    },
+    {
+      "fields": ["<8?a=1,2>; title=\"a\\\",b\"; rel=alternate"],
+      "result": [["https://ca.example/certificates/8?a=1,2", "alternate"]]
+    },
+    {
+      "fields": [
+        "<../chain/%2b>; rel=\"alternate acme-optional-alternate\"",
+        "</chain/%2b>; rel=alternate"
+      ],
+      "result": [["https://ca.example/chain/%2b", "alternate", "acme-optional-alternate"]]
+    },
+    {
+      "fields": [
+        "<8>; rel=alternate; anchor=\"https://other.example/x\"",
+        "<9>; rel=not-alternate"
+      ],
+      "result": []
+    },
+    {
+      "fields": ["<8>; rel=alternate; anchor=\"/certificates/7\""],
+      "result": [["https://ca.example/certificates/8", "alternate"]]
+    },
+    { "fields": ["<8>; rel=alternate; rel=up"], "result": "reject" },
+    { "fields": ["<8>; rel=\"alternate"], "result": "reject" },
+    { "fields": ["<8; rel=alternate"], "result": "reject" },
+    { "fields": ["<https://other.example/8>; rel=alternate"], "result": "reject" },
+    { "fields": ["<https://a@ca.example/8>; rel=alternate"], "result": "reject" },
+    { "fields": ["<8#fragment>; rel=alternate"], "result": "reject" }
+  ],
+  "pem": [
+    { "blocks": ["leaf"], "eol": "\n", "result": "ordinary" },
+    { "blocks": ["leaf", "issuer"], "eol": "\r\n", "result": "ordinary" },
+    { "blocks": ["leaf", "issuer"], "eol": "\r", "gap": 1, "result": "ordinary" },
+    { "blocks": ["leaf", "issuer"], "gap": 2, "result": "reject" },
+    { "blocks": ["properties", "leaf"], "extended": true, "result": "extended-empty" },
+    { "blocks": ["groups", "leaf"], "extended": true, "eol": "\r\n", "result": "extended-groups" },
+    { "blocks": ["properties", "leaf"], "extended": true, "gap": 1, "result": "reject" },
+    { "blocks": ["leaf"], "extended": true, "result": "reject" },
+    { "blocks": ["properties", "leaf"], "result": "reject" },
+    { "blocks": ["properties", "properties", "leaf"], "extended": true, "result": "reject" },
+    { "blocks": ["damaged", "leaf"], "extended": true, "result": "reject" },
+    { "blocks": ["properties"], "extended": true, "result": "reject" },
+    { "blocks": ["wrong-label"], "result": "reject" },
+    { "blocks": ["leaf"], "fault": "no-final-eol", "result": "reject" },
+    { "blocks": ["leaf"], "fault": "short-wrap", "result": "reject" },
+    { "blocks": ["leaf"], "fault": "non-base64", "result": "reject" },
+    { "blocks": ["leaf"], "fault": "trailing-text", "result": "reject" },
+    { "blocks": ["leaf"], "fault": "trailing-der", "result": "reject" },
+    { "blocks": [], "result": "reject" },
+    { "blocks": ["leaf", "issuer"], "eol": "\n", "gap": 1, "result": "ordinary" },
+    { "blocks": ["leaf", "issuer"], "eol": "\r\n", "gap": 1, "result": "ordinary" },
+    { "blocks": ["leaf", "issuer"], "fault": "space-gap", "result": "reject" },
+    { "blocks": ["leaf"], "fault": "leading-blank", "result": "reject" },
+    { "blocks": ["leaf"], "fault": "trailing-blank", "result": "reject" },
+    { "blocks": ["properties", "leaf", "issuer"], "extended": true, "result": "extended-empty" },
+    {
+      "blocks": ["properties", "leaf", "issuer"],
+      "extended": true,
+      "fault": "gap-before-issuer",
+      "result": "reject"
+    }
+  ]
+}

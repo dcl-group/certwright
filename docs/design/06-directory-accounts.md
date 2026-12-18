@@ -1,0 +1,175 @@
+# 6. Directory and accounts
+
+## 6.1 Discovery
+
+Fetch an approved directory by HTTPS GET. Require HTTP 200 with a JSON object and unique validated
+`newNonce`, `newAccount` and `newOrder` endpoints. Parse `revokeCert` and `renewalInfo`
+independently. Retain the observation time, terms reference, website, CAA identities, external
+account requirement, profile descriptions and bounded unknown capability names. Skip unknown
+noncritical values. Reject duplicate security-sensitive members before mapping into a dictionary.
+Validate `keyChange` and `newAuthz` as endpoint URLs if present. Expose both as unsupported
+capabilities and never follow them. Document a missing keyChange as a directory deviation from
+[RFC 8555 §7.1.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.1) without enabling rollover or
+blocking the supported operations. newAuthz is optional. Keep human references separate from
+executable endpoints. For website, terms, help, explanation and problem instance metadata, expose a
+display URL only for bounded absolute HTTPS references without credentials, fragments, controls or
+invalid escapes. Keep other references inert and visibly unavailable for navigation. Do not perform
+network discovery or automatic fetching. An inert profile description confers no authority.
+
+[Profiles draft 03 sections 3–4](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03#section-3)
+defines URL descriptions, including data URLs. Treat them as inert, bounded metadata. A legacy plain
+string is a local compatibility exception. Flag it as nonstandard and never render, parse as markup
+or fetch it. Require an advertised name for an explicit request. This deliberately excludes private
+unadvertised profiles. Omit an unspecified request profile.
+
+Apply one local name rule to every key in `meta.profiles`, the requested name and every order echo,
+including a server-selected default. Require 1–256 UTF-8 bytes after JSON unescaping, excluding
+Unicode control characters (category `Cc`) and subject to
+[lower active limits](04-transport.md#43-bounds). Compare exact decoded names without trimming, case
+folding or Unicode normalization. The descriptor has a separate limit. The draft specifies short
+names without a numeric maximum.
+
+Reject a malformed directory before caching it. Reject an invalid caller selection before admission
+or nonce acquisition. Require an exact echo of an explicit request and save the selected value even
+when the server chose it. An invalid or conflicting echo fails validation. Preserve any safe
+provisional Location for reconciliation. Never truncate a name or silently drop a profile. As a
+local binding policy, require a recorded selection to stay stable on later reads. Expose
+`invalidProfile` at creation or finalization without fallback.
+
+### Endpoint revision
+
+Within a provider generation, the endpoint revision identifies the validated map of executable
+directory names to exact URLs, including presence or absence of optional endpoints. Compare the full
+map independent of JSON order. Advance a non-wrapping revision on each change, including a change
+back to older values. A later observation time alone never changes it. Serialize publication and
+prevent a stale refresh from replacing a newer one. Flush the old nonce partitions and invalidate
+permits when the revision changes. An unchanged map preserves only unexpired nonces. Recheck terms,
+policy and other capabilities separately. An endpoint revision is distinct from a resource's
+snapshot revision.
+
+## 6.2 Account outcomes
+
+See [RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3).
+
+| Request                                               | Valid result                                                    | Failure boundary                                                                              |
+| ----------------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Lookup with public JWK and `onlyReturnExisting: true` | 200 with usable Location and account                            | Only HTTP 400 with exact `urn:ietf:params:acme:error:accountDoesNotExist` establishes absence |
+| Explicit registration                                 | 201 created or 200 existing with validated Location and account | Missing location, unusable success or lost response requires reconciliation                   |
+| Read by account URL                                   | HTTP 200 with account status, contacts and listing capability   | Binding failure blocks all mutations                                                          |
+| Contact update                                        | HTTP 200 with updated account under the same URL                | Verify the requested change against the observed contacts                                     |
+
+Construction and lookup never register. Apply the
+[inventory preflight](05-crypto-jose.md#account-key-preflight) before signing a lookup under
+[RFC 8555 §7.3.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.1). A miss changes neither the
+role nor the authority to register. Compare a lookup hit to any previously confirmed URL. Quarantine
+a conflict. After a validated hit or registration, the caller must record the URL against that
+existing claim before further account use. Serialize that commit with registration decisions. While
+the result awaits commitment, block competing registrations. Preserve the observed evidence on a
+failed commit. A complete account object requires a status under
+[RFC 8555 §7.1.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.2). A validated Location
+without a complete account appears as `Evidence::provisional_account`. Persist it in the attempt
+only for comparison with original-key lookup. Recovery always uses the same key. Rollover is
+unsupported. Authenticate a fresh account read after restore. A revoked, deactivated or unknown
+account cannot authorize further operations. A
+[deactivated account](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.6) will receive 401
+unauthorized on POST, including revocation. Local retirement is a caller policy and can preserve
+revocation access while the CA account remains valid.
+
+[RFC 8555 §7.1.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.2) requires the orders URL. For
+interoperability, expose an omitted field as unavailable listing and retain the authenticated
+account for known-order reads. Report a malformed field separately and never follow it. See
+[discovery and inspection](10-recovery.md#104-missing-order-location).
+
+For registration, omit `contact` when the caller provides no list or an empty list. A nonempty list
+uses the validated contact array. Never serialize an empty registration array or null. This local
+choice uses the optional member in
+[RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3). Skipping a change means no
+update request. `update_contacts` sends only an explicit replacement array under
+[RFC 8555 §7.3.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.2). Treat an empty array as a
+request to clear only with explicit caller intent and an approved provider rule. The RFC does not
+guarantee deletion semantics. For example,
+[Pebble v2.10.3](https://github.com/letsencrypt/pebble/blob/v2.10.3/wfe/wfe.go#L1086-L1126)
+distinguishes an omitted slice from a supplied empty one. Verify each provider independently.
+
+For outbound contacts, use one validated absolute URI per entry. The initial caller profile allows
+mailto only, with exactly one addr-spec, no query or fragment, and no literal or percent-encoded
+controls. Validate escapes and delimiters before signing. See
+[RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3). Treat contacts as sensitive,
+never follow them and apply [field limits](04-transport.md#43-bounds). Preserve other
+server-supplied schemes as inert metadata.
+
+### Contact update results
+
+A valid HTTP 200 returns the observed account snapshot. Compare contacts locally as a multiset of
+exact decoded URI strings. Ignore order, preserve duplicate counts and perform no URI normalization.
+Preserve the observed list in response order. This comparison policy is local.
+[RFC 8555 §7.3.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.2) requires the resulting
+account object.
+
+| Echo                                                            | `AccountOrigin` and evidence                                                       |
+| --------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Present and equal, including an explicitly requested empty list | `Updated` with Confirmed effect.                                                   |
+| Omitted                                                         | `UpdateUnconfirmed(ContactDiscrepancy::Missing)`, contacts absent, Unknown effect. |
+| Different, including an unexpected empty list                   | `UpdateUnconfirmed(ContactDiscrepancy::Different)`, actual list, Unknown effect.   |
+
+For either unconfirmed result, preserve the account binding subject to its status. Reconcile the
+change with a separately admitted read. Never automatically resubmit. A malformed field or wrong
+account binding fails validation. Do not copy the requested contacts into the snapshot or
+diagnostics.
+
+## 6.3 Consent and external binding
+
+On an approved new registration with published terms include the JSON boolean
+`"termsOfServiceAgreed": true` in the signed payload under
+[RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3). No matching approval means zero
+registration requests, including when a nonce is cached. Omit the member for absent terms, lookup
+and account updates. A later account update cannot record agreement. The revision is optional caller
+evidence, such as a trusted policy version. RFC 8555 supplies no standard revision field. When terms
+are published, require an explicit consent receipt bound to provider, directory, terms reference and
+the observed revision if available. Otherwise retain the reference and observation time. Compare
+against current trusted evidence immediately before sending. Refresh stale evidence via explicit
+discovery. A change invalidates approval. Track publication, a bounded inert identity of the exact
+reference and revision, and an optional validated HTTPS display URL separately. Unsafe or
+unrecognized references block registration. For a pinned local test fixture only, allow explicit
+out-of-band consent to the exact pre-reviewed inline terms under
+[the test policy](15-testing.md#153-environment-gates). Never fetch, execute or render embedded
+content. This exception cannot satisfy a later operator-action challenge.
+
+A verified [403 userActionRequired](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.3)
+invalidates prior approval. Require one validated `terms-of-service` Link and a separate validated
+problem instance for operator action. If either is missing, ambiguous or unsafe, keep the operation
+blocked and report the incomplete challenge. A wrong status or malformed problem cannot prove a
+change of terms or authorize a retry. Never fetch either reference, render embedded content or sign
+acceptance automatically.
+
+Before MAC use, signing or traffic, match the EAB credential's trusted provider, generation,
+directory, exact registration target and pending key fingerprint to this request. Never export a
+reflected binding in resume data. Recheck the consent revision and binding at dispatch.
+
+Use the [nested EAB signature](05-crypto-jose.md) only for the approved registration. If required
+credentials are absent, stop locally. After a definitive badNonce rejection, retain the same pending
+claim, registration target and exact payload, including any nested EAB. Follow the
+[retry prerequisites](05-crypto-jose.md#52-replay-protection) and
+[registration pin rules](05-crypto-jose.md#role-identity-and-repeated-calls). Recheck consent and
+credential eligibility before retrying. A conflict or changed prerequisite stops the retry.
+
+### Lost registration
+
+Reconcile only by separately admitted lookup with the original pending key. A 200 with a validated
+account and matching binding retires the pending secret. Preserve a location conflict for
+investigation. An uncertain lookup permits only more lookup. Even a verified
+[400 accountDoesNotExist](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.1) describes the
+instant of lookup. Delayed registration can still succeed.
+
+A miss cannot authorize another registration. Require an audited operator decision, fresh admission,
+current consent, the same pending key and documented provider assurance that a new submission is
+safe despite the earlier attempt, including safe reuse of any pending credential. Keep the prior
+charge. Without that assurance stop. A consumed or rejected EAB requires operator resolution. Never
+clear evidence, switch keys or silently resubmit.
+
+For a new account created with verified EAB, require the exact protected, payload and signature
+strings in the reflected flattened JWS. Ignore outer JSON member order and whitespace. Reject
+duplicate, additional or unprotected fields. Never reserialize the signed segments. Missing required
+reflection or a mismatch leaves the binding unconfirmed. Preserve the location. A 200 for an
+existing account or successful recovery lookup proves account access only. If the application
+requires external association, block use until proven.

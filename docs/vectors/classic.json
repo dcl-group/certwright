@@ -1,0 +1,42 @@
+{
+  "source": [
+    "RFC 7515 Appendix A.3.1 (public point)",
+    "RFC 7638 section 3",
+    "RFC 8555 sections 6.3, 7.3.4, 8.4",
+    "RFC 9773 section 4.1 and Appendix A"
+  ],
+  "canonicalJwk": {
+    "crv": "P-256",
+    "kty": "EC",
+    "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+    "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+  },
+  "thumbprint": "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U",
+  "dns01": {
+    "identifier": "*.example.org",
+    "token": "AAECAwQFBgcICQoLDA0ODw",
+    "owner": "_acme-challenge.example.org",
+    "txt": "HKLFXLNxBbHrZSV4mhofV4CA_h_cgsdRJ-DjzBHMXdU"
+  },
+  "eab": {
+    "syntheticKeyHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "header": {
+      "alg": "HS256",
+      "kid": "fixture",
+      "url": "https://ca.example/new-account"
+    },
+    "protected": "eyJhbGciOiJIUzI1NiIsImtpZCI6ImZpeHR1cmUiLCJ1cmwiOiJodHRwczovL2NhLmV4YW1wbGUvbmV3LWFjY291bnQifQ",
+    "payload": "eyJjcnYiOiJQLTI1NiIsImt0eSI6IkVDIiwieCI6ImY4M09KM0QyeEYxQmc4dnViOXRMZTFnSE16Vjc2ZThUdXM5dVBIdlJWRVUiLCJ5IjoieF9GRXpSdTltMzZITE5fdHVlNjU5TE5wWFc2cEN5U3Rpa1lqS0lXSTVhMCJ9",
+    "signature": "pz5WAvJSONUUx3gB3zQk2fLnJ3ywndk06kPqzJrZdF8"
+  },
+  "payloads": {
+    "postAsGet": "",
+    "acknowledge": "e30"
+  },
+  "ari": {
+    "akiHex": "69885b6b87464041e1b37b847ba0ae2cde01c8d4",
+    "serialContentHex": "0087654321",
+    "id": "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE",
+    "certificateDer": "MIIBQzCB66ADAgECAgUAh2VDITAKBggqhkjOPQQDAjAVMRMwEQYDVQQDEwpFeGFtcGxlIENBMCIYDzAwMDEwMTAxMDAwMDAwWhgPMDAwMTAxMDEwMDAwMDBaMBYxFDASBgNVBAMTC2V4YW1wbGUuY29tMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEeBZu7cbpAYNXZLbbh8rNIzuOoqOOtmxA1v7cRm__AwyMwWxyHz4zfwmBhcSrf47NUAFfqzLQ2PPQxdTXREYEnKMjMCEwHwYDVR0jBBgwFoAUaYhba4dGQEHhs3uEe6CuLN4ByNQwCgYIKoZIzj0EAwIDRwAwRAIge09-S5TZAlw5tgtiVvuERV6cT4mfutXIlwTb-FYN_8oCIClDsqBklhB9KAelFiYt9-6FDj3z4KGVelYM5MdsO3pK"
+  }
+}
