@@ -1,5 +1,23 @@
 # 2. Public API proposal
 
+## Current implementation
+
+The [offline example](../../dev/certwright/examples/directory.rs) uses the implemented
+`Client<T, O, C>`. Its constructor takes a transport, observer, clock, limits, routing policy and
+connector identity, in that order. `directory` is the first operation. It needs no key or crypto
+adapter. `cached_directory` reads the last accepted snapshot without a request. The rest of this
+chapter and the [appendix](api-contract.rs) describe the target including signed operations.
+
+For the current contracts, see the [observer](../../dev/certwright/src/exchange/authority.rs) and
+[transport](../../dev/certwright/src/transport.rs). The observer issues one allocation per request.
+The admission grant borrows the plan. The wrapper consumes it in a `DispatchRequest`. Only a
+committed receipt can produce a `Dispatched` request. The transport consumes that request to return
+an opaque `Received` with either the response head and suspended stream or a framing refusal. The
+client checks the live binding, resolves retry dates with its own clock and waits for the observer's
+acknowledgment. The transport must consume the corresponding `BodyLimits` in `finish` after end of
+message. A receipt or completed body from another exchange fails even if the target, status and
+length match. The client exposes no raw request interface.
+
 ## 2.1 Construction
 
 A `Client<T, O, C, K>` owns a transport, an observer, a clock and a cryptography adapter. Pass these
@@ -20,7 +38,8 @@ mismatch before key access, admission or network use. Changing roots, provider, 
 generation requires a new client and explicit restoration. Fence earlier generations in the observer
 before enabling new work.
 
-The caller assigns a unique 16-byte ID to each intent. Supply an `OperationContext` on every ACME
+The caller assigns a unique 16-byte ID to each intent. All four ID types reserve the all-zero value
+as a local sentinel. Never use a default or recycled ID. Supply an `OperationContext` on every ACME
 operation with that ID, scope, correlation token, a
 [client-issued deadline](#25-time-cancellation-and-adapter-coordination), cancellation signal,
 finite commit timeout and attempt limit. The observer assigns an
@@ -171,9 +190,10 @@ can proceed, invoke transport start once under the
 connection driver and is consumed at most once. A denial, timeout or failed observation drops it.
 Cooperative cancellation returns `Err(Failure)` with `FailureKind::Cancelled`, the last stage,
 certainty and any recorded evidence. An uncertain commit takes precedence as an observer failure
-with cancellation recorded in metadata. Dropping the operation future returns nothing. Use the
-durable record to recover. Prefer static dispatch. An enum adapter can host heterogeneous signers
-without forcing boxing on all callers. Do not retain client-wide locks across awaits.
+with the caller's signal recorded separately in `Evidence::cancellation_requested`. A deadline alone
+does not set that flag. Dropping the operation future returns nothing. Use the durable record to
+recover. Prefer static dispatch. An enum adapter can host heterogeneous signers without forcing
+boxing on all callers. Do not retain client-wide locks across awaits.
 
 With no default features, pass the caller's Crypto implementation at construction. For registration
 only, pass an optional scoped EAB handle carrying a provisioned MAC key reference and the

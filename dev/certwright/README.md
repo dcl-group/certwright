@@ -1,8 +1,40 @@
 # certwright
 
-An asynchronous Rust ACME client for DNS identifiers, under development. The first public types
-check resource limits, identifiers, HTTP product names and target URLs. The client cannot issue,
-renew or revoke certificates.
+An asynchronous Rust ACME client for DNS identifiers, under development. Use `Client::directory` to
+read an approved ACME directory. The client cannot yet register an account, issue, renew or revoke
+certificates.
+
+## Read a directory
+
+Run `cargo run --example directory` in this package. The [example](examples/directory.rs) implements
+a synthetic transport and clock and supplies an in-memory observer. No network access or account key
+is needed. A real application awaits the same call.
+
+```rust
+let result = client.directory(&operation, client.scope().directory()).await;
+match result {
+    Ok(observed) => {
+        let revision = observed.value.endpoint_revision();
+        let directory = observed.value.data();
+        // Inspect capabilities and save the observation in protected caller state.
+    }
+    Err(failure) => {
+        let attempt = failure.evidence.decisive_attempt();
+        // Inspect committed holds and reconcile any missing acknowledgment before proceeding.
+    }
+}
+```
+
+Use a fresh operation ID for each discovery, a deadline issued by the same client and a finite
+timeout for each observer commit. The client accepts only a complete HTTP 200 with a validated
+directory. A stale completion cannot replace a newer snapshot. A change to an executable endpoint
+advances the revision even if the previous address returns. Descriptions and terms remain inert.
+
+`VolatileObserver` retains up to 1,024 attempts without eviction. It cannot recover after exit.
+Missing delay evidence on a required hold, a lost response head or an abandoned dispatch can block
+the instance. A service that must survive restart needs a durable `Observer`. Persist each debit,
+head and applicable hold before acknowledging the corresponding callback. Never replay a request
+because a future was dropped.
 
 ## Address policy
 
@@ -36,8 +68,8 @@ HTTP/1.1-only with explicit roots and a fresh connection per exchange. AWS-LC, t
 Tree Certificate parsing are planned separately. No provider or feature combination has been
 qualified.
 
-Version 0.1.0 is unpublished and carries no API compatibility promise. The minimal design takes a
-caller-supplied transport. See `docs/design/README.md` at the repository root for proposed
+Version 0.1.0 is unpublished and carries no API compatibility promise. The default client requires
+no bundled runtime or TLS stack. See `docs/design/README.md` at the repository root for proposed
 operations. The design is outside the crate archive.
 
 Licensed under MIT OR Apache-2.0.

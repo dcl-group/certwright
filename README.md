@@ -1,12 +1,28 @@
 # certwright
 
-An asynchronous ACME client for Rust, under development. The client checks local policy and the
-independent test server can replay scripted HTTPS responses on loopback. There is no release to
-install.
+An asynchronous ACME client for Rust. The first implemented operation, `Client::directory()`,
+fetches and validates an ACME directory. Each exchange needs explicit approval and records response
+headers before the caller can consume the body. Account operations, issuance, renewal and revocation
+are planned. There is no release to install.
 
 The workspace has two packages planned for separate publication on crates.io.
 [certwright](dev/certwright/README.md) is the client and [certwright-mock](dev/mock/README.md) is
 the independent test server. Applications can use the client without installing the mock.
+
+## Try directory discovery
+
+From the repository root, run the [offline example](dev/certwright/examples/directory.rs) on Rust
+1.99.0 or newer.
+
+```sh
+cargo run --manifest-path dev/Cargo.toml --locked -p certwright --example directory
+```
+
+The example injects a synthetic peer and a frozen clock. It checks one committed dispatch, one
+acknowledged head, a bounded body, final settlement and a published snapshot. It needs no CA
+account, credentials, DNS or socket. The client defaults to a caller-supplied transport.
+
+## Planned certificate workflow
 
 The design targets applications that need to resume a certificate order after a restart. A scheduler
 must durably record each outbound attempt and save the order location before the client consumes the

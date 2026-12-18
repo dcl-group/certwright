@@ -44,3 +44,7 @@
 - Added a bounded mock check for client closure during an incomplete reply, independent of server
   shutdown.
 - Exercised client clock domains, independent commit timeouts and cancellation-safe FIFO slots.
+- Implemented unsigned directory discovery with a custom transport, client-bound deadlines,
+  cancellation, single-use grants, a bounded in-memory observer and distinct head and body events.
+  Added strict HTTP and JSON checks, inert capability metadata and ordered snapshot publication.
+- Added an offline directory example and exercised it against the extracted client package.

@@ -1,4 +1,5 @@
-//! Compile-only companion to section 2. This is not a library target.
+//! Compile-only target design for section 2, including future signed operations.
+//! See the crate's rustdoc and directory example for the current executable API.
 //! Opaque stand-ins omit layout, accessors and constructors. No request can be sent here.
 #![forbid(unsafe_code)]
 
@@ -171,6 +172,7 @@ pub struct Evidence {
     /// Retain the conflict even when an observer error takes precedence.
     pub binding_conflict: Option<BindingConflict>,
     pub correlation: CorrelationToken,
+    pub cancellation_requested: bool,
     pub decisive: Option<AttemptId>,
     pub attempts: Vec<AttemptSummary>,
     /// Evidence for original-key lookup only. Never accepted by read_account.

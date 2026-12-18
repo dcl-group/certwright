@@ -1,8 +1,10 @@
 # certwright design
 
-**Design preview.** This document specifies intended behavior. The current packages contain no
-operations. Names describe contracts and may change before the example consumers compile. An
-implementation claim requires a [verification record](../verification/README.md).
+**Development preview.** This document specifies the full target behavior. The implemented
+[directory operation](../../dev/certwright/examples/directory.rs) exercises the exchange boundary.
+The [mock](../../dev/mock/README.md) provides loopback TLS and scripted HTTP faults. Remaining
+operations are design contracts. Names may change before the consumer gates pass. Consult the
+[verification records](../verification/README.md) for tested scope.
 
 ## 1. Scope and ownership
 

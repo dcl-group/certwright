@@ -10,11 +10,10 @@ use std::{
 
 use crate::core_types::FailureKind;
 
-#[cfg(test)]
 mod domain;
 
-#[cfg(test)]
-use domain::Time;
+pub use domain::Deadline;
+pub(crate) use domain::Time;
 
 /// Caller-owned observation clock and wakeable monotonic timer.
 ///

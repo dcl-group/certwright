@@ -1,12 +1,259 @@
-//! Decoded HTTP response fields.
+//! Adapter boundary for a single delivery, its head and a separately authorized body.
 
-use std::{fmt, sync::Arc};
+use std::{fmt, future::Future, sync::Arc, time::SystemTime};
 
-use crate::{AdapterError, AdapterResult};
+use crate::{
+    AdapterError, AdapterResult, CancelSignal, Client, Clock, Deadline, DispatchReceipt,
+    FailureKind, FramingPolicy, Limits, Method, Observer, OperationContext, Purpose, RoutingPolicy,
+    Target, protocol,
+};
+
+use self::fields::{Framing, Refusal};
 
 mod fields;
+mod receipt;
 
 pub(crate) use fields::{ResponseFields, RetryEvidence, RetryField};
+pub use receipt::{Receipt, ReceiptMetadata, RefusalReceipt};
+
+/// One trusted, non-replaying HTTP adapter. Each dispatch permits at most one exchange.
+///
+/// Enforce the supplied route, explicit trust, exact request target, original Host, User-Agent
+/// and `Accept-Encoding: identity`. Reject redirects, proxies, upgrades and automatic decoding.
+/// Limit all wire reads, including informational heads, read-ahead and TLS handshakes. Never
+/// forward a response. Do not retain a running driver, socket or task when a future is dropped.
+pub trait Transport: Send + Sync {
+    /// Suspended message and connection. Dropping this value must close the exchange.
+    type Body: Send;
+
+    /// Declares the stable decoder policy before admission.
+    fn framing_policy(&self) -> FramingPolicy;
+
+    /// Checks the exact immutable configuration, including its scope and trust, without I/O.
+    fn supports(&self, routing: &RoutingPolicy) -> bool;
+
+    /// Sends the single request and returns a final head with a suspended body.
+    ///
+    /// The first DNS or network operation belongs here. Check [`Dispatched::check`] after
+    /// resolution, after TLS and before the first write. Do not poll or decode application
+    /// body bytes. Dropping this future must stop all work immediately.
+    ///
+    /// # Errors
+    ///
+    /// Return a bounded error when no reliable final head is available. If a final status is
+    /// reliable, use [`Dispatched::respond`] or [`Dispatched::refuse`] instead.
+    fn start(
+        &self,
+        request: Dispatched<'_>,
+    ) -> impl Future<Output = AdapterResult<Received<Self::Body>>> + Send;
+
+    /// Resumes the body only after the observer's acknowledgment. Check every frame before
+    /// extending storage, consume the whole message and return [`BodyLimits::finish`].
+    /// Dropping this future must release the stream and stop its driver.
+    ///
+    /// # Errors
+    ///
+    /// Reject excess input, trailers, framing errors, truncation and unauthenticated EOF on a
+    /// close-delimited message. No partial body can authorize a protocol decision.
+    fn read(
+        &self,
+        body: Self::Body,
+        limits: BodyLimits,
+    ) -> impl Future<Output = AdapterResult<BodyBytes>> + Send;
+}
+
+trait ExchangeCheck: Sync {
+    fn check(&self, deadline: &Deadline, cancel: &dyn CancelSignal) -> Result<(), FailureKind>;
+    fn check_policy(&self) -> AdapterResult<()>;
+}
+
+impl<T: Transport, O: Observer, C: Clock> ExchangeCheck for Client<T, O, C> {
+    fn check(&self, deadline: &Deadline, cancel: &dyn CancelSignal) -> Result<(), FailureKind> {
+        self.check_transport()?;
+        self.time.check(deadline, cancel)
+    }
+
+    fn check_policy(&self) -> AdapterResult<()> {
+        self.check_transport()
+            .map_err(|_| AdapterError::PolicyDenied)
+    }
+}
+
+/// A non-replayable request. Only the client can create one after a recorded dispatch.
+///
+/// ```compile_fail
+/// use certwright::Dispatched;
+/// fn forge<'a>() -> Dispatched<'a> { Dispatched {} }
+/// ```
+///
+/// ```compile_fail
+/// use certwright::Dispatched;
+/// fn reuse(request: Dispatched<'_>) {
+///     let _first = request.refuse::<()>(429);
+///     let _second = request.refuse::<()>(429);
+/// }
+/// ```
+pub struct Dispatched<'a> {
+    binding: Arc<Binding>,
+    payload: &'a [u8],
+    user_agent: &'a str,
+    limits: &'a Limits,
+    routing: &'a RoutingPolicy,
+    client: &'a dyn ExchangeCheck,
+    _receipt: DispatchReceipt,
+    cancel: &'a dyn CancelSignal,
+    deadline: &'a Deadline,
+}
+
+struct Binding {
+    target: Target,
+    policy: FramingPolicy,
+    purpose: Purpose,
+    method: Method,
+    body_limit: usize,
+}
+
+impl fmt::Debug for Dispatched<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Dispatched")
+            .field("method", &self.method())
+            .field("purpose", &self.purpose())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Dispatched<'_> {
+    /// Returns the admitted method.
+    #[must_use]
+    pub fn method(&self) -> Method {
+        self.binding.method
+    }
+
+    /// Returns the admitted resource class.
+    #[must_use]
+    pub fn purpose(&self) -> Purpose {
+        self.binding.purpose
+    }
+
+    /// Borrows the exact approved destination, including wire authority and origin-form.
+    #[must_use]
+    pub fn target(&self) -> &Target {
+        &self.binding.target
+    }
+
+    /// Borrows the governing time and resource limits.
+    #[must_use]
+    pub fn limits(&self) -> &Limits {
+        self.limits
+    }
+
+    /// Borrows the provider's immutable routing policy.
+    #[must_use]
+    pub fn routing(&self) -> &RoutingPolicy {
+        self.routing
+    }
+
+    /// Returns the complete User-Agent header value, without the field name.
+    #[must_use]
+    pub fn user_agent(&self) -> &str {
+        self.user_agent
+    }
+
+    /// Borrows exact request bytes. A directory GET has no request body.
+    #[must_use]
+    pub fn payload(&self) -> &[u8] {
+        self.payload
+    }
+
+    /// Returns the response byte allowance recorded for this attempt.
+    #[must_use]
+    pub fn body_limit(&self) -> usize {
+        self.binding.body_limit
+    }
+
+    /// Checks authorization to continue work during a transport poll.
+    ///
+    /// # Errors
+    ///
+    /// Stop immediately on cancellation, deadline expiry or a mismatched domain.
+    pub fn check(&self) -> AdapterResult<()> {
+        self.client
+            .check(self.deadline, self.cancel)
+            .map_err(|kind| match kind {
+                FailureKind::Cancelled => AdapterError::Cancelled,
+                FailureKind::Deadline => AdapterError::Deadline,
+                _ => AdapterError::PolicyDenied,
+            })
+    }
+
+    /// Binds the effective URL, reliable HTTP status, **every** exposed final field occurrence
+    /// and suspended stream to this handoff. Preserve duplicate fields individually. The decoder
+    /// remains responsible for validating informational heads, versions and cumulative input.
+    ///
+    /// A bodyless or refused response drops the stream here. A framing violation can still
+    /// produce a hold. Supply no body bytes to the application before [`Transport::read`].
+    ///
+    /// # Errors
+    ///
+    /// Rejects a changed target, invalid status, invalid field syntax or excess input.
+    pub fn respond<'f, B>(
+        self,
+        effective: &Target,
+        status: u16,
+        fields: impl IntoIterator<Item = (&'f str, &'f [u8])>,
+        body: B,
+    ) -> AdapterResult<Received<B>> {
+        if effective != self.target() {
+            return Err(AdapterError::PolicyDenied);
+        }
+        self.client.check_policy()?;
+        check_status(status)?;
+        let (fields, mut retry) = ResponseFields::project(fields, self.limits)?;
+        let head = match fields.framing(self.method(), status) {
+            Err(why) => {
+                if matches!(why, Refusal::DiscardFields) {
+                    retry = RetryEvidence::Unavailable;
+                }
+                None
+            }
+            Ok(framing) => {
+                let cap = self.body_limit();
+                let stream = match framing {
+                    Framing::Fixed(len) if len <= cap => {
+                        Some((body, BodyLimits::new(cap, Some(len))))
+                    }
+                    Framing::Stream if cap != 0 => Some((body, BodyLimits::new(cap, None))),
+                    _ => None,
+                };
+                Some(Head { fields, stream })
+            }
+        };
+        Ok(Received {
+            binding: self.binding,
+            status,
+            retry,
+            head,
+        })
+    }
+
+    /// Reports a trustworthy final status when the decoder forbids using any fields. This
+    /// discards all field values. Use [`Self::respond`] for additional local framing restrictions
+    /// on a complete head, so independently valid delay advice survives.
+    ///
+    /// # Errors
+    ///
+    /// Fails for changed connector policy or a non-final or out-of-range status.
+    pub fn refuse<B>(self, status: u16) -> AdapterResult<Received<B>> {
+        self.client.check_policy()?;
+        check_status(status)?;
+        Ok(Received {
+            binding: self.binding,
+            status,
+            retry: RetryEvidence::Unavailable,
+            head: None,
+        })
+    }
+}
 
 // RFC 9110 §15. Interim responses and protocol upgrades never become final receipts.
 fn check_status(status: u16) -> AdapterResult<()> {
@@ -14,6 +261,30 @@ fn check_status(status: u16) -> AdapterResult<()> {
         Ok(())
     } else {
         Err(AdapterError::InvalidResponse)
+    }
+}
+
+struct Head<B> {
+    fields: ResponseFields,
+    stream: Option<(B, BodyLimits)>,
+}
+
+/// A final response bound to one dispatch, including possible framing refusal.
+///
+/// Only the client can open it. Construct through [`Dispatched::respond`] or
+/// [`Dispatched::refuse`] and return it without resuming network I/O.
+pub struct Received<B> {
+    binding: Arc<Binding>,
+    status: u16,
+    retry: RetryEvidence,
+    head: Option<Head<B>>,
+}
+
+impl<B> fmt::Debug for Received<B> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Received")
+            .field("status", &self.status)
+            .finish_non_exhaustive()
     }
 }
 
@@ -86,6 +357,79 @@ impl BodyKey {
             return Err(AdapterError::InvalidResponse);
         }
         Ok(body.bytes)
+    }
+}
+
+pub(crate) struct RequestSpec<'a> {
+    pub(crate) method: Method,
+    pub(crate) purpose: Purpose,
+    pub(crate) target: &'a Target,
+    pub(crate) payload: &'a [u8],
+    pub(crate) body_limit: usize,
+}
+
+pub(crate) struct ResponseKey(Arc<Binding>);
+
+pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock>(
+    client: &'a Client<T, O, C>,
+    op: &'a OperationContext<'_>,
+    deadline: &'a Deadline,
+    spec: &RequestSpec<'a>,
+    receipt: DispatchReceipt,
+) -> (Dispatched<'a>, ResponseKey) {
+    let binding = Arc::new(Binding {
+        target: spec.target.clone(),
+        policy: client.framing,
+        purpose: spec.purpose,
+        method: spec.method,
+        body_limit: spec.body_limit,
+    });
+    let request = Dispatched {
+        binding: Arc::clone(&binding),
+        payload: spec.payload,
+        user_agent: client.identity.user_agent(),
+        limits: &client.limits,
+        routing: &client.routing,
+        client,
+        _receipt: receipt,
+        cancel: op.cancellation,
+        deadline,
+    };
+    (request, ResponseKey(binding))
+}
+
+pub(crate) enum Opened<B> {
+    Head(ReceiptMetadata, Option<(B, BodyLimits)>),
+    FramingRefused(RefusalReceipt),
+}
+
+impl ResponseKey {
+    pub(crate) fn open<B>(
+        self,
+        received: Received<B>,
+        observed_at: SystemTime,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+    ) -> AdapterResult<Opened<B>> {
+        if !Arc::ptr_eq(&self.0, &received.binding) {
+            return Err(AdapterError::InvalidResponse);
+        }
+        let status = received.status;
+        let framing = self.0.policy;
+        let advice = protocol::retry(&received.retry, observed_at);
+        let Some(head) = received.head else {
+            return Ok(Opened::FramingRefused(RefusalReceipt::new(
+                framing,
+                status,
+                observed_at,
+                advice,
+            )));
+        };
+        let target = &self.0.target;
+        let info = protocol::inspect(&head.fields, target, routing, limits, self.0.purpose);
+        let metadata =
+            ReceiptMetadata::new(framing, status, observed_at, advice, target.clone(), info);
+        Ok(Opened::Head(metadata, head.stream))
     }
 }
 

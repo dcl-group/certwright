@@ -63,10 +63,10 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    selections. The consumer must resolve without the mock or any path into the workspace. Override
    both Cargo output and intermediate build directories for each isolated build. A shared
    intermediate directory can otherwise supply artifacts from a different source tree.
-5. Run each present offline example named `minimal`, `scheduler` or `restart` from the extracted
-   crate with its declared required features. The script reports how many example targets exist. The
-   client manifest reserves `examples/**` for these future files. A count of zero does not meet
-   PACKAGE or the API freeze gate.
+5. Require and run the [offline discovery example](dev/certwright/examples/directory.rs) from the
+   extracted crate. Compile and run the same source as the separate consumer to detect dependencies
+   that are available only in the repository. Run `minimal`, `scheduler` and `restart` with their
+   declared features as they land. Discovery alone does not meet the full PACKAGE gate.
 
 For uncommitted local changes only, append `--allow-dirty` to each Python invocation. This mode is a
 preview. Require a clean checkout for release evidence. The metadata check runs locally. Confirm

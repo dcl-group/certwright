@@ -1,7 +1,8 @@
 # 12. Threat model
 
-This model specifies requirements for the planned client and adapters. Neither workspace package
-implements these controls. A support claim requires a
+This model covers discovery and later signed operations. The initial implementation exercises
+controls for an unsigned read and the isolated test peer. Account custody, signing, order recovery
+and certificate verification remain outside the implemented scope. A support claim requires a
 [verification record](../verification/README.md).
 
 ## 12.1 Assets and assumptions

@@ -16,7 +16,13 @@ own package README and licenses so extracted archives stand alone.
 | live               | Opt-in external checks                                               |
 | todo               | Active tasks only                                                    |
 
-## 14.1 Planned module boundaries
+## 14.1 Module boundaries
+
+The [client root](../../dev/certwright/src/lib.rs) exports the public interface. The `client` module
+owns configuration and publication order. `exchange` drives the journal and concurrency slots.
+`transport` binds each head and body to its dispatch. `protocol` interprets fields and complete
+documents. `routing` handles URI syntax and peer authorization. A checked clock domain is shared
+only within the owning client. The private modules can evolve without exporting their layout.
 
 Expose a small client facade and crate-owned domain types. Keep JSON wire DTOs and conversions
 private. Separate validation and normalization from I/O. Group operations by directory, account,

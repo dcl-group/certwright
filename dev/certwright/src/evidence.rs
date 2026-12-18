@@ -1,0 +1,215 @@
+//! Observations are descriptive. No value returned here grants authority to send.
+
+use std::{error::Error, fmt, time::Duration};
+
+use crate::{
+    AttemptId, CancelSignal, Certainty, CorrelationToken, Deadline, FailureKind, JournalId,
+    OperationId, Problem, Purpose, Receipt, Scope, Stage,
+};
+
+/// Caller-owned intent and scheduling policy, checked before each operation.
+///
+/// Issue the deadline from the same client. Supply a unique operation ID and a shared
+/// cancellation signal for work that must stop together. Never persist a monotonic deadline.
+pub struct OperationContext<'a> {
+    /// The exact provider, generation and directory allowed to service this intent.
+    pub scope: &'a Scope,
+    /// The caller's unique identifier for this intent across attempts.
+    pub operation: OperationId,
+    /// Opaque value for a protected caller log or journal.
+    pub correlation: &'a CorrelationToken,
+    /// Absolute deadline in this client's monotonic clock domain.
+    pub deadline: Deadline,
+    /// Cooperative stop signal for all work except active commits.
+    pub cancellation: &'a dyn CancelSignal,
+    /// Maximum total dispatches for this operation. Must be positive.
+    pub attempt_limit: u32,
+    /// Independent, positive timeout for each observer commit, at most `u32::MAX` seconds.
+    pub commit_timeout: Duration,
+}
+
+impl fmt::Debug for OperationContext<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("OperationContext").finish_non_exhaustive()
+    }
+}
+
+/// The furthest facts established for one allocated exchange.
+///
+/// Commit flags record acknowledged outcomes. A missing acknowledgment may mean the underlying
+/// transaction committed and its reply was lost. Reconcile such a record with its issuing journal.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct AttemptSummary {
+    /// Unique within the named journal.
+    pub id: AttemptId,
+    /// The parent of an auxiliary exchange, if any.
+    pub parent: Option<AttemptId>,
+    /// Resource class for the attempt.
+    pub purpose: Purpose,
+    /// Furthest established observation.
+    pub stage: Stage,
+    /// Reliable final response status, if available.
+    pub status: Option<u16>,
+    /// Bounded header evidence even when a later step failed.
+    pub metadata: Option<Receipt>,
+    /// Effect on the intended mutation. Always [`Certainty::NotApplicable`] on a directory read.
+    pub effect: Certainty,
+    /// The observer acknowledged the accepted or refused head.
+    pub headers_recorded: bool,
+    /// The observer acknowledged a top-level rate limit discovered in the body.
+    pub body_limit_recorded: bool,
+    /// The observer acknowledged final usage for a recorded dispatch.
+    pub settled: bool,
+    /// Bytes in a complete application body. Unknown on a partial or failed read.
+    pub body_bytes: Option<usize>,
+}
+
+impl AttemptSummary {
+    /// Whether the observer acknowledged an attempt debit. A lost acknowledgment still
+    /// requires reconciliation, even when this returns false.
+    #[must_use]
+    pub fn dispatched(&self) -> bool {
+        self.stage == Stage::Dispatched || self.handed_off()
+    }
+
+    /// Whether the client handed the request to the transport. A wire write is possible.
+    #[must_use]
+    pub fn handed_off(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::PossibleWrite | Stage::Headers | Stage::BodyComplete | Stage::Validated
+        )
+    }
+
+    pub(crate) fn allocated(id: AttemptId, purpose: Purpose, effect: Certainty) -> Self {
+        Self {
+            id,
+            parent: None,
+            purpose,
+            stage: Stage::Allocated,
+            status: None,
+            metadata: None,
+            effect,
+            headers_recorded: false,
+            body_limit_recorded: false,
+            settled: false,
+            body_bytes: None,
+        }
+    }
+}
+
+/// Evidence for the complete operation, including local failures without an HTTP attempt.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Evidence {
+    /// The caller's intent.
+    pub operation: OperationId,
+    /// Issuing journal, present after allocation.
+    pub journal: Option<JournalId>,
+    /// Correlation value, redacted in diagnostics.
+    pub correlation: CorrelationToken,
+    /// The caller's signal was set when the outcome was formed. An uncertain journal
+    /// acknowledgment still takes precedence over cancellation in the failure kind.
+    pub cancellation_requested: bool,
+    /// Identifier of the exchange responsible for the outcome.
+    pub decisive: Option<AttemptId>,
+    /// Attempts in allocation order. An empty list means no allocation was acknowledged.
+    pub attempts: Vec<AttemptSummary>,
+}
+
+impl Evidence {
+    pub(crate) fn local(op: &OperationContext<'_>) -> Self {
+        Self {
+            operation: op.operation,
+            journal: None,
+            correlation: op.correlation.clone(),
+            cancellation_requested: op.cancellation.is_cancelled(),
+            decisive: None,
+            attempts: Vec::new(),
+        }
+    }
+
+    pub(crate) fn sample_stop(&mut self, op: &OperationContext<'_>) {
+        self.cancellation_requested |= op.cancellation.is_cancelled();
+    }
+
+    /// The decisive observation, even if an auxiliary operation was allocated later.
+    #[must_use]
+    pub fn decisive_attempt(&self) -> Option<&AttemptSummary> {
+        let id = self.decisive?;
+        self.attempts.iter().find(|attempt| attempt.id == id)
+    }
+
+    pub(crate) fn failure(self, kind: FailureKind, problem: Option<Problem>) -> Failure {
+        let attempt = self.decisive_attempt();
+        Failure {
+            kind,
+            stage: attempt.map_or(Stage::Local, |a| a.stage),
+            effect: attempt.map_or(Certainty::NotApplicable, |a| a.effect),
+            problem: problem.map(Box::new),
+            evidence: Box::new(self),
+        }
+    }
+}
+
+/// An operation failure. Inspect stage and certainty independently of the failure category.
+#[non_exhaustive]
+pub struct Failure {
+    /// Local classification for caller policy.
+    pub kind: FailureKind,
+    /// Last established stage of the decisive attempt.
+    pub stage: Stage,
+    /// Mutation certainty, independent of failure classification and HTTP status.
+    pub effect: Certainty,
+    /// Validated remote problem, if any. Its text is untrusted and may contain private values.
+    pub problem: Option<Box<Problem>>,
+    /// The same operation and attempt evidence available on success.
+    pub evidence: Box<Evidence>,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self.kind {
+            FailureKind::Cancelled => "ACME operation canceled",
+            FailureKind::Deadline => "ACME operation deadline exceeded",
+            FailureKind::RateLimited => "ACME rate limit observed",
+            FailureKind::Observer => "ACME observer acknowledgment failed",
+            FailureKind::InvalidResponse => "invalid ACME response",
+            FailureKind::Transport => "ACME transport failed",
+            FailureKind::PolicyDenied => "ACME operation denied by policy",
+            _ => "ACME operation failed",
+        })
+    }
+}
+
+impl fmt::Debug for Failure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Failure")
+            .field("kind", &self.kind)
+            .field("stage", &self.stage)
+            .field("effect", &self.effect)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Error for Failure {}
+
+/// An owned observation with its exchange history.
+pub struct Observed<T> {
+    /// Validated result of the operation.
+    pub value: T,
+    /// Evidence the caller can reconcile with the observer journal.
+    pub evidence: Evidence,
+}
+
+impl<T> fmt::Debug for Observed<T> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Observed")
+            .field("evidence", &self.evidence)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Result of an ACME operation. Both branches retain evidence.
+pub type Outcome<T> = Result<Observed<T>, Failure>;

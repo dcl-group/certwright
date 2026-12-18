@@ -37,7 +37,7 @@ REQUIRED = {
     "LICENSE-APACHE",
     "src/lib.rs",
 }
-OFFLINE_EXAMPLES = {"minimal", "scheduler", "restart"}
+OFFLINE_EXAMPLES = {"directory", "minimal", "scheduler", "restart"}
 
 
 def require(condition, message):
@@ -186,7 +186,9 @@ def verify_consumer(root, package, cargo, locked):
     """Use only the extracted client and its locked registry versions, entirely offline."""
     consumer = root.parent / "consumer"
     (consumer / "src").mkdir(parents=True)
-    (consumer / "src/main.rs").write_text("use certwright as _;\nfn main() {}\n", encoding="utf-8")
+    # Compile a real call and a downstream transport against the extracted public API.
+    # Example targets inside a package can accidentally rely on dev-dependencies.
+    shutil.copyfile(root / "examples/directory.rs", consumer / "src/main.rs")
     features = [f"certwright/{name}" for name in package["features"] if name != "default"]
     (consumer / "Cargo.toml").write_text(
         f'[workspace]\n[package]\nname = "{CONSUMER}"\nversion = "0.0.0"\nedition = "2024"\n'
@@ -265,6 +267,8 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
     for target in examples.values():
         relative = Path(target["src_path"]).relative_to(source)
         require((root / relative).is_file(), f"Missing example in {name}")
+    if package["name"] == CLIENT:
+        require("directory" in examples, "The client must ship the offline directory example")
 
     print(f"Checking {name} with {len(files)} files and {len(examples)} examples", flush=True)
     locked = verify_lock(root, {package["name"]})

@@ -1,3 +1,459 @@
-//! Concurrent exchange scheduling.
+//! One admission, one debit, one handoff. No exchange can re-enter the send path.
 
+use std::{
+    future::Future,
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
+use crate::{
+    AdapterError, AdapterResult, AttemptSummary, BodyLimits, Certainty, Client, Clock, Deadline,
+    DirectoryData, Evidence, FailureKind, Method, Observed, OperationContext, Outcome, Problem,
+    Purpose, Receipt, Stage, Transport, protocol,
+    transport::{self, Opened, RequestSpec},
+};
+
+mod authority;
 mod slots;
+mod volatile;
+
+pub use authority::*;
+pub(crate) use slots::Slots;
+pub use volatile::VolatileObserver;
+
+use self::slots::Slot;
+
+pub(crate) async fn directory<T: Transport, O: Observer, C: Clock>(
+    client: &Client<T, O, C>,
+    op: &OperationContext<'_>,
+) -> Outcome<DirectoryData> {
+    // RFC 8555 §§6.3 and 7.1.1. Discovery is a single unsigned GET with no payload.
+    let spec = RequestSpec {
+        method: Method::Get,
+        purpose: Purpose::Directory,
+        target: op.scope.directory().target(),
+        payload: &[],
+        body_limit: client.limits.directory_body_bytes(),
+    };
+    execute(client, op, spec, Certainty::NotApplicable, |bytes| {
+        protocol::directory(bytes, &client.routing, &client.limits)
+    })
+    .await
+}
+
+struct Exchange<'a, T: Transport, O: Observer, C: Clock> {
+    client: &'a Client<T, O, C>,
+    op: &'a OperationContext<'a>,
+    plan: Plan,
+    payload: &'a [u8],
+}
+
+struct Attempt {
+    summary: AttemptSummary,
+    problem: Option<Problem>,
+}
+
+async fn execute<T: Transport, O: Observer, C: Clock, R: Send>(
+    client: &Client<T, O, C>,
+    op: &OperationContext<'_>,
+    spec: RequestSpec<'_>,
+    effect: Certainty,
+    decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
+) -> Outcome<R> {
+    let mut evidence = Evidence::local(op);
+    let exchange = match Exchange::allocate(client, op, spec).await {
+        Ok(exchange) => exchange,
+        Err(kind) => {
+            evidence.sample_stop(op);
+            let mut failure = evidence.failure(kind, None);
+            failure.effect = effect;
+            return Err(failure);
+        }
+    };
+    let plan = &exchange.plan;
+    evidence.journal = Some(plan.journal());
+    evidence.decisive = Some(plan.attempt());
+    let mut attempt = Attempt {
+        summary: AttemptSummary::allocated(plan.attempt(), plan.purpose(), effect),
+        problem: None,
+    };
+    let result = exchange.run(&mut attempt, decode).await;
+    evidence.attempts.push(attempt.summary);
+    evidence.sample_stop(op);
+    match result {
+        Ok(value) => Ok(Observed { value, evidence }),
+        Err(kind) => Err(evidence.failure(kind, attempt.problem)),
+    }
+}
+
+impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
+    async fn allocate(
+        client: &'a Client<T, O, C>,
+        op: &'a OperationContext<'a>,
+        spec: RequestSpec<'a>,
+    ) -> Result<Self, FailureKind> {
+        client.time.check(&op.deadline, op.cancellation)?;
+        let journal = client.observer.namespace();
+        let key = Arc::new(());
+        let request = AllocationRequest {
+            journal,
+            op,
+            key: &key,
+        };
+        let allocation = client
+            .time
+            .commit(op.commit_timeout, async {
+                client.observer.allocate(request).await
+            })
+            .await
+            .map_err(|_| FailureKind::Observer)?
+            .map_err(|error| match error {
+                AdapterError::PolicyDenied => FailureKind::PolicyDenied,
+                AdapterError::BudgetExhausted => FailureKind::BudgetExhausted,
+                _ => FailureKind::Observer,
+            })?;
+        if !Weak::ptr_eq(&allocation.key, &Arc::downgrade(&key))
+            || client.observer.namespace() != journal
+        {
+            return Err(FailureKind::Observer);
+        }
+        let plan = Plan {
+            key,
+            journal,
+            attempt: allocation.attempt,
+            operation: op.operation,
+            scope: op.scope.clone(),
+            correlation: op.correlation.clone(),
+            deadline: op.deadline.clone(),
+            purpose: spec.purpose,
+            method: spec.method,
+            target: spec.target.clone(),
+            attempt_limit: op.attempt_limit,
+            body_limit: spec.body_limit,
+        };
+        Ok(Self {
+            client,
+            op,
+            plan,
+            payload: spec.payload,
+        })
+    }
+
+    fn check(&self) -> Result<(), FailureKind> {
+        self.client
+            .time
+            .check(self.plan.deadline(), self.op.cancellation)
+    }
+
+    // Every call starts a separate timer. Delay even the construction of adapter futures until
+    // inside it. Once a transaction starts, only its own timeout or hard drop can interrupt it.
+    async fn commit<A>(
+        &self,
+        work: impl Future<Output = AdapterResult<A>> + Send,
+    ) -> Result<A, FailureKind> {
+        let observer = &self.client.observer;
+        let result = self
+            .client
+            .time
+            .commit(self.op.commit_timeout, async {
+                if observer.namespace() != self.plan.journal() {
+                    return Err(AdapterError::Failed);
+                }
+                work.await
+            })
+            .await
+            .map_err(|_| FailureKind::Observer)?
+            .map_err(|_| FailureKind::Observer)?;
+        if observer.namespace() != self.plan.journal() {
+            return Err(FailureKind::Observer);
+        }
+        Ok(result)
+    }
+
+    async fn admit(
+        &self,
+        summary: &mut AttemptSummary,
+    ) -> Result<(Slot<'_>, Permit<'_>), FailureKind> {
+        self.check()?;
+        let request = AdmissionRequest {
+            plan: &self.plan,
+            time: &self.client.time,
+        };
+        let admission = self
+            .commit(async { self.client.observer.admit(request).await })
+            .await?;
+        let permit = match admission {
+            Admission::Grant(permit) if Arc::ptr_eq(&permit.request.plan.key, &self.plan.key) => {
+                permit
+            }
+            Admission::Grant(_) => return Err(FailureKind::Observer),
+            Admission::Deny => return Err(FailureKind::PolicyDenied),
+            Admission::Defer(delay) => return Err(FailureKind::Deferred(delay)),
+        };
+        summary.stage = Stage::Admitted;
+        // An admitted operation owns no HTTP resources. Unsigned discovery needs no further
+        // prerequisites here. Any future signing must finish before taking the exchange slot.
+        let slot = self
+            .client
+            .time
+            .wait(
+                &permit.expiry,
+                self.op.cancellation,
+                self.client.slots.acquire(),
+            )
+            .await
+            .map_err(|kind| self.permit_error(kind))??;
+        self.client.check_transport()?;
+        self.client
+            .time
+            .check(&permit.expiry, self.op.cancellation)
+            .map_err(|kind| self.permit_error(kind))?;
+        Ok((slot, permit))
+    }
+
+    fn permit_error(&self, kind: FailureKind) -> FailureKind {
+        if kind == FailureKind::Deadline {
+            self.check().err().unwrap_or(FailureKind::PermitExpired)
+        } else {
+            kind
+        }
+    }
+
+    async fn close(&self, reason: FailureKind) -> FailureKind {
+        let request = CloseRequest {
+            plan: &self.plan,
+            reason,
+        };
+        let proof = self
+            .commit(async { self.client.observer.close_unsent(request).await })
+            .await;
+        match proof {
+            Ok(proof) if proof.matches(&self.plan, reason) && reason != FailureKind::Observer => {
+                self.check().err().unwrap_or(reason)
+            }
+            _ => FailureKind::Observer,
+        }
+    }
+
+    fn stopped<R>(&self, result: Result<R, FailureKind>) -> Result<R, FailureKind> {
+        if matches!(result, Err(FailureKind::Observer)) {
+            return result;
+        }
+        self.check()?;
+        result
+    }
+
+    async fn dispatch(
+        &self,
+        permit: Permit<'_>,
+        live: &Arc<()>,
+        summary: &mut AttemptSummary,
+    ) -> Result<DispatchReceipt, FailureKind> {
+        let request = DispatchRequest {
+            permit,
+            stop: self.op.cancellation,
+            live,
+        };
+        let before = summary.effect;
+        // A lost acknowledgment can hide a debit. Only an authenticated unsent fence or
+        // acknowledged no-handoff settlement can now rule out a mutation for recovery.
+        if before == Certainty::Unsent {
+            summary.effect = Certainty::Unknown;
+        }
+        let decision = self
+            .commit(async { self.client.observer.dispatch(request).await })
+            .await?;
+        let (reason, proof) = match decision {
+            Dispatch::Recorded(receipt) if self.plan.matches(&receipt.key) => {
+                summary.stage = Stage::Dispatched;
+                return Ok(receipt);
+            }
+            Dispatch::Recorded(_) => return Err(FailureKind::Observer),
+            Dispatch::Deferred(delay, proof) => (FailureKind::Deferred(delay), proof),
+            Dispatch::Unsent(reason, proof) => (reason, proof),
+        };
+        if !proof.matches(&self.plan, reason) {
+            return Err(FailureKind::Observer);
+        }
+        summary.effect = before;
+        self.stopped(Err(reason))
+    }
+
+    async fn run<R: Send>(
+        &self,
+        attempt: &mut Attempt,
+        decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
+    ) -> Result<R, FailureKind> {
+        let (_slot, permit) = match self.admit(&mut attempt.summary).await {
+            Ok(ready) => ready,
+            Err(reason) => return Err(self.close(reason).await),
+        };
+        // Drop this marker before the slot. A woken waiter must already see any abandoned
+        // volatile dispatch, even if its waker immediately polls on this thread.
+        let live = Arc::new(());
+        let receipt = self.dispatch(permit, &live, &mut attempt.summary).await?;
+        let body_limit = receipt.body_limit();
+        // No early return between an acknowledged dispatch and the single settlement.
+        let result = self.stopped(self.handoff(receipt, attempt, decode).await);
+        let settlement = Settlement {
+            plan: &self.plan,
+            attempt: &attempt.summary,
+            body_limit,
+            failure: result.as_ref().err().copied(),
+        };
+        self.commit(async { self.client.observer.settle(settlement).await })
+            .await?;
+        attempt.summary.settled = true;
+        if !attempt.summary.handed_off() && attempt.summary.effect == Certainty::Unknown {
+            attempt.summary.effect = Certainty::Unsent;
+        }
+        self.stopped(result)
+    }
+
+    async fn handoff<R>(
+        &self,
+        receipt: DispatchReceipt,
+        attempt: &mut Attempt,
+        decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
+    ) -> Result<R, FailureKind> {
+        self.check()?;
+        let client = self.client;
+        let deadline = client
+            .time
+            .cap(self.plan.deadline(), client.limits.exchange_timeout())
+            .map_err(|error| error.failure_kind())?;
+        let spec = RequestSpec {
+            purpose: self.plan.purpose(),
+            method: self.plan.method(),
+            target: self.plan.target(),
+            payload: self.payload,
+            body_limit: receipt.body_limit(),
+        };
+        let (request, key) = transport::prepare(client, self.op, &deadline, &spec, receipt);
+        let received = client
+            .time
+            .wait(&deadline, self.op.cancellation, async {
+                client.check_transport()?;
+                if client.observer.namespace() != self.plan.journal() {
+                    return Err(FailureKind::Observer);
+                }
+                client.time.check(&deadline, self.op.cancellation)?;
+                attempt.summary.stage = Stage::PossibleWrite;
+                client
+                    .transport
+                    .start(request)
+                    .await
+                    .map_err(AdapterError::transport_kind)
+            })
+            .await??;
+
+        // A head returned by the in-progress poll remains evidence even if a stop raced it.
+        // Sample both clocks before any observer wait. A body hold reuses this exact instant.
+        let utc = client.time.clock().utc();
+        let at = client.time.clock().now();
+        let opened = key
+            .open(received, utc, &client.routing, &client.limits)
+            .map_err(AdapterError::transport_kind)?;
+        let (head, stream, kind) = match opened {
+            Opened::Head(head, stream) => {
+                (Receipt::Headers(head), stream, ObservationKind::Headers)
+            }
+            Opened::FramingRefused(head) => (
+                Receipt::FramingRefused(head),
+                None,
+                ObservationKind::FramingRefused,
+            ),
+        };
+        let status = head.status();
+        attempt.summary.stage = Stage::Headers;
+        attempt.summary.status = Some(status);
+        attempt.summary.metadata = Some(head);
+        let receipt = attempt
+            .summary
+            .metadata
+            .as_ref()
+            .ok_or(FailureKind::InvalidResponse)?;
+        self.observe(kind, receipt, at).await?;
+        attempt.summary.headers_recorded = true;
+        client.time.check(&deadline, self.op.cancellation)?;
+        let Receipt::Headers(head) = receipt else {
+            return Err(FailureKind::InvalidResponse);
+        };
+        // RFC 8555 §§6.7 and 7.1.1, RFC 9110 §§15.3.1, 15.5 and 15.6. A redirect,
+        // disallowed representation or bodyless response can never grant a directory.
+        let permitted = match status {
+            200 => head.info().accepts_json(),
+            400..=599 => head.info().accepts_problem(),
+            _ => false,
+        };
+        if !permitted {
+            return Err(FailureKind::InvalidResponse);
+        }
+        let (body, limits) = stream.ok_or(FailureKind::InvalidResponse)?;
+        let bytes = self.read(&deadline, body, limits).await?;
+        attempt.summary.stage = Stage::BodyComplete;
+        attempt.summary.body_bytes = Some(bytes.len());
+        if status == 200 {
+            let value = decode(&bytes)?;
+            attempt.summary.stage = Stage::Validated;
+            if attempt.summary.effect == Certainty::Unknown {
+                attempt.summary.effect = Certainty::Confirmed;
+            }
+            return Ok(value);
+        }
+
+        let problem = protocol::problem(&bytes, &client.limits)?;
+        let rate_limited = problem.is_rate_limited(status);
+        attempt.problem = Some(problem);
+        if rate_limited {
+            self.observe(ObservationKind::BodyLimit, receipt, at)
+                .await?;
+            attempt.summary.body_limit_recorded = true;
+        }
+        // RFC 6585 §4, RFC 9110 §15.6.4 and RFC 8555 §6.6. Status holds are independent
+        // of any body interpretation, including on malformed or missing representations.
+        Err(match status {
+            _ if rate_limited => FailureKind::RateLimited,
+            429 => FailureKind::RateLimited,
+            503 => FailureKind::Unavailable,
+            _ => FailureKind::Acme,
+        })
+    }
+
+    async fn observe(
+        &self,
+        kind: ObservationKind,
+        receipt: &Receipt,
+        received: Duration,
+    ) -> Result<(), FailureKind> {
+        let event = Observation {
+            plan: &self.plan,
+            kind,
+            receipt,
+            received,
+        };
+        self.commit(async { self.client.observer.observe(event).await })
+            .await
+    }
+
+    async fn read(
+        &self,
+        deadline: &Deadline,
+        body: T::Body,
+        limits: BodyLimits,
+    ) -> Result<Vec<u8>, FailureKind> {
+        // A suspended driver may have waited through a storage transaction. Recheck the
+        // connector's policy before authorizing any further network activity.
+        self.client.check_transport()?;
+        let key = limits.key();
+        let bytes = self
+            .client
+            .time
+            .wait(deadline, self.op.cancellation, async {
+                self.client.transport.read(body, limits).await
+            })
+            .await?
+            .map_err(AdapterError::transport_kind)?;
+        key.open(bytes).map_err(AdapterError::transport_kind)
+    }
+}

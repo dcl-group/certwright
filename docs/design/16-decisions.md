@@ -41,6 +41,14 @@ Its release requires a documented API,
 compatibility review and its own authorization. The client must build and run its minimal example
 without a published mock.
 
+Use unsigned [directory discovery](06-directory-accounts.md#61-discovery) as the first public
+operation. It exercises the complete admission, routing, HTTP and observation path without a signing
+capability or an account. A public raw request function would let callers bypass operation
+validation. Keep the low-level handoff private and supply one checked request to the transport
+adapter. Revisit the construction signature when the first signed operation needs cryptography.
+Adopting the eventual [four-adapter design](02-public-api.md#21-construction) may require changing
+client construction and adapter implementations before the API freeze.
+
 ## 16.2 Version and release discipline
 
 Both packages inherit the repository URL for `dcl-group/certwright` on GitHub. The intended
@@ -54,7 +62,7 @@ the
 [repository setting, reporter access and notification delivery](../../TESTING.md#private-reporting-check)
 separately. Keep vulnerability details out of public issues and CI logs.
 
-The unpublished 0.1.0 scaffold has no API compatibility promise. Select the first public version
+The unpublished 0.1.0 workspace has no API compatibility promise. Select the first public version
 during release review. An unpublished number alone does not establish a release line. For published
 versions use [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html). Before 1.0
 reserve minor increments for breaking changes and preserve compatibility within a minor line. Review

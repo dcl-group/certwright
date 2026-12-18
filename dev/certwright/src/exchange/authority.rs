@@ -1,0 +1,632 @@
+//! Single-use authority at the application journal boundary (design §§4.1 and 10.1).
+
+use std::{
+    fmt,
+    future::Future,
+    sync::{Arc, Weak},
+    time::Duration,
+};
+
+use crate::{
+    AdapterError, AdapterResult, AttemptId, AttemptSummary, CancelSignal, Clock, CorrelationToken,
+    Deadline, DeadlineError, Deferral, FailureKind, JournalId, Method, OperationContext,
+    OperationId, Purpose, Receipt, Scope, Target, clock::Time,
+};
+
+// Never format a callback's target, correlation token, identity or scheduling policy.
+macro_rules! redacted {
+    ($name:ident $(<$lt:lifetime>)?) => {
+        impl fmt::Debug for $name $(<$lt>)? {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+    };
+}
+
+/// Caller-owned authorization, accounting and recovery journal for a single client.
+///
+/// Every callback must return promptly and every future must be safe to drop. The client gives
+/// each transaction its own commit timeout. A cooperative stop cannot interrupt a commit in
+/// progress. Hard drop, timeout or process loss can lose its acknowledgment. Before authorizing
+/// further work, fence stale workers and resolve uncertain transactions using the authenticated
+/// journal. A durable adapter must commit before returning success. Never rely on async cleanup.
+///
+/// Keep checks and updates atomic across workers. IDs identify rows, never permission to send.
+/// Preserve holds and debits on uncertain outcomes. Do not log targets or correlation tokens.
+/// Use [`VolatileObserver`](crate::VolatileObserver) only for an isolated process.
+pub trait Observer: Send + Sync {
+    /// Returns the stable namespace of this journal without I/O.
+    fn namespace(&self) -> JournalId;
+
+    /// Reserve a fresh, never reused attempt ID in this namespace without spending HTTP credit.
+    ///
+    /// # Errors
+    ///
+    /// Use [`AdapterError::PolicyDenied`] or [`AdapterError::BudgetExhausted`] only for a
+    /// conclusive refusal before reservation. All other errors are treated as uncertain.
+    /// Locate a lost acknowledgment by operation ID.
+    fn allocate(
+        &self,
+        request: AllocationRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Allocation>> + Send;
+
+    /// Bind one attempt to its exact plan. A grant reserves neither a slot nor final credit.
+    ///
+    /// # Errors
+    ///
+    /// Return an error if admission is uncertain. Use [`Admission::Deny`] or [`Admission::Defer`]
+    /// for a policy decision. The client closes any unspent allocation on cooperative exit.
+    fn admit<'a>(
+        &self,
+        request: AdmissionRequest<'a>,
+    ) -> impl Future<Output = AdapterResult<Admission<'a>>> + Send;
+
+    /// Consume the permit in a single transaction. Compare the entire plan and current generation,
+    /// holds and budgets. Debit once and store the byte grant only on [`Dispatch::Recorded`].
+    /// Otherwise fence this attempt without a debit. Return the decision after commit.
+    ///
+    /// # Errors
+    ///
+    /// An error or lost acknowledgment leaves the transaction uncertain. No transport may start.
+    fn dispatch(
+        &self,
+        request: DispatchRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Dispatch>> + Send;
+
+    /// Fence this allocation and any outstanding admission before acknowledging no dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Refuse if a dispatch may already exist or the fence cannot be established.
+    fn close_unsent(
+        &self,
+        request: CloseRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<UnsentProof>> + Send;
+
+    /// Commit an observed fact. On either kind of head, apply holds for 429 and 503. On
+    /// [`ObservationKind::BodyLimit`], merge the hold even for another status. Never shorten a
+    /// hold. Block unusable advice or use a positive caller-supplied fallback.
+    ///
+    /// # Errors
+    ///
+    /// An error blocks body access and further progress pending reconciliation. Settlement
+    /// still accounts for the dispatch and cannot replace a missing observation.
+    fn observe(&self, event: Observation<'_>) -> impl Future<Output = AdapterResult<()>> + Send;
+
+    /// Settle one recorded dispatch, preserving its debit and any outstanding uncertainty.
+    /// Only a committed settlement can prove no transport handoff after dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Reject inconsistent evidence. Recover lost acknowledgments by the full attempt identity
+    /// before allowing more work. Never count the same usage twice.
+    fn settle(&self, settlement: Settlement<'_>) -> impl Future<Output = AdapterResult<()>> + Send;
+}
+
+/// One request for a journal-local attempt. The client checks the returned allocation even when
+/// two concurrent operations happen to use identical identifiers.
+///
+/// ```compile_fail
+/// use certwright::{AllocationRequest, AttemptId};
+/// fn reuse(request: AllocationRequest<'_>, id: AttemptId) {
+///     let _first = request.allocated(id);
+///     let _second = request.allocated(id);
+/// }
+/// ```
+pub struct AllocationRequest<'a> {
+    pub(super) journal: JournalId,
+    pub(super) op: &'a OperationContext<'a>,
+    pub(super) key: &'a Arc<()>,
+}
+
+redacted!(AllocationRequest<'_>);
+
+impl AllocationRequest<'_> {
+    /// The namespace to which the new attempt must belong.
+    #[must_use]
+    pub fn journal(&self) -> JournalId {
+        self.journal
+    }
+
+    /// Caller-supplied intent, also used to locate a lost allocation reply.
+    #[must_use]
+    pub fn operation(&self) -> OperationId {
+        self.op.operation
+    }
+
+    /// Exact provider, policy generation and directory.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        self.op.scope
+    }
+
+    /// Original HTTP budget for this operation. Allocation spends none of it.
+    #[must_use]
+    pub fn attempt_limit(&self) -> u32 {
+        self.op.attempt_limit
+    }
+
+    /// Bind the reserved attempt ID to this request exactly once.
+    #[must_use]
+    pub fn allocated(self, attempt: AttemptId) -> Allocation {
+        Allocation {
+            key: Arc::downgrade(self.key),
+            attempt,
+        }
+    }
+}
+
+/// A journal's acknowledgment of one allocation. It cannot authorize transport.
+pub struct Allocation {
+    pub(super) key: Weak<()>,
+    pub(super) attempt: AttemptId,
+}
+
+redacted!(Allocation);
+
+/// The complete immutable binding for a planned exchange. Contains no request payload.
+pub struct Plan {
+    pub(super) key: Arc<()>,
+    pub(super) journal: JournalId,
+    pub(super) attempt: AttemptId,
+    pub(super) operation: OperationId,
+    pub(super) scope: Scope,
+    pub(super) correlation: CorrelationToken,
+    pub(super) deadline: Deadline,
+    pub(super) purpose: Purpose,
+    pub(super) method: Method,
+    pub(super) target: Target,
+    pub(super) attempt_limit: u32,
+    pub(super) body_limit: usize,
+}
+
+redacted!(Plan);
+
+impl Plan {
+    /// Issuing journal, required with the attempt ID for recovery.
+    #[must_use]
+    pub fn journal(&self) -> JournalId {
+        self.journal
+    }
+
+    /// The logical intent to charge on dispatch.
+    #[must_use]
+    pub fn operation(&self) -> OperationId {
+        self.operation
+    }
+
+    /// The unique ID allocated to this exchange within its journal.
+    #[must_use]
+    pub fn attempt(&self) -> AttemptId {
+        self.attempt
+    }
+
+    /// The provider, generation and directory to revalidate.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    /// The protected application correlation value. Keep it out of routine logs.
+    #[must_use]
+    pub fn correlation(&self) -> &CorrelationToken {
+        &self.correlation
+    }
+
+    /// Operation deadline in the issuing client's clock domain. Never persist its ticks.
+    #[must_use]
+    pub fn deadline(&self) -> &Deadline {
+        &self.deadline
+    }
+
+    /// Purpose of this particular HTTP exchange.
+    #[must_use]
+    pub fn purpose(&self) -> Purpose {
+        self.purpose
+    }
+
+    /// The only method for which this exchange is eligible.
+    #[must_use]
+    pub fn method(&self) -> Method {
+        self.method
+    }
+
+    /// Exact authorized target. Protect this URL in storage and diagnostics.
+    #[must_use]
+    pub fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// Upper bound on dispatches for this intent across workers.
+    #[must_use]
+    pub fn attempt_limit(&self) -> u32 {
+        self.attempt_limit
+    }
+
+    /// Purpose-specific response ceiling before any narrower dispatch grant.
+    #[must_use]
+    pub fn body_limit(&self) -> usize {
+        self.body_limit
+    }
+
+    pub(super) fn matches(&self, key: &Weak<()>) -> bool {
+        Weak::ptr_eq(&Arc::downgrade(&self.key), key)
+    }
+}
+
+// Erase only the clock type at the public adapter boundary. The observer never supplies a tick
+// or a foreign clock for permit validity. The volatile journal checks its domain before using
+// in-process hold deadlines, even if its first operation has long since expired.
+pub(super) trait PermitClock: Sync {
+    fn cap_permit(&self, deadline: &Deadline, lifetime: Duration) -> AdapterResult<Deadline>;
+    fn check_permit(&self, deadline: &Deadline, stop: &dyn CancelSignal)
+    -> Result<(), FailureKind>;
+    fn now_in(&self, domain: &Deadline) -> AdapterResult<Duration>;
+}
+
+impl<C: Clock> PermitClock for Time<C> {
+    fn cap_permit(&self, deadline: &Deadline, lifetime: Duration) -> AdapterResult<Deadline> {
+        self.cap(deadline, lifetime).map_err(|error| match error {
+            DeadlineError::Expired => AdapterError::Deadline,
+            _ => AdapterError::PolicyDenied,
+        })
+    }
+
+    fn check_permit(
+        &self,
+        deadline: &Deadline,
+        stop: &dyn CancelSignal,
+    ) -> Result<(), FailureKind> {
+        self.check(deadline, stop)
+    }
+
+    fn now_in(&self, domain: &Deadline) -> AdapterResult<Duration> {
+        match self.remaining(domain) {
+            Ok(_) | Err(DeadlineError::Expired) => Ok(self.clock().now()),
+            Err(_) => Err(AdapterError::PolicyDenied),
+        }
+    }
+}
+
+/// One admission decision for a live operation. Consuming the request prevents a second grant.
+///
+/// ```compile_fail
+/// use certwright::AdmissionRequest;
+/// fn duplicate(request: AdmissionRequest<'_>) {
+///     let _first = request.grant();
+///     let _second = request.grant();
+/// }
+/// ```
+pub struct AdmissionRequest<'a> {
+    pub(super) plan: &'a Plan,
+    pub(super) time: &'a dyn PermitClock,
+}
+
+redacted!(AdmissionRequest<'_>);
+
+impl<'a> AdmissionRequest<'a> {
+    /// Immutable attempt and resource binding to record at admission.
+    #[must_use]
+    pub fn plan(&self) -> &Plan {
+        self.plan
+    }
+
+    /// Grant one use, expiring at the operation deadline.
+    #[must_use]
+    pub fn grant(self) -> Admission<'a> {
+        let expiry = self.plan.deadline.clone();
+        Admission::Grant(Permit {
+            request: self,
+            expiry,
+        })
+    }
+
+    /// Grant one use for a shorter interval starting now on the client's monotonic clock.
+    /// The grant never extends the operation deadline, including while acknowledgment is pending.
+    ///
+    /// # Errors
+    ///
+    /// Rejects zero, overflow or an already elapsed operation deadline.
+    pub fn grant_for(self, lifetime: Duration) -> AdapterResult<Admission<'a>> {
+        let expiry = self.time.cap_permit(self.plan.deadline(), lifetime)?;
+        Ok(Admission::Grant(Permit {
+            request: self,
+            expiry,
+        }))
+    }
+}
+
+/// Admission alone spends no credit and never permits a network operation.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Admission<'a> {
+    /// One permit tied to this live operation.
+    Grant(Permit<'a>),
+    /// Reject this allocation permanently.
+    Deny,
+    /// A later decision requires a fresh allocation.
+    Defer(Deferral),
+}
+
+/// The single-use approval consumed by a [`DispatchRequest`]. It cannot outlive the operation.
+///
+/// ```compile_fail
+/// use certwright::Permit;
+/// fn forged<'a>() -> Permit<'a> { Permit {} }
+/// ```
+///
+/// ```compile_fail
+/// use certwright::Permit;
+/// fn retain(grant: Permit<'_>) -> Permit<'static> { grant }
+/// ```
+///
+/// ```compile_fail
+/// use certwright::{Admission, Permit};
+/// fn reuse(grant: Permit<'_>) {
+///     let _first = Admission::Grant(grant);
+///     let _second = Admission::Grant(grant);
+/// }
+/// ```
+pub struct Permit<'a> {
+    pub(super) request: AdmissionRequest<'a>,
+    pub(super) expiry: Deadline,
+}
+
+redacted!(Permit<'_>);
+
+/// A permit consumed at the journal transaction boundary. Every decision consumes this request.
+///
+/// ```compile_fail
+/// use certwright::DispatchRequest;
+/// fn debit_twice(request: DispatchRequest<'_>) {
+///     let _first = request.record(128);
+///     let _again = request.record(128);
+/// }
+/// ```
+pub struct DispatchRequest<'a> {
+    pub(super) permit: Permit<'a>,
+    pub(super) stop: &'a dyn CancelSignal,
+    pub(super) live: &'a Arc<()>,
+}
+
+redacted!(DispatchRequest<'_>);
+
+impl DispatchRequest<'_> {
+    /// Compare the full binding against the active admission inside the dispatch transaction.
+    #[must_use]
+    pub fn plan(&self) -> &Plan {
+        self.permit.request.plan
+    }
+
+    /// Decide whether to debit after revalidating policy, credit and the stored admission.
+    ///
+    /// Call this inside the transaction, before recording the debit. The decision checks
+    /// cancellation and expiration, then narrows the allowance to the plan's ceiling. A zero
+    /// grant for a request expecting a body yields an unsent budget refusal. Commit the chosen
+    /// branch before returning it, even if cancellation arrives after the decision.
+    #[must_use]
+    pub fn record(self, allowance: usize) -> Dispatch {
+        let plan = self.plan();
+        let limit = allowance.min(plan.body_limit);
+        let time = self.permit.request.time;
+        if let Err(error) = time.check_permit(plan.deadline(), self.stop) {
+            return Dispatch::unsent(plan, error);
+        }
+        if let Err(error) = time.check_permit(&self.permit.expiry, self.stop) {
+            let reason = if error == FailureKind::Deadline {
+                time.check_permit(plan.deadline(), self.stop)
+                    .err()
+                    .unwrap_or(FailureKind::PermitExpired)
+            } else {
+                error
+            };
+            return Dispatch::unsent(plan, reason);
+        }
+        if limit == 0 && plan.body_limit != 0 {
+            return self.exhausted();
+        }
+        Dispatch::Recorded(DispatchReceipt {
+            key: Arc::downgrade(&plan.key),
+            body_limit: limit,
+        })
+    }
+
+    /// Fence the attempt because the binding or current policy no longer permits dispatch.
+    #[must_use]
+    pub fn deny(self) -> Dispatch {
+        Dispatch::unsent(self.plan(), FailureKind::PolicyDenied)
+    }
+
+    /// Fence the attempt without a debit. A new attempt can be considered after the delay.
+    #[must_use]
+    pub fn defer(self, delay: Deferral) -> Dispatch {
+        Dispatch::unsent(self.plan(), FailureKind::Deferred(delay))
+    }
+
+    /// Fence this attempt without spending additional credit.
+    #[must_use]
+    pub fn exhausted(self) -> Dispatch {
+        Dispatch::unsent(self.plan(), FailureKind::BudgetExhausted)
+    }
+}
+
+/// One atomic journal decision. An unsent or deferred attempt is permanently fenced.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Dispatch {
+    /// Acknowledged debit and response allowance. The client still checks for a stop.
+    Recorded(DispatchReceipt),
+    /// No debit. Includes the refusal reason and its exact fence.
+    Unsent(FailureKind, UnsentProof),
+    /// No debit. A later admission needs a new attempt.
+    Deferred(Deferral, UnsentProof),
+}
+
+impl Dispatch {
+    pub(super) fn unsent(plan: &Plan, reason: FailureKind) -> Self {
+        let proof = UnsentProof::new(plan, reason);
+        if let FailureKind::Deferred(delay) = reason {
+            Self::Deferred(delay, proof)
+        } else {
+            Self::Unsent(reason, proof)
+        }
+    }
+}
+
+/// Single-use dispatch acknowledgment. A receipt from another attempt cannot authorize a send.
+///
+/// ```compile_fail
+/// use certwright::DispatchReceipt;
+/// fn forged() -> DispatchReceipt { DispatchReceipt {} }
+/// ```
+///
+/// ```compile_fail
+/// use certwright::DispatchReceipt;
+/// fn replay(receipt: DispatchReceipt) -> (DispatchReceipt, DispatchReceipt) {
+///     (receipt, receipt)
+/// }
+/// ```
+pub struct DispatchReceipt {
+    pub(super) key: Weak<()>,
+    body_limit: usize,
+}
+
+redacted!(DispatchReceipt);
+
+impl DispatchReceipt {
+    /// Exact byte allowance the journal must record with the debit.
+    #[must_use]
+    pub fn body_limit(&self) -> usize {
+        self.body_limit
+    }
+}
+
+/// Request to close one allocation before dispatch, including any outstanding admission.
+pub struct CloseRequest<'a> {
+    pub(super) plan: &'a Plan,
+    pub(super) reason: FailureKind,
+}
+
+redacted!(CloseRequest<'_>);
+
+impl CloseRequest<'_> {
+    /// The binding to fence permanently.
+    #[must_use]
+    pub fn plan(&self) -> &Plan {
+        self.plan
+    }
+
+    /// Local reason this attempt stopped before dispatch.
+    #[must_use]
+    pub fn reason(&self) -> FailureKind {
+        self.reason
+    }
+
+    /// Acknowledge the no-dispatch fence after checking the exact binding.
+    #[must_use]
+    pub fn closed(self) -> UnsentProof {
+        UnsentProof::new(self.plan, self.reason)
+    }
+}
+
+/// Confirmation that one exact attempt was fenced before dispatch. It confers no new permission.
+pub struct UnsentProof {
+    key: Weak<()>,
+    reason: FailureKind,
+}
+
+redacted!(UnsentProof);
+
+impl UnsentProof {
+    fn new(plan: &Plan, reason: FailureKind) -> Self {
+        Self {
+            key: Arc::downgrade(&plan.key),
+            reason,
+        }
+    }
+
+    pub(super) fn matches(&self, plan: &Plan, reason: FailureKind) -> bool {
+        plan.matches(&self.key) && self.reason == reason
+    }
+}
+
+/// Information that must be committed independently of final accounting.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ObservationKind {
+    /// An accepted final head. Merge a 429 or 503 hold before allowing body access.
+    Headers,
+    /// A reliable final status with rejected framing. Apply the same header hold rule.
+    FramingRefused,
+    /// A complete, matching, top-level rate limit problem. Merge the original head's advice.
+    BodyLimit,
+}
+
+/// Bounded facts about one recorded dispatch. No response body or raw headers are exposed.
+pub struct Observation<'a> {
+    pub(super) plan: &'a Plan,
+    pub(super) kind: ObservationKind,
+    pub(super) receipt: &'a Receipt,
+    pub(super) received: Duration,
+}
+
+redacted!(Observation<'_>);
+
+impl Observation<'_> {
+    /// The exact attempt for this event.
+    #[must_use]
+    pub fn plan(&self) -> &Plan {
+        self.plan
+    }
+
+    /// Distinguishes the body decision from the prior head event.
+    #[must_use]
+    pub fn kind(&self) -> ObservationKind {
+        self.kind
+    }
+
+    /// Observed head or refusal. A body hold refers to the same accepted head and timestamp.
+    #[must_use]
+    pub fn receipt(&self) -> &Receipt {
+        self.receipt
+    }
+}
+
+/// Final usage of one acknowledged dispatch. A failed observation remains unresolved even
+/// when usage itself commits. Never refund a dispatch credit on any settlement.
+pub struct Settlement<'a> {
+    pub(super) plan: &'a Plan,
+    pub(super) attempt: &'a AttemptSummary,
+    pub(super) body_limit: usize,
+    pub(super) failure: Option<FailureKind>,
+}
+
+redacted!(Settlement<'_>);
+
+impl Settlement<'_> {
+    /// The same binding the observer recorded at admission and dispatch.
+    #[must_use]
+    pub fn plan(&self) -> &Plan {
+        self.plan
+    }
+
+    /// Facts known before this commit. Check [`AttemptSummary::handed_off`] to record no handoff.
+    /// An absent byte count never proves that a partial read consumed zero bytes.
+    #[must_use]
+    pub fn attempt(&self) -> &AttemptSummary {
+        self.attempt
+    }
+
+    /// The response allowance originally granted at dispatch.
+    #[must_use]
+    pub fn body_limit(&self) -> usize {
+        self.body_limit
+    }
+
+    /// Why the operation stopped, if known before settlement began.
+    #[must_use]
+    pub fn failure(&self) -> Option<FailureKind> {
+        self.failure
+    }
+}

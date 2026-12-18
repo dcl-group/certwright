@@ -1,0 +1,266 @@
+//! The client owns one immutable provider configuration and one clock domain.
+
+use std::{
+    fmt,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
+
+use crate::{
+    Clock, Deadline, DeadlineError, DirectoryData, DirectoryUrl, Evidence, FailureKind,
+    FramingPolicy, Limits, Observed, Observer, OperationContext, Outcome, Purpose, Receipt,
+    RoutingPolicy, Scope, Transport, TransportIdentity, clock::Time, core_types::MAX_INTERVAL,
+    exchange,
+};
+
+/// An ACME client for one provider, policy generation and exact directory URL.
+///
+/// Share the client across calls to share its clock, publication order and exchange slots.
+/// To change a trust root, routing rule or directory, fence old work in the observer and
+/// create a new client with a new generation.
+pub struct Client<T: Transport, O: Observer, C: Clock> {
+    pub(crate) transport: T,
+    pub(crate) observer: O,
+    pub(crate) time: Time<C>,
+    pub(crate) limits: Limits,
+    pub(crate) routing: RoutingPolicy,
+    pub(crate) identity: TransportIdentity,
+    pub(crate) slots: exchange::Slots,
+    pub(crate) framing: FramingPolicy,
+    publication: Mutex<Publication>,
+}
+
+impl<T: Transport, O: Observer, C: Clock> fmt::Debug for Client<T, O, C> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Client")
+            .field("framing", &self.framing)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
+    /// Binds the supplied adapters without network or storage I/O.
+    ///
+    /// The client uses only explicit capabilities. It checks adapter support and the
+    /// operation's full scope before allocating an attempt.
+    #[must_use]
+    pub fn new(
+        transport: T,
+        observer: O,
+        clock: C,
+        limits: Limits,
+        routing: RoutingPolicy,
+        identity: TransportIdentity,
+    ) -> Self {
+        Self {
+            framing: transport.framing_policy(),
+            transport,
+            observer,
+            time: Time::new(clock),
+            slots: exchange::Slots::new(limits.concurrency()),
+            limits,
+            routing,
+            identity,
+            publication: Mutex::default(),
+        }
+    }
+
+    /// The provider, generation and directory bound at construction.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        self.routing.scope()
+    }
+
+    /// Issues a positive deadline in this client's monotonic clock domain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeadlineError::ZeroInterval`] or [`DeadlineError::Overflow`] for invalid input.
+    pub fn deadline_after(&self, interval: Duration) -> Result<Deadline, DeadlineError> {
+        self.time.deadline_after(interval)
+    }
+
+    /// Measures the remaining positive interval without extending the deadline.
+    ///
+    /// # Errors
+    ///
+    /// Rejects another client's domain before consulting the clock. An elapsed deadline
+    /// returns [`DeadlineError::Expired`], including at exact equality.
+    pub fn remaining(&self, deadline: &Deadline) -> Result<Duration, DeadlineError> {
+        self.time.remaining(deadline)
+    }
+
+    /// Reads the latest successfully published discovery without network access.
+    ///
+    /// This client-local observation cannot authorize a request or restore a previous process.
+    ///
+    /// # Errors
+    ///
+    /// Fails closed if a panic interrupted a publication.
+    pub fn cached_directory(&self) -> Result<Option<DirectorySnapshot>, FailureKind> {
+        Ok(self
+            .publication
+            .lock()
+            .map_err(|_| FailureKind::Observer)?
+            .current
+            .clone())
+    }
+
+    /// Fetches the exact configured directory once by unsigned HTTPS GET (RFC 8555 §7.1.1).
+    ///
+    /// A complete, validated 200 publishes an immutable observation after final settlement.
+    /// No redirect, endpoint, link, terms reference or profile description is fetched.
+    ///
+    /// # Cancellation
+    ///
+    /// A stop prevents further network work. Observer commits already in progress use the
+    /// independent commit timeout. Dropping the future closes the exchange without attempting
+    /// asynchronous cleanup. Reconcile any missing acknowledgment in the observer's journal.
+    ///
+    /// # Errors
+    ///
+    /// Returns evidence for local refusals, admission and transport failures, invalid responses,
+    /// ACME problems, cancellation and uncertain commits. A late refresh superseded by a later
+    /// successful one returns [`FailureKind::PolicyDenied`] without replacing that observation.
+    pub async fn directory(
+        &self,
+        op: &OperationContext<'_>,
+        url: &DirectoryUrl,
+    ) -> Outcome<DirectorySnapshot> {
+        let sequence = self
+            .begin(op, url)
+            .map_err(|kind| Evidence::local(op).failure(kind, None))?;
+        let Observed {
+            value,
+            mut evidence,
+        } = exchange::directory(self, op).await?;
+        let result = self.publish(op, sequence, value, &evidence);
+        evidence.sample_stop(op);
+        match result {
+            Ok(value) => Ok(Observed { value, evidence }),
+            Err(kind) => Err(evidence.failure(kind, None)),
+        }
+    }
+
+    pub(crate) fn check_transport(&self) -> Result<(), FailureKind> {
+        if self.framing != self.transport.framing_policy()
+            || (self.routing.required_framing() == FramingPolicy::RawHttp1
+                && self.framing != FramingPolicy::RawHttp1)
+            || !self.transport.supports(&self.routing)
+        {
+            return Err(FailureKind::Unsupported);
+        }
+        Ok(())
+    }
+
+    fn begin(&self, op: &OperationContext<'_>, url: &DirectoryUrl) -> Result<u64, FailureKind> {
+        if op.attempt_limit == 0 || op.commit_timeout.is_zero() || op.commit_timeout > MAX_INTERVAL
+        {
+            return Err(FailureKind::InvalidInput);
+        }
+        if op.scope != self.scope() || url != self.scope().directory() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        self.time.check(&op.deadline, op.cancellation)?;
+        self.check_transport()?;
+        self.routing
+            .authorize(Purpose::Directory, url.target(), &self.limits)
+            .map_err(|_| FailureKind::PolicyDenied)?;
+        let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
+        state.issued = state
+            .issued
+            .checked_add(1)
+            .ok_or(FailureKind::BudgetExhausted)?;
+        Ok(state.issued)
+    }
+
+    fn publish(
+        &self,
+        op: &OperationContext<'_>,
+        sequence: u64,
+        data: DirectoryData,
+        evidence: &Evidence,
+    ) -> Result<DirectorySnapshot, FailureKind> {
+        self.time.check(&op.deadline, op.cancellation)?;
+        let Some(Receipt::Headers(head)) = evidence
+            .decisive_attempt()
+            .and_then(|a| a.metadata.as_ref())
+        else {
+            return Err(FailureKind::InvalidResponse);
+        };
+        let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
+        if sequence <= state.published {
+            return Err(FailureKind::PolicyDenied);
+        }
+        let revision = match &state.current {
+            None => 1,
+            Some(previous) if previous.data().same_endpoints(&data) => previous.endpoint_revision(),
+            Some(previous) => previous
+                .endpoint_revision()
+                .checked_add(1)
+                .ok_or(FailureKind::BudgetExhausted)?,
+        };
+        let snapshot = DirectorySnapshot(Arc::new(Snapshot {
+            scope: self.scope().clone(),
+            revision,
+            observed_at: head.observed_at(),
+            data,
+        }));
+        state.published = sequence;
+        state.current = Some(snapshot.clone());
+        Ok(snapshot)
+    }
+}
+
+#[derive(Default)]
+struct Publication {
+    issued: u64,
+    published: u64,
+    current: Option<DirectorySnapshot>,
+}
+
+struct Snapshot {
+    scope: Scope,
+    revision: u64,
+    observed_at: SystemTime,
+    data: DirectoryData,
+}
+
+/// An immutable, validated directory observation. Refreshing leaves earlier values intact.
+#[derive(Clone)]
+pub struct DirectorySnapshot(Arc<Snapshot>);
+
+impl DirectorySnapshot {
+    /// Provider configuration under which this observation was obtained.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        &self.0.scope
+    }
+
+    /// Client-local revision beginning at one. Changes only when the executable endpoint
+    /// map changes, including when a previously seen map returns.
+    #[must_use]
+    pub fn endpoint_revision(&self) -> u64 {
+        self.0.revision
+    }
+
+    /// Time the client observed the successful response head.
+    #[must_use]
+    pub fn observed_at(&self) -> SystemTime {
+        self.0.observed_at
+    }
+
+    /// Validated endpoints, capability diagnostics and inert directory metadata.
+    #[must_use]
+    pub fn data(&self) -> &DirectoryData {
+        &self.0.data
+    }
+}
+
+impl fmt::Debug for DirectorySnapshot {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("DirectorySnapshot")
+            .field("endpoint_revision", &self.endpoint_revision())
+            .finish_non_exhaustive()
+    }
+}

@@ -1,9 +1,9 @@
 # 15. Verification plan
 
-Every identifier below is an unmet acceptance gate. Until a named implementation test and its
-results are recorded, mark it unimplemented or not run. Passing scaffold CI, a dependency study or
-[reference inputs](../vectors/README.md) cannot qualify these gates. See
-[local commands](../../TESTING.md).
+The identifiers below define acceptance gates. Record each named test and its result in the
+[verification records](../verification/README.md). Mark missing evidence as unimplemented or not
+run. A partial check, dependency study or [reference inputs](../vectors/README.md) cannot qualify
+these gates. See [local commands](../../TESTING.md).
 
 ## 15.1 Independent oracles
 
