@@ -549,7 +549,7 @@ fn exchange_expiry_during_a_ready_body_preserves_decisive_facts() {
         for lose_ack in [false, true] {
             let f = Fixture::new(Script {
                 reply,
-                expire_on_delivery: true,
+                delivery_time: Some(EXCHANGE),
                 fail: lose_ack.then_some(Committed(Settle)),
                 ..Script::default()
             });
@@ -581,30 +581,35 @@ fn exchange_expiry_during_a_ready_body_preserves_decisive_facts() {
     }
 }
 
-#[test]
-fn a_directory_delivered_at_exchange_expiry_is_not_published() {
+const DIRECTORY: &[u8] = br#"{"newNonce":"https://ca.example/n","newAccount":"https://ca.example/a","newOrder":"https://ca.example/o"}"#;
+
+fn directory(f: &Fixture) -> impl Future<Output = crate::Outcome<crate::DirectorySnapshot>> + Send {
     use crate::{OperationContext, OperationId};
 
-    const DIRECTORY: &[u8] = br#"{"newNonce":"https://ca.example/n","newAccount":"https://ca.example/a","newOrder":"https://ca.example/o"}"#;
+    let op = OperationContext {
+        scope: f.client.scope(),
+        operation: OperationId::new([3; 16]).unwrap(),
+        correlation: &f.correlation,
+        deadline: f.client.deadline_after(super::OPERATION).unwrap(),
+        cancellation: f.control.as_ref(),
+        attempt_limit: 1,
+        commit_timeout: COMMIT,
+    };
+    async move { f.client.directory(&op, op.scope.directory()).await }
+}
+
+#[test]
+fn a_directory_delivered_at_exchange_expiry_is_not_published() {
     for late in [false, true] {
         let f = Fixture::new(Script {
             reply: Reply {
                 bytes: DIRECTORY,
                 ..Reply::OK
             },
-            expire_on_delivery: late,
+            delivery_time: late.then_some(EXCHANGE),
             ..Script::default()
         });
-        let op = OperationContext {
-            scope: f.client.scope(),
-            operation: OperationId::new([3; 16]).unwrap(),
-            correlation: &f.correlation,
-            deadline: f.client.deadline_after(super::OPERATION).unwrap(),
-            cancellation: f.control.as_ref(),
-            attempt_limit: 1,
-            commit_timeout: COMMIT,
-        };
-        let outcome = drive(f.client.directory(&op, op.scope.directory()));
+        let outcome = drive(directory(&f));
         assert_eq!(f.client.cached_directory().unwrap().is_none(), late);
         if late {
             let failure = outcome.unwrap_err();
@@ -618,6 +623,80 @@ fn a_directory_delivered_at_exchange_expiry_is_not_published() {
         assert_eq!(f.control.count(Event::Body), 1);
         assert_eq!(f.control.count(Event::Debit), 1);
         assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        f.idle();
+    }
+}
+
+#[test]
+fn on_time_delivery_can_settle_later_but_a_stop_before_publication_wins() {
+    for cancel in [false, true] {
+        let f = Fixture::new(Script {
+            reply: Reply {
+                bytes: DIRECTORY,
+                ..Reply::OK
+            },
+            delivery_time: Some(EXCHANGE.checked_sub(SECOND).unwrap()),
+            pause: Some(Committed(Settle)),
+            ..Script::default()
+        });
+        let mut work = pin!(directory(&f));
+        assert!(poll(work.as_mut()).is_pending());
+        assert!(f.client.cached_directory().unwrap().is_none());
+        f.control.advance_to(EXCHANGE.checked_add(SECOND).unwrap());
+        if cancel {
+            f.control.cancel();
+        }
+        f.control.release();
+        let outcome = drive(work);
+        if cancel {
+            let failure = outcome.unwrap_err();
+            assert_eq!(failure.kind, FailureKind::Cancelled);
+            assert!(failure.evidence.cancellation_requested);
+            assert_eq!(failure.stage, Stage::Validated);
+            assert!(failure.evidence.decisive_attempt().unwrap().settled);
+            assert!(f.client.cached_directory().unwrap().is_none());
+        } else {
+            let observed = outcome.unwrap();
+            let cached = f.client.cached_directory().unwrap().unwrap();
+            assert!(std::ptr::eq(cached.data(), observed.value.data()));
+        }
+        assert_eq!(f.control.count(Event::Body), 1);
+        assert_eq!(f.control.count(Event::Start), 1);
+        assert_eq!(f.control.count(Event::Debit), 1);
+        assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        f.idle();
+    }
+}
+
+#[test]
+fn a_maximum_permit_lifetime_at_nonzero_time_still_ends_at_the_operation_deadline() {
+    for elapsed in [false, true] {
+        let f = Fixture::new(Script {
+            policy: Policy::ExpireAfter(std::time::Duration::MAX),
+            pause: Some(Before(Dispatch)),
+            timeout: Some(SECOND),
+            ..Script::default()
+        });
+        f.control.advance_to(SECOND);
+        let mut work = pin!(f.run(Method::Post));
+        assert!(poll(work.as_mut()).is_pending());
+        assert_eq!(f.control.count(Acknowledged(Admit)), 1);
+        if elapsed {
+            f.control.advance_to(SECOND.checked_mul(2).unwrap());
+        }
+        f.control.release();
+        let outcome = drive(work);
+        if elapsed {
+            let err = outcome.unwrap_err();
+            assert_eq!(
+                (err.kind, err.effect),
+                (FailureKind::Deadline, Certainty::Unsent)
+            );
+        } else {
+            outcome.unwrap();
+        }
+        assert_eq!(f.control.count(Event::Debit), usize::from(!elapsed));
+        assert_eq!(f.control.count(Event::Start), usize::from(!elapsed));
         f.idle();
     }
 }

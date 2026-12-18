@@ -86,3 +86,5 @@
   unrelated link contexts without authorizing any traversal.
 - Rejected ambiguous non-shortest encodings in path escapes before resolving relative links.
   Preserved original text and opaque query bytes.
+- Clarified permit lifetime limits and tested on-time validation followed by a late settlement, with
+  and without cancellation.

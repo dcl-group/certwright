@@ -333,7 +333,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             .map_err(|error| error.failure_kind())?;
         let result = self.receive(&deadline, receipt, attempt, decode).await;
         // An in-progress poll may finish at expiry. Keep its facts (including required
-        // observations) but never publish a successful result outside the exchange window.
+        // observations) but reject a late delivery. Settlement has its own commit timer.
         if !matches!(result, Err(FailureKind::Observer)) {
             client.time.check(&deadline, self.op.cancellation)?;
         }

@@ -132,7 +132,7 @@ struct Script {
     timeout: Option<Duration>,
     error_limit: Option<usize>,
     allocation_refusal: Option<AdapterError>,
-    expire_on_delivery: bool,
+    delivery_time: Option<Duration>,
     stricter_adapter: bool,
     pause_commits: bool,
 }
@@ -500,8 +500,8 @@ impl Transport for Peer {
         self.0.mark(Event::Body);
         async move {
             self.0.at(Event::Delivered).await?;
-            if self.0.script.expire_on_delivery {
-                self.0.advance_to(EXCHANGE);
+            if let Some(at) = self.0.script.delivery_time {
+                self.0.advance_to(at);
             }
             drop(driver);
             limits.finish(self.0.script.reply.bytes.to_vec())

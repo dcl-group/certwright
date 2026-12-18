@@ -102,9 +102,14 @@ decisive body fact is already available, acknowledge it even on this exit. Cance
 a write. A ready result from a poll already in progress is evidence. A wake alone is not. Never poll
 network work again to see what might be ready after a stop. A definitive refusal before allocation
 yields to a concurrent stop. An uncertain allocation remains an observer failure. After a ready
-read, retain delivered facts and recheck the exchange deadline before returning success. A complete
-late body can establish an effect or a hold but cannot publish a fresh directory. A longer internal
-interval never overflows or extends an existing representable outer deadline.
+read, retain delivered facts and recheck the exchange deadline at the end of validation. A complete
+late body can establish an effect or a hold but cannot publish a fresh directory. Settlement has its
+own timer. A response validated within the exchange interval can settle after that interval.
+Publication still requires an unexpired operation and a final cancellation check.
+
+Cap internal intervals and permit lifetimes at the operation deadline. If adding a positive permit
+lifetime would overflow the clock, the operation deadline necessarily comes first. Reject zero
+lifetimes and an unrepresentable operation deadline.
 
 Drop, process death or a commit timeout can still lose an acknowledgment. Recover by attempt ID,
 preserve holds and uncertain charges, and fence late workers. Never depend on an async destructor.

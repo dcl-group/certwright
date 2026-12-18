@@ -322,12 +322,13 @@ impl<'a> AdmissionRequest<'a> {
         })
     }
 
-    /// Grant one use for a shorter interval starting now on the client's monotonic clock.
-    /// The grant never extends the operation deadline, including while acknowledgment is pending.
+    /// Grant one use for a positive lifetime starting now on the client's monotonic clock.
+    /// Cap it at the operation deadline, including when a later expiry would overflow the clock.
+    /// Time spent waiting for acknowledgment counts toward this lifetime.
     ///
     /// # Errors
     ///
-    /// Rejects zero, overflow or an already elapsed operation deadline.
+    /// Rejects a zero lifetime or an already elapsed operation deadline.
     pub fn grant_for(self, lifetime: Duration) -> AdapterResult<Admission<'a>> {
         let expiry = self.time.cap_permit(self.plan.deadline(), lifetime)?;
         Ok(Admission::Grant(Permit {

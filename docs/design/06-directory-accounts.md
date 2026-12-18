@@ -53,12 +53,14 @@ policy and other capabilities separately. An endpoint revision is distinct from 
 snapshot revision.
 
 The read-only client orders refreshes by a checked sequence reserved at entry. It publishes only
-after validation, acknowledged settlement and a final stop check. Compare the three mandatory
-endpoints and the optional revokeCert and renewalInfo URLs. An initial success has revision one.
-Metadata, unsupported capabilities and observation time alone leave the revision unchanged. If a
-later refresh has already published, the superseded call returns PolicyDenied with its exchange
-evidence. A failed refresh never clears a valid snapshot. These counters belong to one client. Never
-use their numeric values to compare different clients or restore a journal.
+after validation, acknowledged settlement and a final stop check. Cancellation during settlement
+leaves the validated stage and debit in evidence. It cannot replace the cache. Only a separate
+caller-authorized refresh can issue another request. Compare the three mandatory endpoints and the
+optional revokeCert and renewalInfo URLs. An initial success has revision one. Metadata, unsupported
+capabilities and observation time alone leave the revision unchanged. If a later refresh has already
+published, the superseded call returns PolicyDenied with its exchange evidence. A failed refresh
+never clears a valid snapshot. These counters belong to one client. Never use their numeric values
+to compare different clients or restore a journal.
 
 ## 6.2 Account outcomes
 
