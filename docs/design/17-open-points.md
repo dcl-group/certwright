@@ -38,7 +38,7 @@ keep both representations unqualified. This does not block conventional releases
 Verify that the [selected repository](16-decisions.md#162-version-and-release-discipline) is
 publicly reachable and that both package archives point to it. Check package name availability,
 intended owners, documentation URLs, keywords, categories, licenses and release authorization for
-each package separately. Test the [private reporting route](../../SECURITY.md) before the first
-release. The mock also needs journal redaction and raw-fault API stability evidence. Record resolved
-choices in [section 16](16-decisions.md) and resulting provider claims in
-[compatibility](../../COMPATIBILITY.md).
+each package separately. Confirm [private report delivery](../../TESTING.md#private-reporting-check)
+and list supported versions before the first release. The mock also needs journal redaction and
+raw-fault API stability evidence. Record resolved choices in [section 16](16-decisions.md) and
+resulting provider claims in [compatibility](../../COMPATIBILITY.md).

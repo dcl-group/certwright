@@ -60,3 +60,25 @@ For uncommitted local changes only, append `--allow-dirty` to each Python invoca
 preview. Require a clean checkout for release evidence. The metadata check runs locally. Confirm
 public reachability at the [publication gate](docs/design/17-open-points.md). No check publishes a
 package. Keep [external checks](live/README.md) separate and opt-in.
+
+## Private reporting check
+
+The [security policy](SECURITY.md) covers both packages. Defer these checks while the repository is
+private. Run them outside CI and record the date and outcome of each check separately, without
+names, private links or report contents.
+
+1. **If the repository becomes public**, confirm the visibility of `dcl-group/certwright` before
+   enabling
+   [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository)
+   for that repository and
+   [read the setting back](https://docs.github.com/en/rest/repos/repos#check-if-private-vulnerability-reporting-is-enabled-for-a-repository).
+   Expect `enabled: true`. A policy file alone cannot enable reporting.
+2. **After activation**, check that the default branch contains `SECURITY.md` and
+   [the private form](.github/VULNERABILITY_REPORT.yml). From a signed-in account without admin or
+   security privileges, open **Security → Advisories → Report a vulnerability**. Verify the
+   repository, synthetic-data warning and affected component field. These distinguish the intended
+   form from GitHub's default. No submission is needed to check the form.
+3. **Before the first release**, verify that a designated maintainer has security notifications
+   enabled. Coordinate an explicitly authorized delivery test with that maintainer. Use a harmless
+   synthetic report labeled as a channel test. Confirm private receipt and close it privately. Never
+   publish a test advisory or request a CVE for it. List supported versions in the policy.

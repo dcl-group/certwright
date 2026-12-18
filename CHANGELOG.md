@@ -6,6 +6,8 @@
   promise. Select the first public version at release review.
 - Set the shared GitHub repository in both manifests. Planned separate crates.io releases for the
   client and the mock. Publication remains disabled for both packages.
+- Prepared a shared private vulnerability report form and checks for reporter access and maintainer
+  notifications.
 - Documented the proposed API, consent, key separation, recovery records, verification
   responsibilities and limits. Selected a single-use Hyper HTTP/1.1 design with bounded input and
   explicit normalized framing rules.

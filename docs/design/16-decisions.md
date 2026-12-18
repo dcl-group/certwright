@@ -48,6 +48,12 @@ crates.io owners for each are the user `dmitrybikman` and the team `github:dcl-g
 Recheck the intended accounts before registration and verify both owner lists after assignment.
 Repository metadata alone provides no evidence of hosting, registration or ownership.
 
+Defer GitHub Private Vulnerability Reporting while the repository is private. A single
+[policy](../../SECURITY.md) and form let a reporter name either crate or a shared component. Verify
+the
+[repository setting, reporter access and notification delivery](../../TESTING.md#private-reporting-check)
+separately. Keep vulnerability details out of public issues and CI logs.
+
 The unpublished 0.1.0 scaffold has no API compatibility promise. Select the first public version
 during release review. An unpublished number alone does not establish a release line. For published
 versions use [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html). Before 1.0
