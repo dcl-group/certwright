@@ -1,0 +1,51 @@
+# Offline parser fuzzing
+
+This unpublished workspace has its own lockfile and license policy. Its normal client dependency
+uses no optional features. No test starts a socket, resolves a name or loads credentials.
+
+Use Python 3.12 or newer, cargo-deny 0.20.2, cargo-fuzz 0.13.2, Clang and a nightly Rust toolchain
+that supports AddressSanitizer. From [dev](../Cargo.toml), install and fetch dependencies once.
+
+```sh
+rustup toolchain install nightly-2026-12-17 --profile minimal
+cargo +1.100.1 install cargo-fuzz --version 0.13.2 --locked
+cargo +1.99.0 fetch --manifest-path fuzz/Cargo.toml --locked
+(cd fuzz && cargo +1.99.0 deny --locked check)
+```
+
+Run the following offline. The runner checks the locked graph, builds instrumented binaries and
+fails if the lockfile changes. Use `--target json` to select one target. The minimum run is 60
+seconds per target. Use `--seconds 1800` for each pre-release campaign.
+
+```sh
+cargo +1.100.1 fmt --manifest-path fuzz/Cargo.toml --all --check
+cargo +1.100.1 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D warnings
+cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
+python3 -B fuzz/run.py --toolchain nightly-2026-12-17
+```
+
+## What the inputs mean
+
+- `url` checks exact spelling, reference resolution and parse/resolve agreement.
+- `json` gives the same bytes to the directory and error paths through a single-use client.
+- `link` supplies a sequence of field occurrences delimited by NUL.
+- `retry` supplies Date followed by zero or more Retry-After occurrences with the same delimiter.
+- `framing` exercises the client's decoded field boundary. Each NUL-delimited part begins with a
+  field selector defined in the [harness](src/lib.rs). This target cannot recover information
+  already normalized by an HTTP decoder. Raw socket cases require the loopback tests.
+
+The [runner](run.py) derives seeds from [wire fixtures](../../docs/vectors/README.md) and synthetic
+boundaries. It prints compiler and tool versions, seed and the SHA-256 digest of each initial
+corpus. Hash sorted distinct inputs, each preceded by its four-byte big-endian size. Save the source
+revision, target, time, execution count, digest and peak RSS with the result.
+
+The single-threaded parser checks count cumulative Rust allocations after test setup, including
+positive growth by reallocation. Enforce 16 MiB per exchange and 8 MiB from body delivery through
+validation, settlement and publication, or for URL checks. These conservative intervals include
+client bookkeeping. They exclude corpus construction, libFuzzer and the surrounding process. Wire
+and object limits apply independently. libFuzzer sets separate ceilings of 1,024 MiB process RSS, 64
+MiB per allocation and two seconds per input.
+
+A failing run leaves its corpus, log and any reproducer inside the printed directory under
+`target/`. Minimize there, reproduce without instrumentation and add a synthetic regression in the
+owning module. Never publish raw diagnostics or copy credentials into the seed corpus.

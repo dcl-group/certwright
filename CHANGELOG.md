@@ -48,3 +48,5 @@
   cancellation, single-use grants, a bounded in-memory observer and distinct head and body events.
   Added strict HTTP and JSON checks, inert capability metadata and ordered snapshot publication.
 - Added an offline directory example and exercised it against the extracted client package.
+- Added isolated AddressSanitizer campaigns for URLs, JSON, Link, retry timing and the decoded
+  framing adapter. Each campaign checks resource limits independently of the workspace tests.

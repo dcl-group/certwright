@@ -286,7 +286,8 @@ advertising and fetch attempts, modify a byte, substitute the Accept list, remov
 revision and swap two rows. Reject before any request. Preserve primary evidence and all charges.
 Repeat with a crash on either side of the commit.
 
-**FUZZ.** Add separate offline targets for each parser and the framing adapter. Seed with
+**FUZZ.** Use separate [offline targets](../../dev/fuzz/README.md) for each parser and the framing
+adapter. Extend the harness with each new representation. Seed with
 [reference cases](../vectors/README.md), limit boundaries and minimized regression inputs. Start
 with at least 60 seconds per target on a pull request and 30 minutes per target before release. Fail
 on panic, crash, a two-second per-input timeout, uncontrolled growth or any declared, buffered or

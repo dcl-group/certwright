@@ -73,6 +73,15 @@ preview. Require a clean checkout for release evidence. The metadata check runs 
 public reachability at the [publication gate](docs/design/17-open-points.md). No check publishes a
 package. Keep [external checks](live/README.md) separate and opt-in.
 
+## Parser fuzzing
+
+The [isolated harness](dev/fuzz/README.md) runs under AddressSanitizer. Follow its setup and run
+commands separately from workspace verification. CI checks the dedicated lock and policy, builds all
+targets and runs each for at least 60 seconds. Keep unsuccessful corpus entries local until a
+minimized synthetic regression is available. The
+[full gate](docs/design/15-testing.md#152-failure-injection) requires additional targets as their
+parsers land and longer campaigns before release.
+
 ## Private reporting check
 
 The [security policy](SECURITY.md) covers both packages. Defer these checks while the repository is

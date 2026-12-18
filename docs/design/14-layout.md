@@ -10,9 +10,10 @@ own package README and licenses so extracted archives stand alone.
 | ------------------ | -------------------------------------------------------------------- |
 | dev/certwright/src | Client facade, policy and exchange code.                             |
 | dev/mock/src       | Independent test server with no production dependency on the client. |
+| dev/fuzz           | Independent parser campaigns, seeds and allocation checks            |
 | docs/design        | Numbered design, decisions and open questions                        |
 | docs/vectors       | Synthetic and published inputs with provenance                       |
-| docs/verification  | Per-release evidence                                                 |
+| docs/verification  | Development and release evidence                                     |
 | live               | Opt-in external checks                                               |
 | todo               | Active tasks only                                                    |
 
@@ -31,11 +32,11 @@ scope and resume validation to keep restored resources on the same path as new o
 encoding separately from signer and registry adapters. Isolate the connector from the observation
 and admission wrapper. Compile extended properties only with the MTC feature.
 
-Unit tests belong beside invariants. Integration tests and examples use the public API. Introduce an
-isolated fuzz harness when parsers exist. A pure fake transport belongs with client tests. A
-stateful loopback server belongs in the mock crate and must independently decode requests to avoid
-confirming a client bug with the same encoder. Share neither runtime protocol code nor a dependency
-cycle.
+Unit tests belong beside invariants. Integration tests and examples use the public API. Keep the
+[offline fuzz workspace](../../dev/fuzz/README.md) outside both package archives. A pure fake
+transport belongs with client tests. A stateful loopback server belongs in the mock crate and must
+independently decode requests to avoid confirming a client bug with the same encoder. Share neither
+runtime protocol code nor a dependency cycle.
 
 ## 14.2 JSON boundary
 

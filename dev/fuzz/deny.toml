@@ -1,0 +1,33 @@
+# Only the standalone harness. The client and mock keep the workspace policy.
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+allow = ["MIT", "Apache-2.0"]
+confidence-threshold = 0.8
+unused-license-exception = "deny"
+exceptions = [
+    { crate = "libfuzzer-sys@=0.4.13", allow = ["NCSA"] },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+deny = [
+    { crate = "certwright-mock" },
+    { crate = "tokio" },
+    { crate = "hyper" },
+    { crate = "rustls" },
+    { crate = "ring" },
+    { crate = "openssl" },
+    { crate = "native-tls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -76,6 +76,9 @@ jobs:
       - run: rustup toolchain install 1.99.0 --profile minimal
       - name: Check locked dependencies
         run: cargo +1.99.0 deny --locked check
+      - name: Check isolated fuzz dependencies
+        working-directory: dev/fuzz
+        run: cargo +1.99.0 deny --locked check
       - name: Resolve and check fresh dependencies outside the checkout
         working-directory: .
         shell: bash
@@ -87,3 +90,22 @@ jobs:
           cargo +1.99.0 generate-lockfile
           cargo +1.99.0 deny --locked check
           cargo +1.99.0 check --workspace --locked --all-targets --all-features
+
+  fuzz:
+    name: Offline parser fuzzing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.99.0 nightly-2026-12-17 --profile minimal
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+      - run: cargo +1.100.1 install cargo-fuzz --version 0.13.2 --locked
+      - run: cargo +1.99.0 fetch --manifest-path fuzz/Cargo.toml --locked
+      - run: cargo +1.100.1 fmt --manifest-path fuzz/Cargo.toml --all --check
+      - run:
+          cargo +1.100.1 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D
+          warnings
+      - run: cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
+      - run: python3 -B fuzz/run.py --toolchain nightly-2026-12-17
