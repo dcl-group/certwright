@@ -83,8 +83,11 @@ Run `cargo test -p certwright --features https --locked --test https --test reco
 IPv6 control socket. It installs no trust roots and never consults DNS. The recovery test starts the
 same test binary as a worker under a separate temporary directory. It kills selected workers,
 reopens each test journal in a fresh process and checks the independent mock's counters. A
-synchronous test store can demonstrate a crash boundary. Deployments need an authenticated, fenced
-and nonblocking store.
+synchronous test store can demonstrate a crash boundary. The nine restart cases include the gap
+between receiving a hold and saving it. When no delay survived the cut, the test store defers a
+fresh intent for 60 seconds from restart. This fixture value is separate from the server's
+120-second advice. Deployments need their own recovery policy and an authenticated, fenced and
+nonblocking store.
 
 ## Parser fuzzing
 

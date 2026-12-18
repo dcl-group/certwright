@@ -72,3 +72,5 @@
   validation stop during TLS negotiation with no request bytes.
 - Compared discovery refreshes, metadata, malformed replies and error body grants through both the
   bundled and injected transports.
+- Interrupted workers before both header and body hold commits. Exercised a separate recovery delay
+  for new work when the journal cannot supply the lost advice.

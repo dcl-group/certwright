@@ -43,18 +43,22 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Cut {
     Dispatch,
+    BeforeHeaders,
     Headers,
     Body,
+    BeforeBodyLimit,
     BodyLimit,
     Truncated,
     Refusal,
     LostAck,
 }
 
-const CUTS: [Cut; 7] = [
+const CUTS: [Cut; 9] = [
     Cut::Dispatch,
+    Cut::BeforeHeaders,
     Cut::Headers,
     Cut::Body,
+    Cut::BeforeBodyLimit,
     Cut::BodyLimit,
     Cut::Truncated,
     Cut::Refusal,
@@ -64,7 +68,8 @@ const CUTS: [Cut; 7] = [
 impl Cut {
     fn prefix(self) -> &'static str {
         match self {
-            Self::Dispatch => "A1 G D ",
+            Self::Dispatch | Self::BeforeHeaders => "A1 G D ",
+            Self::BeforeBodyLimit => "A1 G D H403 ",
             Self::Headers => "A1 G D H429@1120 ",
             Self::Body => "A1 G D H200 ",
             Self::BodyLimit => "A1 G D H403 L@1120 ",
@@ -76,7 +81,12 @@ impl Cut {
     fn interrupted(self) -> bool {
         matches!(
             self,
-            Self::Dispatch | Self::Headers | Self::Body | Self::BodyLimit
+            Self::Dispatch
+                | Self::BeforeHeaders
+                | Self::Headers
+                | Self::Body
+                | Self::BeforeBodyLimit
+                | Self::BodyLimit
         )
     }
 
@@ -95,7 +105,7 @@ impl Cut {
                 ),
                 data.as_str(),
             ),
-            Self::BodyLimit => (
+            Self::BeforeBodyLimit | Self::BodyLimit => (
                 403,
                 format!(
                     "Content-Type: application/problem+json\r\nContent-Length: {}",
@@ -194,12 +204,15 @@ impl Observer for Store {
                 let remaining = earliest.duration_since(self.observed).unwrap();
                 return ready(Ok(Admission::Defer(Deferral::new(remaining).unwrap())));
             }
-            // The one operation credit remains spent even without a returned settlement.
-            assert_eq!(
-                request.plan().operation(),
-                OperationId::new([1; 16]).unwrap()
-            );
-            return ready(Ok(Admission::Deny));
+            // Design §10.2. An unsettled debit can conceal a hold. The original intent has
+            // no credit. Apply the test store's own minimum deferral to a fresh intent.
+            assert!(!prior.contains("S "));
+            if request.plan().operation() == OperationId::new([1; 16]).unwrap() {
+                return ready(Ok(Admission::Deny));
+            }
+            return ready(Ok(Admission::Defer(
+                Deferral::new(Duration::from_secs(60)).unwrap(),
+            )));
         }
         ready(append("G ").map(|()| request.grant()))
     }
@@ -225,7 +238,7 @@ impl Observer for Store {
         ready(append("C ").map(|()| request.closed()))
     }
 
-    fn observe(&self, event: Observation<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
+    async fn observe(&self, event: Observation<'_>) -> AdapterResult<()> {
         let receipt = event.receipt();
         assert_eq!(event.plan().attempt(), AttemptId::new([1; 16]).unwrap());
         let kind = match event.kind() {
@@ -247,12 +260,17 @@ impl Observer for Store {
         } else {
             String::new()
         };
-        let saved = append(&format!("{kind}{time} "));
-        ready(if self.cut == Cut::LostAck {
-            Err(AdapterError::Failed)
-        } else {
-            saved
-        })
+        if (self.cut == Cut::BeforeHeaders && event.kind() == ObservationKind::Headers)
+            || (self.cut == Cut::BeforeBodyLimit && event.kind() == ObservationKind::BodyLimit)
+        {
+            assert!(hold);
+            paused().await;
+        }
+        append(&format!("{kind}{time} "))?;
+        if self.cut == Cut::LostAck {
+            return Err(AdapterError::Failed);
+        }
+        Ok(())
     }
 
     async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
@@ -380,7 +398,9 @@ async fn worker(cut: Cut, port: u16, reopened: bool, root: &[u8]) {
     let identity = TransportIdentity::new(ProductVersion::new("hyper/1.13.1").unwrap(), None);
     let client = Client::new(transport, store, clock, limits, policy, identity);
     // A held scope must also block a new intent with its own unused credit.
-    let new_intent = reopened && cut.prefix().contains('@');
+    let saved_hold = cut.prefix().contains('@');
+    let new_intent =
+        reopened && (saved_hold || matches!(cut, Cut::BeforeHeaders | Cut::BeforeBodyLimit));
     let op = OperationContext {
         scope: client.scope(),
         operation: OperationId::new([if new_intent { 2 } else { 1 }; 16]).unwrap(),
@@ -401,7 +421,10 @@ async fn worker(cut: Cut, port: u16, reopened: bool, root: &[u8]) {
             let FailureKind::Deferred(delay) = failure.kind else {
                 panic!("missing scope hold")
             };
-            assert_eq!(delay.delay(), Duration::from_secs(119));
+            assert_eq!(
+                delay.delay(),
+                Duration::from_secs(if saved_hold { 119 } else { 60 })
+            );
         } else {
             assert_eq!(failure.kind, FailureKind::PolicyDenied);
         }
