@@ -20,6 +20,25 @@ The first integrated implementation was `3b318980a3cb05174ab98a3f461526881ce38d5
 is the subprocess entry point. The parent test verifies all seven reopen scenarios. These counts do
 not multiply repeated feature selections or the number of cases within one test.
 
+After the first repairs, `b12d9e46393ffbd0751a4a6afa17cb9171a0f2db` passed 227 checks with all
+features and 178 without defaults on each compiler, both on macOS and on Debian 12.15 x86-64 under
+local emulation on Apple Silicon. The latter used offline, network-isolated containers. This is
+local evidence. Hosted CI and Windows remain unverified.
+
+The second repair set, `1f5f0c23b4f8a16d49180fedbb01721a847355c2`, passed these checks on macOS in a
+clean checkout. Each row gives the result per compiler.
+
+| Workspace selection | Client unit | Client integration | Client doctests | Mock including docs | Total |
+| ------------------- | ----------: | -----------------: | --------------: | ------------------: | ----: |
+| No default features |          97 |                 53 |              14 |                  23 |   187 |
+| All features        |         119 |                 83 |              14 |                  23 |   239 |
+
+Both packages in the clean run identified that exact revision. A separate resolution from the
+manifests alone regenerated the same MSRV lockfile. Optimized runs with the same Rust sources passed
+the 239 checks on each compiler. The discovery, exchange, HTTPS and recovery targets passed all 50
+tests again with 1, 4 and 12 test threads per compiler. These are repeated selections. The remaining
+sections describe the repaired behavior.
+
 ## Evidence by boundary
 
 - **Local identity and limits.** [Consumer checks](../../dev/certwright/tests/core_types.rs)
@@ -34,7 +53,9 @@ not multiply repeated feature selections or the number of cases within one test.
   382,338 cases. The original resolver spent excessive time on paths with thousands of empty
   segments. A linear path merge replaced that step. The regression
   `dense_empty_segments_preserve_the_boundary_between_path_and_authority` exercises the case without
-  imposing a hardware-dependent timing assertion.
+  imposing a hardware-dependent timing assertion. Additional direct, relative and discovered targets
+  exercise the [encoded path policy](../design/16-decisions.md#163-http-connector). Valid multibyte
+  spellings, opaque single octets and query data retain their exact wire form.
 - **Address authorization.** [Resolver tests](../../dev/certwright/tests/routing_resolver.rs) count
   answers before deduplication, reject mixed answers beyond the dial limit, alternate distinct
   address families, and require the actual peer to match the last selected candidate. Rejection
@@ -59,6 +80,12 @@ temporary project. Both compilers passed the three limit and fifteen transport t
 unchanged mock extraction. These include the large intermediate, client closure and ALPN cases. The
 client is absent from that graph. No registry publication was attempted.
 
+A separate compile check exercised an extracted minimal client at `1f5f0c2` on both compilers. A
+positive consumer compiled. Each compiler rejected 51 misuse examples for the expected reason. These
+included constructing private permits and receipts, repeating dispatch or body consumption,
+retaining borrowed plans past their lifetime, mixing identifiers and formatting opaque targets. The
+packaged compile-fail doctests cover a subset of those rules.
+
 The native dependency review compared 80 packaged non-vendored files in aws-lc-sys 0.48.0 with
 [its upstream revision](https://github.com/aws/aws-lc-rs/tree/e322e42f8a70793b80699be5cfba8addb5ab66f1)
 and 2,016 bundled files with the
@@ -82,6 +109,12 @@ independent rebuild of the objects.
 | [`one_slot_revalidates_a_queued_permit_after_a_body_or_header_hold`](../../dev/certwright/tests/exchange.rs)                | The body-only 403 rate limit, truncated 429 and refused 503 each blocked a queued dispatch at one total start.                                        |
 | [`concurrent_callers_with_one_operation_id_share_one_debit`](../../dev/certwright/tests/exchange.rs)                        | Eight contenders, one admitted request, one read and seven refusals before allocation.                                                                |
 
+The [grant and cutoff tests](../../dev/certwright/src/exchange/tests/cuts.rs) applied a maximal
+permit lifetime at a nonzero tick. The operation deadline remained the upper bound. An accepted
+result validated at second 19 could settle at second 21 with a 20-second exchange interval and
+40-second operation window. Cancellation before publication retained the validated facts and
+prevented a cache update. Delivery at the cutoff failed.
+
 The private POST test uses opaque synthetic bytes. Its assertions cover accounting and uncertainty
 only. A public directory GET always has NotApplicable effect. The in-memory observer records 1,024
 attempts without recycling, has no durable authority and cannot authorize a signed retry.
@@ -91,7 +124,28 @@ fixtures. Both ordinary and locally refused heads used the injected receipt time
 [structural checks](../../dev/certwright/src/protocol/tests/json.rs) covered nested, ignored and
 escaped duplicate keys, excessive depth, member, byte and value counts and trailing input. Separate
 [problem tests](../../dev/certwright/src/protocol/tests/problem.rs) checked nulls, missing fields,
-conflicting statuses, subproblems and diagnostic redaction.
+conflicting statuses, subproblems and diagnostic redaction. The JSON checks also passed with
+`arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together. Arrays of 4,680 and 4,681
+decimal values both fit. An internal Serde event no longer consumes the wire key budget.
+
+The [same seven refresh cases](../../dev/certwright/tests/support/directory_cases.rs) ran with the
+injected connector and TLS 1.2 and 1.3. They exercise optional revocation and renewal endpoints,
+revision changes and escaped multibyte profile names at 256 and 257 bytes. A failed response
+preserves the scope and generation of its accepted head even at a shared URL.
+
+## Boundary for signed work
+
+The current [client type](../../dev/certwright/src/client.rs) takes three adapter types. The
+[appendix](../design/api-contract.rs) adds a cryptography parameter for future operations. The
+concrete observer borrows single-use capabilities. The transport preflights local prerequisites and
+consumes an existing dispatch. Its response is opaque. The tests check publication order, attempt
+identity and body ownership independently. See
+[the implemented surface](../design/02-public-api.md#current-implementation).
+
+The [admission path](../../dev/certwright/src/exchange.rs) must leave its HTTP slot free while an
+admitted parent obtains a nonce and signs. A nonce exchange will need its own admission, budget and
+settlement. A denied or expired permit cannot be reused. No test in this record establishes signed
+retry, key exclusion or durable mutation recovery.
 
 ## Single-use HTTPS
 
@@ -102,18 +156,34 @@ lookup or connection. The mixed and incomplete answers produced no connection. O
 refusal the same resolution could supply IPv4. An independent listening socket on the second address
 saw no connection after a trust or hostname failure.
 
+- `an_absent_runtime_does_not_spend_an_intent_or_disable_the_observer` failed locally before
+  allocation and then succeeded in a configured runtime with the original operation ID. A separate
+  process check confirmed that a Tokio runtime with I/O enabled and time disabled still exposes a
+  handle and panics on a sleep. This is outside the
+  [hosting contract](../design/13-features-dependencies.md#132-candidates-for-the-first-implementation).
+  Both drivers must stay enabled. The client cannot inspect their individual status.
 - `aggregate_head_ceiling_counts_interim_replies_and_all_delimiters` and
   `coalesced_interim_responses_never_reset_head_or_field_credit` covered 65,535–65,537 cumulative
   plaintext bytes, four and five interim replies and 256 and 257 exposed fields. The
   [driver tests](../../dev/certwright/src/https/tests/bounds.rs) exercised the 8 KiB per-turn
   ceiling, exact boundary preference, a small grant and the 1 MiB generic body cap. Directory tests
-  applied the separate 65,536-byte cap to fixed and chunked data.
+  applied the separate 65,536-byte cap to fixed and chunked data. The
+  [smaller problem budget](../../dev/certwright/tests/https/directory.rs) was applied at body
+  authorization, with both 16 and 17 byte inputs against a 16-byte limit. A valid directory retained
+  its larger allowance.
+- [Suspension tests](../../dev/certwright/tests/https/suspension.rs) checked that even a bodyless
+  response or a suppressed body kept its connection until the header transaction completed. An
+  interrupted compatible 403 problem can lose a body-only hold. The
+  [observer tests](../../dev/certwright/tests/exchange.rs) retain this fact at settlement and block
+  the next dispatch with the volatile observer.
 - `normalized_chunked_profile_follows_the_one_decoder_in_both_field_orders` confirmed the
   [normalization boundary](../design/04-transport.md#45-http1-response-processing). Visible
   conflicts, exposed repeated lengths, trailers and unauthenticated close delimiting failed. A raw
   policy stopped the connector before admission.
   [Short-write and drop tests](../../dev/certwright/src/https/tests/cuts.rs) verified no driver
-  activity during a held acknowledgment and no second send on failure.
+  activity during a held acknowledgment, transport failure on interrupted writes and no second send.
+  A ready body cannot start a second network turn without a cancellation check. A local version
+  refusal can retain independently reliable advice. Framing that mandates field discard cannot.
 - `handshake_and_record_fragmentation_spend_the_same_cumulative_credit` used a large intermediate
   and one-byte TLS records. A separate local experiment measured each random handshake flight and
   record overhead, then aligned the final needed plaintext byte with the last TLS record. On both
@@ -134,14 +204,21 @@ saw no connection after a trust or hostname failure.
 ## Worker loss
 
 [`a_fresh_process_honors_debits_and_committed_holds_after_each_cut`](../../dev/certwright/tests/recovery.rs)
-used seven separate journals and a fresh worker for every reopen. The parent killed a worker at four
+used nine separate journals and a fresh worker for every reopen. The parent killed six workers at
 deterministic boundaries. Three further cases exercised truncation, framing refusal and a lost
-header acknowledgment. Each journal retained one debit. The dispatch cut reached no peer. The other
-six had one connection and one HTTP request each. No reopen issued another request. A held scope
-blocked a new intent for 119 seconds of the original 120 after the wall clock advanced by one
-second. The other cases retained the spent intent. The fixture serializes fixed test events to a
-synchronized file and checks the exact prefix. It supplies no production authentication,
-multiple-writer coordination or mutation recovery.
+header acknowledgment. Each journal retained one debit. Only the dispatch cut stopped before the
+peer saw a connection. The eight other cases had one connection and one HTTP request each. Reopens
+added zero connections and zero requests.
+
+| Interruption                                                                       | Reopen decision                                                |
+| ---------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Recorded dispatch or validated body before settlement                              | Reject the spent operation ID                                  |
+| Before saving a 429 hold or a body-only 403 hold                                   | Defer a new intent for the store's 60-second recovery interval |
+| After saving either hold, truncated 429, refused 503 or lost header acknowledgment | Defer a new intent for the remaining 119 of 120 seconds        |
+
+The clock advanced one second before recovery. The recovery interval is a test policy. The fixture
+serializes fixed test events to a synchronized file and checks the exact prefix. It supplies no
+production authentication, multiple-writer coordination or mutation recovery.
 
 ## Dependency inventory
 
@@ -155,15 +232,15 @@ from inspecting its Cargo feature graph.
 ## Parser campaigns
 
 The [isolated harness](../../dev/fuzz/README.md) used cargo-fuzz 0.13.2, AddressSanitizer, nightly
-1.102.0 (09a4ad6b6), seed 19012 and 61 seconds per target. The following is one macOS arm64 run.
-Execution counts depend on machine load. No crash, timeout, assertion failure or allocation budget
-violation occurred. This is the short campaign for the current surface. It leaves DER, PEM,
-extension parsing and the longer pre-release runs open.
+1.102.0 (09a4ad6b6), seed 19012 and 61 seconds per target. The macOS arm64 run at `1f5f0c2`
+completed 3,538,112 executions. Execution counts depend on machine load. No crash, timeout,
+assertion failure or allocation budget violation occurred. This is the short campaign for the
+current surface. It leaves DER, PEM, extension parsing and the longer pre-release runs open.
 
 | Target  | Executions | Peak RSS (MiB) | Initial corpus SHA-256                                             |
 | ------- | ---------: | -------------: | ------------------------------------------------------------------ |
-| url     |     277485 |            140 | `d4b3b33617ac85ea7547a4c76aeaf59e12067df1f8d3e944bcb98403e269a095` |
-| json    |     303806 |            179 | `a7ed11524d44b2f4ab7475ba4d0cfcd978bc517c947b97006546ea04fa9aef91` |
-| link    |     390905 |            138 | `1c9fcaa866e40294d680c484e11dd6e3c7397fdf70d372ddaf24f9b30fee8dee` |
-| retry   |     382205 |            123 | `6d42655c4ad6593ad8744ef2a502bd38a1eab8870b6d00cb02136fc7a02926db` |
-| framing |     310513 |            136 | `17f5710fb99ce3190a604868aa41bb282507bc196afbb6ac0c7f8b6f1fad91e3` |
+| url     |     968378 |            151 | `d4b3b33617ac85ea7547a4c76aeaf59e12067df1f8d3e944bcb98403e269a095` |
+| json    |     546091 |            183 | `a7ed11524d44b2f4ab7475ba4d0cfcd978bc517c947b97006546ea04fa9aef91` |
+| link    |     578708 |            140 | `1c9fcaa866e40294d680c484e11dd6e3c7397fdf70d372ddaf24f9b30fee8dee` |
+| retry   |     743944 |            123 | `6d42655c4ad6593ad8744ef2a502bd38a1eab8870b6d00cb02136fc7a02926db` |
+| framing |     700991 |            140 | `17f5710fb99ce3190a604868aa41bb282507bc196afbb6ac0c7f8b6f1fad91e3` |
