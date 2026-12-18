@@ -39,3 +39,4 @@
 - Added a large intermediate certificate scenario for multi-record TLS handshake accounting.
 - Added runtime-independent clock and cancellation interfaces with distinct deadline errors.
 - Added bounded decoder field tests for framing, links, media types and retry timing.
+- Added structural JSON limits and checked discovery and problem decoding with synthetic fixtures.

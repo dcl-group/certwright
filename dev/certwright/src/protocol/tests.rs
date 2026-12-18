@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use crate::{DirectoryUrl, Limits, ProviderId, RoutingPolicy, Scope};
 
+mod directory;
 mod fields;
+mod json;
+mod problem;
 mod retry;
 
 fn limits() -> Limits {

@@ -113,10 +113,11 @@ Parse a single Content-Type under
 [RFC 9110 §8.3.1](https://www.rfc-editor.org/rfc/rfc9110#section-8.3.1). Compare type, subtype and
 parameter names case-insensitively. For application/json and application/problem+json allow no
 parameters or a single UTF-8 charset, case-insensitive and optionally quoted. Validate actual UTF-8.
-Reject duplicate parameters, unknown charsets, other parameters and ambiguous or missing required
-media types. Certificate formats accept no parameters. No media type is required for a successful
-bodyless response. [Check the entire JSON structure](14-layout.md#142-json-boundary) before
-interpreting fields.
+An empty [parameter slot](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.6) supplies no
+parameter. Ignore empty slots within the field budget. Reject duplicate parameters, unknown
+charsets, other parameters and ambiguous or missing required media types. Certificate formats accept
+no parameters. No media type is required for a successful bodyless response.
+[Check the entire JSON structure](14-layout.md#142-json-boundary) before interpreting fields.
 
 An action based on a problem requires the expected operation, HTTP status, a complete
 application/problem+json document and one exact top-level type. Compare decoded field names and
@@ -129,7 +130,8 @@ unknown type cannot trigger replay, prove account absence or establish terminal 
 [revocation status policy](09-renewal-revocation.md#93-revocation) in their respective contexts. A
 missing optional problem status is valid. A present status must agree with the HTTP status to drive
 an action. Header holds remain effective independently. Allow a single bounded subproblems array
-with per-item identifiers. Reject a top-level identifier and, as a local complexity limit, nested
+with per-item identifiers. Require a URI reference for a supplied problem type. Reject explicit
+nulls for typed optional members, a top-level identifier and, as a local complexity limit, nested
 subproblems. Redact even unknown types and expose only a sanitized error source.
 
 ## 3.3 Capability order

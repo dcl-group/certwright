@@ -24,16 +24,18 @@ dependencies are separate concerns.
 
 ## 13.2 Candidates for the first implementation
 
-The following versions were evaluated in an isolated design study on December 18, 2026. They are
-outside the scaffold lockfile. Recheck versions, default features, advisories and resolved
-dependencies when adding each capability.
+The table records the December 18, 2026 study and subsequent feature reductions. The
+[client manifest](../../dev/certwright/Cargo.toml) and [workspace lockfile](../../dev/Cargo.lock)
+identify implemented dependencies. Discovery uses only the core wire packages and Jiff. Structural
+visitors and civil date arithmetic need neither Serde derive nor Jiff's time zone database. Recheck
+versions, default features, advisories and resolved dependencies when adding each capability.
 
 | Build surface         | Candidate packages and features                                                                                                                                                                                  | Acceptance condition                                                                                                  |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Core wire             | serde 1.0.230 (alloc, derive), serde_json 1.0.157 (alloc), iri-string 0.7.16 (alloc)                                                                                                                             | [Structural JSON pass](14-layout.md#142-json-boundary), exact URI spelling and bounded inputs                         |
+| Core wire             | serde 1.0.230 (alloc), serde_json 1.0.157 (alloc), iri-string 0.7.16 (alloc)                                                                                                                                     | [Structural JSON pass](14-layout.md#142-json-boundary), exact URI spelling and bounded inputs                         |
 | Core DNS              | [idna 1.1.0](https://docs.rs/idna/1.1.0/idna/fn.domain_to_ascii_strict.html) with alloc and compiled_data                                                                                                        | Strict UTS #46 ASCII round trip. Review Unicode tables and version changes.                                           |
 | Core syntax           | x509-cert 0.3.2 and its der 0.8.3 / spki 0.8.1 dependencies, pem-rfc7468 1.0.0, base64ct 1.8.3                                                                                                                   | Exact DER consumption, independent PEM boundaries, no builder or additional crypto backend                            |
-| Core time and secrets | jiff 1.1.1 (std), secrecy 0.10.3, zeroize 1.9.2 (alloc)                                                                                                                                                          | Strict timestamp grammar, fallible bounded buffers and controlled access                                              |
+| Core time and secrets | jiff 1.1.1 (no default features), secrecy 0.10.3, zeroize 1.9.2 (alloc)                                                                                                                                          | Strict timestamp grammar, fallible bounded buffers and controlled access                                              |
 | `aws-lc-rs`           | [aws-lc-rs 1.20.0](https://docs.rs/aws-lc-rs/1.20.0/) with aws-lc-sys                                                                                                                                            | Fixed-width signing, verify returned signatures and qualify [key import](05-crypto-jose.md#mac-adapter) independently |
 | `https`               | Tokio 1.54.2 (net, time, io-util), tokio-rustls 0.26.6, [rustls 0.23.49](https://docs.rs/rustls/0.23.49/) (std, aws_lc_rs, tls12), hyper 1.13.1 (client, http1), hyper-util 0.1.22 (tokio), http-body-util 0.1.5 | One authoritative framing implementation, explicit provider and no hidden request replay                              |
 | `mtc`                 | Reuse core DER and PEM machinery plus bounded TLS vectors                                                                                                                                                        | No verifier or trust bootstrap dependency                                                                             |

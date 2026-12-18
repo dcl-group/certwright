@@ -3,18 +3,23 @@
 ## 6.1 Discovery
 
 Fetch an approved directory by HTTPS GET. Require HTTP 200 with a JSON object and unique validated
-`newNonce`, `newAccount` and `newOrder` endpoints. Parse `revokeCert` and `renewalInfo`
-independently. Retain the observation time, terms reference, website, CAA identities, external
-account requirement, profile descriptions and bounded unknown capability names. Skip unknown
-noncritical values. Reject duplicate security-sensitive members before mapping into a dictionary.
-Validate `keyChange` and `newAuthz` as endpoint URLs if present. Expose both as unsupported
-capabilities and never follow them. Document a missing keyChange as a directory deviation from
-[RFC 8555 §7.1.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.1) without enabling rollover or
-blocking the supported operations. newAuthz is optional. Keep human references separate from
-executable endpoints. For website, terms, help, explanation and problem instance metadata, expose a
-display URL only for bounded absolute HTTPS references without credentials, fragments, controls or
-invalid escapes. Keep other references inert and visibly unavailable for navigation. Do not perform
-network discovery or automatic fetching. An inert profile description confers no authority.
+`newNonce`, `newAccount` and `newOrder` endpoints. Local policy requires the three mandatory URLs to
+have distinct exact spellings. Parse `revokeCert` and `renewalInfo` independently. An advertised
+[renewal base](09-renewal-revocation.md#91-renewal-information) cannot contain even an empty query.
+Validate each executable URL against its own active route. Retain the observation time, terms
+reference, website, CAA identities, external account requirement, profile descriptions and bounded
+unknown capability names. Apply a local ASCII hostname check to each CAA issuer name. Require 1–63
+bytes per label, no leading or trailing hyphen and at most 253 bytes total. Preserve the advertised
+spelling. Skip unknown noncritical values. Reject duplicate security-sensitive members before
+mapping into a dictionary. Validate `keyChange` and `newAuthz` as endpoint URLs if present. Expose
+both as unsupported capabilities and never follow them. Document a missing keyChange as a directory
+deviation from [RFC 8555 §7.1.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.1) without
+enabling rollover or blocking the supported operations. newAuthz is optional. Keep human references
+separate from executable endpoints. For website, terms, help, explanation and problem instance
+metadata, expose a display URL only for bounded absolute HTTPS references without credentials,
+fragments, controls or invalid escapes. Keep other references inert and visibly unavailable for
+navigation. Do not perform network discovery or automatic fetching. An inert profile description
+confers no authority.
 
 [Profiles draft 03 sections 3–4](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03#section-3)
 defines URL descriptions, including data URLs. Treat them as inert, bounded metadata. A legacy plain
@@ -46,6 +51,14 @@ prevent a stale refresh from replacing a newer one. Flush the old nonce partitio
 permits when the revision changes. An unchanged map preserves only unexpired nonces. Recheck terms,
 policy and other capabilities separately. An endpoint revision is distinct from a resource's
 snapshot revision.
+
+The read-only client orders refreshes by a checked sequence reserved at entry. It publishes only
+after validation, acknowledged settlement and a final stop check. Compare the three mandatory
+endpoints and the optional revokeCert and renewalInfo URLs. An initial success has revision one.
+Metadata, unsupported capabilities and observation time alone leave the revision unchanged. If a
+later refresh has already published, the superseded call returns PolicyDenied with its exchange
+evidence. A failed refresh never clears a valid snapshot. These counters belong to one client. Never
+use their numeric values to compare different clients or restore a journal.
 
 ## 6.2 Account outcomes
 

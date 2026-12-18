@@ -15,16 +15,23 @@ macro_rules! redacted {
     };
 }
 
+mod directory;
 mod fields;
+mod json;
 mod link;
+mod problem;
 mod retry;
 mod syntax;
 
+pub use directory::{DirectoryData, Profile};
 pub use fields::{ContentCoding, LocationStatus, MediaType, ResponseInfo};
 pub use link::{IndexStatus, Link, LinkStatus, Relation};
+pub use problem::{Problem, ProblemIdentifier, Subproblem};
 pub use retry::{DateStatus, RetryAdvice, RetrySource, RetryStatus};
 
+pub(crate) use directory::directory;
 pub(crate) use fields::inspect;
+pub(crate) use problem::problem;
 pub(crate) use retry::retry;
 
 /// Bounded, untrusted metadata. Never grants authority to fetch, sign or accept terms.
