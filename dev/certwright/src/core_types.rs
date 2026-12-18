@@ -233,6 +233,30 @@ pub enum FailureKind {
     Unavailable,
 }
 
+impl fmt::Display for FailureKind {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::InvalidInput => "invalid ACME input",
+            Self::Unsupported => "required ACME capability unavailable",
+            Self::PolicyDenied => "ACME operation denied by policy",
+            Self::Deferred(_) => "ACME operation deferred",
+            Self::PermitExpired => "ACME dispatch permit expired",
+            Self::BudgetExhausted => "ACME operation budget exhausted",
+            Self::Cancelled => "ACME operation canceled",
+            Self::Deadline => "ACME operation deadline exceeded",
+            Self::Transport => "ACME transport failed",
+            Self::Observer => "ACME observation failed or is unconfirmed",
+            Self::InvalidResponse => "invalid ACME response",
+            Self::BindingMismatch => "ACME resource binding mismatch",
+            Self::Acme => "ACME server returned a problem",
+            Self::RateLimited => "ACME rate limit observed",
+            Self::Unavailable => "ACME service unavailable",
+        })
+    }
+}
+
+impl Error for FailureKind {}
+
 /// An invalid resource limit, timeout or HTTP allowance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

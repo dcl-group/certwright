@@ -170,16 +170,7 @@ pub struct Failure {
 
 impl fmt::Display for Failure {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.write_str(match self.kind {
-            FailureKind::Cancelled => "ACME operation canceled",
-            FailureKind::Deadline => "ACME operation deadline exceeded",
-            FailureKind::RateLimited => "ACME rate limit observed",
-            FailureKind::Observer => "ACME observer acknowledgment failed",
-            FailureKind::InvalidResponse => "invalid ACME response",
-            FailureKind::Transport => "ACME transport failed",
-            FailureKind::PolicyDenied => "ACME operation denied by policy",
-            _ => "ACME operation failed",
-        })
+        self.kind.fmt(out)
     }
 }
 

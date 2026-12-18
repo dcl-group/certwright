@@ -90,3 +90,5 @@
   and without cancellation.
 - Replayed changes to the optional revocation and renewal endpoints and escaped UTF-8 profile names
   through both public transports.
+- Implemented `std::error::Error` for standalone failure categories so callers can propagate cache
+  errors with `?`. Shared the same bounded diagnostics with operation failures.

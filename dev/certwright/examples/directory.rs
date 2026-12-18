@@ -130,8 +130,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("the offline example unexpectedly blocked".into());
     };
     let discovery = result?;
+    let cached = client
+        .cached_directory()?
+        .ok_or("directory was not cached")?;
     let attempt = discovery.evidence.decisive_attempt().ok_or("no attempt")?;
     if discovery.value.endpoint_revision() != 1
+        || cached.endpoint_revision() != discovery.value.endpoint_revision()
         || discovery.evidence.attempts.len() != 1
         || !attempt.dispatched()
         || !attempt.headers_recorded

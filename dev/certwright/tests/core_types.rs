@@ -76,6 +76,8 @@ fn deferral_bounds_and_nested_redaction() {
         let deferral = Deferral::new(delay).unwrap();
         assert_eq!(deferral.delay(), delay);
         let kind = FailureKind::Deferred(deferral);
+        check_error(&kind);
+        assert_eq!(kind.to_string(), "ACME operation deferred");
         assert_eq!(format!("{kind:?}"), "Deferred(Deferral { .. })");
     }
     for delay in [

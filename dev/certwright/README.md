@@ -29,6 +29,9 @@ Use a fresh operation ID for each discovery, a deadline issued by the same clien
 timeout for each observer commit. The client accepts only a complete HTTP 200 with a validated
 directory. A stale completion cannot replace a newer snapshot. A change to an executable endpoint
 advances the revision even if the previous address returns. Descriptions and terms remain inert.
+Read the last published value with `client.cached_directory()?`. A missing snapshot returns
+`Ok(None)` without I/O. Both `FailureKind` from this getter and `Failure` from a request implement
+`std::error::Error`. Only the request failure carries exchange evidence.
 
 `VolatileObserver` retains up to 1,024 attempts without eviction. It cannot recover after exit.
 Missing delay evidence on a required hold, a lost response head or an abandoned dispatch can block

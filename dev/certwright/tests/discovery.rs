@@ -388,6 +388,8 @@ fn a_problem_cannot_leak_or_start_a_follow_up() {
     let failure = drive(f.fetch(1)).unwrap_err();
     assert_eq!(failure.kind, FailureKind::Acme);
     assert!(failure.problem.is_some());
+    assert_eq!(failure.to_string(), failure.kind.to_string());
+    assert!(failure.kind.source().is_none());
     assert!(failure.source().is_none());
     assert!(
         !format!(
