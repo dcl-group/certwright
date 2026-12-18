@@ -32,3 +32,5 @@
   ceilings, product identification and redacted adapter errors.
 - Added a standalone loopback TLS peer with fresh test roots, scripted HTTP/1.1 faults, bounded
   request decoding, pause points and a redacted journal. Enabled the active dependency license gate.
+- Added dependency guard regressions, all-target provider checks and a separate offline consumer for
+  the packaged client. CI checks the locked graph and a fresh MSRV resolution.

@@ -24,7 +24,7 @@ cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D wa
 RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
 python3 scripts/verify.py 1.99.0
 python3 scripts/verify.py stable
-cargo deny check
+cargo +1.99.0 deny --locked check
 ```
 
 The [CI workflow](.github/workflows/ci.yml) runs on Linux on pull requests and pushes to main. The
@@ -32,26 +32,36 @@ The [CI workflow](.github/workflows/ci.yml) runs on Linux on pull requests and p
 actions, formatter, Node.js or lint toolchain requires rerunning these checks. Downloading tools,
 dependencies and security advisories uses the network. All tests must work without external services
 or credentials. Frozen Cargo commands constrain Cargo itself. They do not prevent arbitrary test
-code from opening sockets.
+code from opening sockets. The dependency job also exports a fresh checkout without the workspace
+lockfile and resolves, audits and builds it with the MSRV. It never replaces the reviewed lockfile.
 
 ## What the verification script checks
 
 [verify.py](dev/scripts/verify.py) type-checks the [signature appendix](docs/design/api-contract.rs)
 as a standalone Rust 2024 library, then runs the following checks on each toolchain.
 
-1. Fetch locked dependencies. Check all targets and run tests separately with no default features
+1. Run [dependency guard tests](dev/scripts/test_verify.py) against real Cargo metadata. Check path
+   declarations, resolved dependency kinds, package identities and source registries. The only
+   eligible local dependency between packages is a direct development dependency from `certwright`
+   to `../mock`. Reject renamed, versioned and target-specific variants. Keep the
+   [path exception](dev/deny.toml) disabled until that declaration is present.
+2. Fetch locked dependencies. Check all targets and run tests separately with no default features
    and all features. Keep the regular test command for doctests.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
-2. Enforce the [license gate](dev/deny.toml) against unused exceptions. As features land, check all
-   targets and run tests for each one alone with defaults disabled and the combined `https,mtc`
+3. Enforce the [license gate](dev/deny.toml) against unused exceptions. Check normal, build and
+   development edges across all targets for unexpected cryptography providers. Inspect the minimal
+   client separately for dependencies on the mock, a bundled runtime or TLS. As features land, check
+   all targets and run tests for each one alone with defaults disabled and the combined `https,mtc`
    selection when both exist. Review new feature interactions separately.
-3. Check that both packages use the workspace repository URL. Build both locked packages. Inspect
+4. Check that both packages use the workspace repository URL. Build both locked packages. Inspect
    the archive allowlist, licenses, manifest, sources, generated lockfile and example targets.
    Verify that the repository URL and any publication guard survive packaging. Extract to a
    temporary directory outside the workspace. Check all targets and run tests there under both
-   feature selections.
-4. Run each present offline example named `minimal`, `scheduler` or `restart` from the extracted
+   feature selections. Reject additional local packages and registry versions outside the workspace
+   lock. Build and run a separate offline consumer against the extracted client with both
+   selections. The consumer must resolve without the mock or any path into the workspace.
+5. Run each present offline example named `minimal`, `scheduler` or `restart` from the extracted
    crate with its declared required features. The script reports how many example targets exist. The
    client manifest reserves `examples/**` for these future files. A count of zero does not meet
    PACKAGE or the API freeze gate.

@@ -44,7 +44,7 @@ jobs:
   test:
     name: Workspace and packages (${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -60,7 +60,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
           key: cargo-${{ runner.os }}-${{ matrix.toolchain }}-${{ hashFiles('dev/Cargo.lock') }}
-      - run: python3 scripts/verify.py ${{ matrix.toolchain }}
+      - name: Check dependency guards, workspace, archives and offline consumer
+        run: python3 scripts/verify.py ${{ matrix.toolchain }}
 
   dependencies:
     runs-on: ubuntu-24.04
@@ -72,4 +73,17 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: cargo-deny@0.20.2
-      - run: cargo deny check
+      - run: rustup toolchain install 1.99.0 --profile minimal
+      - name: Check locked dependencies
+        run: cargo +1.99.0 deny --locked check
+      - name: Resolve and check fresh dependencies outside the checkout
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          snapshot="$(mktemp -d)"
+          git archive HEAD -- . ':!dev/Cargo.lock' | tar -xf - -C "$snapshot"
+          cd "$snapshot/dev"
+          cargo +1.99.0 generate-lockfile
+          cargo +1.99.0 deny --locked check
+          cargo +1.99.0 check --workspace --locked --all-targets --all-features
