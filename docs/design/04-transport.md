@@ -358,7 +358,13 @@ local policy. Apply the
 the local UTC representation unambiguous. Preserve missing, invalid, duplicate and overflowing
 advice separately from a zero delay. Accumulate unsigned seconds in u64 with overflow checks. A
 delay whose absolute deadline would exceed year 9999 also overflows the
-[resume format](10-recovery.md#resume-v1).
+[resume format](10-recovery.md#resume-v1). When the fifty-year rule selects a year beyond 9999,
+check the [weekday](https://www.rfc-editor.org/rfc/rfc3339#appendix-B) and
+[calendar](https://www.rfc-editor.org/rfc/rfc3339#appendix-C) one 400-year Gregorian cycle earlier.
+A valid Retry-After date outside the representable range yields `Overflow` with source `HttpDate`.
+It supplies no retry instant. A wrong weekday or impossible date yields `Invalid`. An
+unrepresentable Date header provides no usable server clock. Never substitute the earlier year as
+advice.
 
 For an absolute retry time R received at local UTC L, use max(0, R − L). When there is one valid
 server Date D, also include R − D in the maximum. Server time may lengthen a wait but cannot shorten

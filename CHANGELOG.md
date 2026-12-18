@@ -94,3 +94,5 @@
   errors with `?`. Shared the same bounded diagnostics with operation failures.
 - Tightened the mock request boundary. Reject upgrade options and immediately readable surplus
   plaintext before a synthetic effect, including a split fixed-length body.
+- Distinguished representational overflow from invalid syntax when a two-digit HTTP date selects a
+  year beyond 9999. Retained the date source without scheduling a retry.

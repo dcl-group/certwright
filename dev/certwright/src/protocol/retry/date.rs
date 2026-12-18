@@ -25,8 +25,14 @@ fn system_time(date: DateTime) -> Option<SystemTime> {
     }
 }
 
+// A syntactically and calendrically valid date can exceed the local clock or storage range.
+// Keep that case distinct from a malformed field, even when neither has a usable instant.
+pub(super) struct ParsedDate {
+    pub(super) instant: Option<SystemTime>,
+}
+
 // RFC 9110 §5.6.7. Month, weekday, capitalization, SP and GMT are all significant.
-pub(super) fn parse(raw: &[u8], observed: SystemTime) -> Option<SystemTime> {
+pub(super) fn parse(raw: &[u8], observed: SystemTime) -> Option<ParsedDate> {
     let text = str::from_utf8(raw).ok()?;
     let (weekday, day, month, year, time, obsolete) =
         if let Some((day_name, tail)) = text.split_once(", ") {
@@ -88,11 +94,24 @@ pub(super) fn parse(raw: &[u8], observed: SystemTime) -> Option<SystemTime> {
     if year < 1900 {
         return None;
     }
-    let date = DateTime::new(year, month, day, hour, minute, second, 0).ok()?;
+    // Design §4.4. The RFC 850 rule can select years 10000 through 10049. A Gregorian
+    // cycle has 400 years and 146097 days (whole weeks, RFC 3339 Appendices B and C). Validate
+    // the same calendar and weekday one cycle earlier without using it as a retry date.
+    let calendar_year = if year > 9999 {
+        year.checked_sub(400)?
+    } else {
+        year
+    };
+    let date = DateTime::new(calendar_year, month, day, hour, minute, second, 0).ok()?;
     if date.weekday() != weekday {
         return None;
     }
-    system_time(date)
+    let instant = if calendar_year == year {
+        system_time(date)
+    } else {
+        None
+    };
+    Some(ParsedDate { instant })
 }
 
 // RFC 9110 §5.6.7 and design §4.4. Choose the most recent matching year no later

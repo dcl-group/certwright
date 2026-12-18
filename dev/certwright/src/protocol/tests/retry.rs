@@ -140,6 +140,46 @@ fn full_rolling_year_boundary_precedes_weekday_validation() {
 }
 
 #[test]
+fn the_rolling_year_can_exceed_the_resume_grammar_without_being_malformed() {
+    // RFC 9110 §5.6.7 and design §4.4. At 9950-01-01T00:00:00Z the inclusive
+    // fiftieth anniversary is Saturday, January 1 of year 10000.
+    let observed = at(251_824_464_000);
+    let next = "Saturday, 01-Jan-00 00:00:00 GMT";
+    let overflow = advice(
+        observed,
+        &[("Retry-After", next.as_bytes()), ("Date", next.as_bytes())],
+    );
+    assert_eq!(overflow.status(), RetryStatus::Overflow);
+    assert_eq!(overflow.source(), Some(RetrySource::HttpDate));
+    assert_eq!(overflow.delay(), None);
+    assert_eq!(overflow.earliest(), None);
+    assert_eq!(overflow.retry_date(), None);
+    assert_eq!(overflow.date_status(), DateStatus::Invalid);
+    assert_eq!(overflow.server_date(), None);
+    // One second later in the field selects year 9900. Moving the observation
+    // back to 9949 places the inclusive boundary in year 9999.
+    let older = after(observed, "Monday, 01-Jan-00 00:00:01 GMT");
+    assert_eq!(older.delay(), Some(Duration::ZERO));
+    let last = after(at(251_792_928_000), "Friday, 01-Jan-99 00:00:00 GMT");
+    assert_eq!(last.retry_date(), Some(at(253_370_764_800)));
+    for malformed in [
+        "Friday, 01-Jan-00 00:00:00 GMT",
+        "Saturday, 01-Jan-10000 00:00:00 GMT",
+        "Tuesday, 30-Feb-00 00:00:00 GMT",
+        "Tuesday, 29-Feb-00 00:00:60 GMT",
+    ] {
+        assert_eq!(
+            after(at(253_402_300_799), malformed).status(),
+            RetryStatus::Invalid
+        );
+    }
+    assert_eq!(
+        after(at(253_402_300_799), "Tuesday, 29-Feb-00 00:00:00 GMT").status(),
+        RetryStatus::Overflow
+    );
+}
+
+#[test]
 fn absolute_skew_can_only_extend_a_wait_and_decimal_ignores_date() {
     let observed = UNIX_EPOCH
         .checked_add(Duration::from_millis(10_750))

@@ -69,7 +69,7 @@ redacted!(RetryAdvice);
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum After {
     Seconds(Option<u64>),
-    Date(SystemTime),
+    Date(Option<SystemTime>),
 }
 
 impl RetryAdvice {
@@ -111,11 +111,11 @@ impl RetryAdvice {
         self.earliest?.duration_since(self.observed).ok()
     }
 
-    /// The unadjusted absolute Retry-After date, if this was the date form.
+    /// The unadjusted absolute Retry-After date, when the date fits the supported range.
     #[must_use]
     pub const fn retry_date(&self) -> Option<SystemTime> {
         match self.after {
-            Ok(After::Date(date)) => Some(date),
+            Ok(After::Date(date)) => date,
             _ => None,
         }
     }
@@ -143,9 +143,9 @@ pub(crate) fn retry(evidence: &RetryEvidence, observed_at: SystemTime) -> RetryA
             let server = match date {
                 RetryField::Missing => Err(DateStatus::Missing),
                 RetryField::Multiple => Err(DateStatus::Ambiguous),
-                RetryField::One(value) => {
-                    date::parse(ows(value.as_bytes()), observed_at).ok_or(DateStatus::Invalid)
-                }
+                RetryField::One(value) => date::parse(ows(value.as_bytes()), observed_at)
+                    .and_then(|date| date.instant)
+                    .ok_or(DateStatus::Invalid),
             };
             (server, parse_after(retry_after, observed_at))
         }
@@ -176,7 +176,7 @@ fn parse_after(field: &RetryField, observed: SystemTime) -> Result<After, RetryS
         return Ok(After::Seconds(delay));
     }
     date::parse(raw, observed)
-        .map(After::Date)
+        .map(|date| After::Date(date.instant))
         .ok_or(RetryStatus::Invalid)
 }
 
@@ -187,7 +187,7 @@ fn earliest(after: After, observed: SystemTime, server: Option<SystemTime>) -> O
         After::Seconds(seconds) => Duration::from_secs(seconds?),
         After::Date(time) => {
             let base = server.map_or(observed, |date| date.min(observed));
-            time.duration_since(base).unwrap_or_default()
+            time?.duration_since(base).unwrap_or_default()
         }
     };
     let instant = observed.checked_add(delay)?;
