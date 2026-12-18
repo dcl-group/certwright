@@ -74,3 +74,5 @@
   bundled and injected transports.
 - Interrupted workers before both header and body hold commits. Exercised a separate recovery delay
   for new work when the journal cannot supply the lost advice.
+- Added an offline consumer that runs the mock integration suites against the extracted server
+  package on both toolchains.

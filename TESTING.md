@@ -65,7 +65,11 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    lock. Build and run a separate offline consumer against the extracted client with both
    selections. The consumer must resolve without the mock or any path into the workspace. Override
    both Cargo output and intermediate build directories for each isolated build. A shared
-   intermediate directory can otherwise supply artifacts from a different source tree.
+   intermediate directory can otherwise supply artifacts from a different source tree. The mock
+   archive contains no integration tests. Copy the repository's Rust test sources into a second
+   external consumer that imports only the extracted mock and the matching rustls configuration.
+   Verify the resolved paths and registry versions. Run each integration target offline and leave
+   the extracted package unchanged.
 5. Require and run the [offline discovery example](dev/certwright/examples/directory.rs) from the
    extracted crate. Compile and run the same source as the separate consumer to detect dependencies
    that are available only in the repository. Run `minimal`, `scheduler` and `restart` with their

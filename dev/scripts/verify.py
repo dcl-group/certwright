@@ -224,6 +224,42 @@ def verify_consumer(root, package, cargo, locked):
         cargo("run", "--frozen", flags, cwd=consumer)
 
 
+def verify_mock_consumer(root, package, cargo, locked):
+    """Run repository tests from an external project against the unchanged mock extract."""
+    consumer = root.parent / "mock-consumer"
+    name = "certwright-mock-consumer"
+    (consumer / "src").mkdir(parents=True)
+    (consumer / "src/lib.rs").write_text("//! Offline checks of the packaged mock.\n", encoding="utf-8")
+    tests = Path(package["manifest_path"]).parent / "tests"
+    targets = {target["name"] for target in package["targets"] if "test" in target["kind"]}
+    require({"transport", "limits"} <= targets, "The mock consumer needs both public test suites")
+    for path in tests.rglob("*.rs"):
+        require(path.resolve() == path, "Unexpected test source redirection")
+        copy = consumer / "tests" / path.relative_to(tests)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, copy)
+    # The independent test client imports rustls directly. Use precisely the packaged feature set.
+    tls = read_toml(root / "Cargo.toml")["dependencies"]["rustls"]
+    require(tls["default-features"] is False, "Unexpected rustls default features")
+    (consumer / "Cargo.toml").write_text(
+        f'[workspace]\n[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n'
+        f'rust-version = "{package["rust_version"]}"\npublish = false\n'
+        f'[dev-dependencies]\n{MOCK} = {{ path = "../{root.name}", default-features = false }}\n'
+        f'rustls = {{ version = "{tls["version"]}", default-features = false, '
+        f'features = {json.dumps(tls["features"])} }}\n',
+        encoding="utf-8",
+    )
+    shutil.copyfile(root / "Cargo.lock", consumer / "Cargo.lock")
+    graph = metadata(cargo, consumer, "--all-features", lock="--offline")
+    verify_resolution(graph, {MOCK: root, name: consumer}, (name, MOCK, "dev"))
+    require(verify_lock(consumer, {MOCK, name}) <= locked, "Mock consumer changed registry versions")
+    active = verify_tree(cargo, consumer, "--edges=normal,build,dev", "--all-features")
+    require(CLIENT not in active, "The mock consumer must be independent of the client")
+    print("Checking repository integration tests against the extracted mock", flush=True)
+    flags = [flag for target in sorted(targets) for flag in ("--test", target)]
+    cargo("test", "--frozen", *flags, cwd=consumer)
+
+
 def verify_archive(archive, package, output, cargo, workspace_lock):
     """Check the allowlist before extracting regular files outside the workspace."""
     name = f"{package['name']}-{package['version']}"
@@ -296,6 +332,8 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
         cargo("run", "--frozen", "--example", example, "--no-default-features", *flags, cwd=root)
     if package["name"] == CLIENT:
         verify_consumer(root, package, cargo, locked)
+    else:
+        verify_mock_consumer(root, package, cargo, locked)
 
 
 def main():

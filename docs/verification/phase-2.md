@@ -51,8 +51,12 @@ not multiply repeated feature selections or the number of cases within one test.
 The [guard tests](../../dev/scripts/test_verify.py) check declared and resolved local edges and
 reject 15 declaration substitutions. Both packages retain `publish = false`. A package test opens
 the real Cargo archive, verifies its allowlist and creates a separate project using only the
-extracted client and registry sources. The mock's integration tests also ran against the extracted
-server package. No registry publication was attempted.
+extracted client and registry sources. The mock archive contains its unit tests and doctests. The
+original separate consumer ran the three limit tests and fourteen transport tests from the
+repository against the extracted server library. The [verifier](../../dev/scripts/verify.py) now
+repeats this check using a second temporary project, including the added ALPN test. It copies the
+repository's test sources into that project and resolves the mock to the unmodified extraction. The
+client is absent from that graph. No registry publication was attempted.
 
 The native dependency review compared 80 packaged non-vendored files in aws-lc-sys 0.48.0 with
 [its upstream revision](https://github.com/aws/aws-lc-rs/tree/e322e42f8a70793b80699be5cfba8addb5ab66f1)
