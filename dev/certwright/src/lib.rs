@@ -6,9 +6,15 @@
 mod clock;
 mod core_types;
 mod identity;
+#[cfg(test)]
+mod protocol;
 mod routing;
+#[cfg(test)]
+mod transport;
 
 pub use clock::{CancelSignal, Clock, DeadlineError, NeverCancel};
 pub use core_types::*;
 pub use identity::*;
+#[cfg(test)]
+pub use protocol::*;
 pub use routing::*;

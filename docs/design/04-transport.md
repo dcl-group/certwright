@@ -238,6 +238,13 @@ admission ledger across clients for a global limit. Keep every committed attempt
 [proven unused byte allowances](08-certificates.md#83-collection-budget). KiB and MiB are binary
 units.
 
+The client queues at most 1,024 slot waiters in FIFO order in addition to active slots. Exhaustion
+closes the unsent attempt. The one-shot observer retains at most 1,024 operation records. It never
+evicts a debit. Reusing an operation ID fails. An unresolved handoff or a required hold without a
+usable time blocks the affected scope. Configured connect, exchange and commit intervals and local
+deferrals must be positive and no longer than `u32::MAX` seconds. This does not truncate server
+advice. Reject local action when a delay cannot be represented.
+
 | Item                                                                                    | Maximum                                                            |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | Directory URL / decoded directory body                                                  | 512 bytes / 64 KiB                                                 |
@@ -313,9 +320,12 @@ using the [rolling fifty-year rule](https://www.rfc-editor.org/rfc/rfc9110#secti
 the latest matching year at most fifty years ahead, comparing the entire date and time before
 validating the weekday. For a leap-day observation whose fiftieth anniversary falls in a non-leap
 year, use February 28 at the same UTC time as the inclusive upper bound. This calendar choice is
-local policy. Reject impossible dates. Preserve missing, invalid, duplicate and overflowing advice
-separately from a zero delay. Accumulate unsigned seconds in u64 with overflow checks. A delay whose
-absolute deadline would exceed year 9999 also overflows the
+local policy. Apply the
+[year and weekday constraints](https://www.rfc-editor.org/rfc/rfc5322#section-3.3). Require years
+1900–9999 and seconds 00–59. Reject impossible dates and leap seconds. The latter restriction keeps
+the local UTC representation unambiguous. Preserve missing, invalid, duplicate and overflowing
+advice separately from a zero delay. Accumulate unsigned seconds in u64 with overflow checks. A
+delay whose absolute deadline would exceed year 9999 also overflows the
 [resume format](10-recovery.md#resume-v1).
 
 For an absolute retry time R received at local UTC L, use max(0, R − L). When there is one valid
@@ -387,6 +397,13 @@ and any visible conflict. Reject a Trailer declaration and any trailer frame, ev
 Require end of message before returning parsed content. For close delimiting require authenticated
 TLS closure. If the adapter cannot distinguish truncation, reject this form. Never reuse surplus
 bytes.
+
+When a decoder exposes repeated or comma-separated decimal lengths, refuse the head even when the
+values agree. If every value is valid and numerically equal, preserve independent retry advice.
+Different or invalid values require discarding field evidence under
+[RFC 9112 §6.3 step 5](https://www.rfc-editor.org/rfc/rfc9112#section-6.3). Compare large decimals
+without converting them to a machine integer. A single valid length over the body grant suppresses
+body access while preserving well-framed header evidence.
 
 HEAD, informational, 204 and 304 responses have no body. On HEAD, including HEAD 200, and on 304
 accept one valid Content-Length or a sole `Transfer-Encoding: chunked` as hypothetical GET metadata

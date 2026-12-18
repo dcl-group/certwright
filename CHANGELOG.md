@@ -38,3 +38,4 @@
   single-resolution plans and checks on the actual peer before TLS.
 - Added a large intermediate certificate scenario for multi-record TLS handshake accounting.
 - Added runtime-independent clock and cancellation interfaces with distinct deadline errors.
+- Added bounded decoder field tests for framing, links, media types and retry timing.

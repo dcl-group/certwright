@@ -33,10 +33,13 @@ challenge.
 ## 8.2 Link traversal
 
 Parse every [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288#section-3) field as a list, respecting
-angle brackets, quoted strings, escaped characters and relation lists. Reject ambiguous repeated rel
-or anchor parameters on a link as a local restriction. Match complete registered relation tokens
-case-insensitively. Ignore an unsupported anchor context. Never split blindly on commas. Validate
-each resolved target under the original scope.
+angle brackets, quoted strings, escaped characters and relation lists. As a local restriction,
+refuse a link list containing repeated `rel` or `anchor` parameters on a link. This is stricter than
+[RFC 8288 §3.3](https://www.rfc-editor.org/rfc/rfc8288#section-3.3) for duplicate `rel` parameters,
+where a generic parser ignores later occurrences. Never use a later value to grant additional
+authority. Match complete registered relation tokens case-insensitively. Ignore an unsupported
+anchor context. Never split blindly on commas. Validate each resolved target under the original
+scope.
 
 For `alternate` under [RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.4.2) the
 client requires byte-identical end-entity DER. Intermediates can differ. This rule cannot establish

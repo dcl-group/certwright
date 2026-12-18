@@ -1,0 +1,341 @@
+//! RFC 9110 §§5.6, 8.3–8.4 and 10.2.2, RFC 8288 §3, RFC 8555 §7.1.
+
+use crate::{
+    ContentCoding, IndexStatus, Limits, LinkStatus, LocationStatus, MediaType, Purpose, Relation,
+    ResponseInfo, Target, protocol::inspect, transport::ResponseFields,
+};
+
+use super::{limits, routing};
+
+const BASE: &str = "https://ca.example/certificates/7";
+
+fn info(fields: &[(&str, &[u8])], caps: &Limits) -> ResponseInfo {
+    let (projected, _) = ResponseFields::project(fields.iter().copied(), caps).unwrap();
+    let target = Target::parse(BASE, caps).unwrap();
+    inspect(&projected, &target, &routing(caps), caps, Purpose::NewOrder)
+}
+
+fn links(fields: &[&str]) -> ResponseInfo {
+    let values = fields
+        .iter()
+        .map(|s| ("Link", s.as_bytes()))
+        .collect::<Vec<_>>();
+    info(&values, &limits())
+}
+
+#[test]
+fn validate_the_whole_media_type_and_reject_parameter_smuggling() {
+    let caps = limits();
+    assert_eq!(info(&[], &caps).media_type(), MediaType::Missing);
+    for (raw, media) in [
+        ("application/json", MediaType::Json),
+        ("application/json;", MediaType::Json),
+        ("application/json; ; charset=utf-8; ;", MediaType::Json),
+        (
+            "\tApPlIcAtIoN/JsOn \t; CHARSET=\"Utf-8\"\t",
+            MediaType::Json,
+        ),
+        (r#"application/json;charset="U\TF-8""#, MediaType::Json),
+        (
+            "application/problem+JSON;charset=UTF-8",
+            MediaType::ProblemJson,
+        ),
+        ("application/problem+json", MediaType::ProblemJson),
+        ("text/plain", MediaType::Unsupported),
+    ] {
+        let checked = info(&[("CoNtEnT-TyPe", raw.as_bytes())], &caps);
+        assert_eq!(checked.media_type(), media);
+        assert_eq!(checked.accepts_json(), media == MediaType::Json);
+        assert_eq!(checked.accepts_problem(), media == MediaType::ProblemJson);
+    }
+    let one = ("Content-Type", b"application/json".as_slice());
+    assert_eq!(info(&[one, one], &caps).media_type(), MediaType::Ambiguous);
+    for bad in [
+        "",
+        "application",
+        "/json",
+        "application/",
+        "application /json",
+        "application/ json",
+        "application/json, application/json",
+        "application/json; charset=",
+        "application/json;charset=utf-8; ;charset=utf-8",
+        "application/json; charset =utf-8",
+        "application/json; charset= utf-8",
+        "application/json;charset=utf-8; CHARSET=utf-8",
+        "application/json;charset=utf8",
+        "application/json;charset=iso-8859-1",
+        "application/json;unknown=ok",
+        "application/problem+json; charset=\"utf-8\"junk",
+        "application/problem+json; charset=\"utf-8",
+    ] {
+        let checked = info(&[("Content-Type", bad.as_bytes())], &caps);
+        assert_eq!(checked.media_type(), MediaType::Invalid);
+        assert!(!checked.accepts_json() && !checked.accepts_problem());
+    }
+}
+
+#[test]
+fn coding_refusal_preserves_independent_location_and_links() {
+    let caps = limits();
+    let kind = ("Content-Type", b"application/json".as_slice());
+    let identity = ("Content-Encoding", b" \tIdEnTiTy\t".as_slice());
+    let checked = info(&[kind, identity], &caps);
+    assert_eq!(checked.content_coding(), ContentCoding::Identity);
+    assert!(checked.accepts_json());
+    assert_eq!(
+        info(&[kind, identity, identity], &caps).content_coding(),
+        ContentCoding::Ambiguous
+    );
+    for bad in [
+        "",
+        "gzip",
+        "identity,identity",
+        "identity;",
+        "iden tity",
+        "\"identity\"",
+        "identity;a=b",
+    ] {
+        let head = info(
+            &[
+                kind,
+                ("Content-Encoding", bad.as_bytes()),
+                ("Location", b"next?a=1,2"),
+                ("Link", b"</directory>; rel=index"),
+            ],
+            &caps,
+        );
+        assert_eq!(head.content_coding(), ContentCoding::Invalid);
+        assert!(!head.accepts_json());
+        assert_eq!(
+            head.location(),
+            Some("https://ca.example/certificates/next?a=1,2")
+        );
+        assert_eq!(head.index(), IndexStatus::Match);
+    }
+}
+
+#[test]
+fn never_split_location_or_grant_an_unapproved_route() {
+    let caps = limits();
+    assert_eq!(info(&[], &caps).location_status(), LocationStatus::Missing);
+    let valid = ("Location", b"\t ../orders/%2B?a=%2b&a=%2B \t".as_slice());
+    let checked = info(&[valid], &caps);
+    assert_eq!(checked.location_status(), LocationStatus::Valid);
+    assert_eq!(
+        checked.location(),
+        Some("https://ca.example/orders/%2B?a=%2b&a=%2B")
+    );
+    let repeated = info(&[valid, valid], &caps);
+    assert_eq!(repeated.location_status(), LocationStatus::Ambiguous);
+    assert_eq!(repeated.location(), None);
+    for raw in [
+        "",
+        " ",
+        "#part",
+        "a%2fb",
+        "https://user@ca.example/",
+        "%2e/x",
+        "http://ca.example/x",
+    ] {
+        assert_eq!(
+            info(&[("location", raw.as_bytes())], &caps).location_status(),
+            LocationStatus::Invalid
+        );
+    }
+    let foreign = info(&[("location", b"//other.example/path")], &caps);
+    assert_eq!(foreign.location_status(), LocationStatus::Denied);
+    assert_eq!(foreign.location(), None);
+}
+
+#[test]
+fn quoted_parameters_context_and_relation_tokens_preserve_exact_targets() {
+    let head = links(&[
+        r#", <8?a=1,2;x>; title="one\", two;three"; rEL="ALTERNATE  up"; anchor="/certificates/7",,"#,
+        r#"<8?a=1,2;x>; rel="up acme-optional-alternate", <9>; rel="not-alternate https://example.test/next""#,
+        "<../chain/%2b>; rel=next, <../chain/%2B>; rel=alternate",
+        r#"<https://other.example/x>; rel=alternate; anchor="/other""#,
+    ]);
+    assert_eq!(head.link_status(), LinkStatus::Valid);
+    assert_eq!(head.links().len(), 3);
+    assert_eq!(
+        head.links()[0].target(),
+        "https://ca.example/certificates/8?a=1,2;x"
+    );
+    assert_eq!(
+        head.links()[0].relations(),
+        [
+            Relation::Alternate,
+            Relation::Up,
+            Relation::OptionalAlternate
+        ]
+    );
+    assert_eq!(head.links()[1].target(), "https://ca.example/chain/%2b");
+    assert_eq!(head.links()[1].relations(), [Relation::Next]);
+    assert_eq!(head.links()[2].target(), "https://ca.example/chain/%2B");
+    assert_eq!(head.links()[2].relations(), [Relation::Alternate]);
+}
+
+#[test]
+fn malformed_or_unapproved_resource_lists_cannot_leave_partial_paths() {
+    for bad in [
+        "<8>; rel=alternate; REL=alternate",
+        "<8>; rel=up; anchor=x; anCHOR=x",
+        "<8>; rel",
+        "<8>; title=x",
+        "<8>; rel=\"\"",
+        "<8>; rel=\" alternate\"",
+        "<8>; rel=\"up\talternate\"",
+        "<8>; rel=\"alternate",
+        "<8; rel=up",
+        "<8>; rel=alternate <9>; rel=next",
+        "<8>; rel=alternate; title=\"dangling\\",
+        "<https://other.example/8>; rel=alternate",
+        "<8#frag>; rel=up",
+        "<https://user@ca.example/>; rel=next",
+        "<%2e/x>; rel=up",
+    ] {
+        let checked = links(&["<7>; rel=next", bad]);
+        assert_eq!(checked.link_status(), LinkStatus::Invalid);
+        assert_eq!(checked.links().len(), 0);
+    }
+}
+
+#[test]
+fn every_occurrence_spends_the_link_budget_before_filtering_or_merging() {
+    for (count, ok) in [(31, true), (32, true), (33, false)] {
+        let repeated = vec!["<8>; rel=alternate"; count];
+        let head = links(&repeated);
+        assert_eq!(head.link_status() == LinkStatus::Valid, ok);
+        assert_eq!(head.links().len(), usize::from(ok));
+        let list = repeated.join(", ");
+        let combined = links(&[&list]);
+        assert_eq!(combined.link_status(), head.link_status());
+        assert_eq!(combined.links().len(), usize::from(ok));
+    }
+    let caps = limits().with_links(1).unwrap();
+    for raw in [
+        r#"<8>; rel=next; anchor="/other", <9>; rel=next"#,
+        "<8>; rel=unknown, <9>; rel=index",
+        "</directory>; rel=index, </directory>; rel=index",
+    ] {
+        let checked = info(&[("Link", raw.as_bytes())], &caps);
+        assert_eq!(checked.link_status(), LinkStatus::TooMany);
+        assert_eq!(checked.index(), IndexStatus::Invalid);
+    }
+}
+
+#[test]
+fn compare_index_spelling_only_in_the_effective_context_without_promoting_it() {
+    // RFC 8555 §7.1 and RFC 8288 §§3.2–3.3, with design §4.2 diagnostic precedence.
+    let matched = "</directory>; rel=index";
+    let other = "</foreign>; rel=index";
+    let invalid = "<http://ca.example/directory>; rel=index";
+    let mixed = "</directory>; rel=\"INDEX alternate\"";
+    for (fields, status) in [
+        (vec![], IndexStatus::Missing),
+        (vec![matched], IndexStatus::Match),
+        (vec![matched, matched], IndexStatus::Match),
+        (vec!["<../directory>; rel=\"INDEX\""], IndexStatus::Match),
+        (vec![other], IndexStatus::Mismatch),
+        (
+            vec!["<https://ca.example:443/directory>; rel=index"],
+            IndexStatus::Mismatch,
+        ),
+        (
+            vec!["<https://other.example/directory>; rel=index"],
+            IndexStatus::Mismatch,
+        ),
+        (
+            vec!["<https://ca.example/%ZZ>; rel=index"],
+            IndexStatus::Invalid,
+        ),
+        (vec![invalid], IndexStatus::Invalid),
+        (
+            vec!["</directory>; rel=index; anchor=\"/other\""],
+            IndexStatus::Missing,
+        ),
+        (
+            vec!["</directory>; rel=index; anchor=\"/certificates/7\""],
+            IndexStatus::Match,
+        ),
+        (vec![matched, other], IndexStatus::Ambiguous),
+        (vec![other, matched], IndexStatus::Ambiguous),
+        (vec![mixed], IndexStatus::Ambiguous),
+        (vec![matched, other, invalid], IndexStatus::Invalid),
+        (vec![invalid, mixed, other], IndexStatus::Invalid),
+    ] {
+        let checked = links(&fields);
+        assert_eq!(checked.index(), status);
+        assert_eq!(checked.links().len(), 0);
+    }
+    for independent in [matched, other, invalid, mixed] {
+        let checked = links(&[independent, "<8>; rel=alternate"]);
+        assert_eq!(checked.links().len(), 1);
+        assert_eq!(
+            checked.links()[0].target(),
+            "https://ca.example/certificates/8"
+        );
+    }
+    let caps = limits();
+    let policy = routing(&caps);
+    let (fields, _) = ResponseFields::project([("Link", invalid.as_bytes())], &caps).unwrap();
+    let observed = inspect(
+        &fields,
+        policy.scope().directory().target(),
+        &policy,
+        &caps,
+        Purpose::Directory,
+    );
+    assert_eq!(observed.index(), IndexStatus::NotApplicable);
+}
+
+#[test]
+fn keep_human_links_separate_and_redact_all_nested_diagnostics() {
+    let checked = info(
+        &[
+            ("Link", b"<https://other.example/private-MARKER>; rel=help"),
+            (
+                "Link",
+                b"<http://other.example/private-MARKER>; rel=terms-of-service",
+            ),
+            ("Link", b"<private-MARKER>; rel=alternate"),
+            ("Link", b"<https://other.example/private-MARKER>; rel=index"),
+            ("Location", b"/private-MARKER"),
+        ],
+        &limits(),
+    );
+    assert_eq!(checked.index(), IndexStatus::Mismatch);
+    assert_eq!(
+        checked.help()[0].display_url(),
+        Some("https://other.example/private-MARKER")
+    );
+    assert_eq!(checked.terms_of_service_links()[0].display_url(), None);
+    assert_eq!(checked.links().len(), 1);
+    assert_eq!(checked.location_status(), LocationStatus::Valid);
+    assert!(
+        !format!(
+            "{checked:#?} {:?} {:?} {:?}",
+            checked.help(),
+            checked.terms_of_service_links(),
+            checked.links()
+        )
+        .contains("private-MARKER")
+    );
+}
+
+#[test]
+fn large_quoted_values_and_expanded_relative_references_have_finite_limits() {
+    let title = r#"a\",b"#.repeat(10_000);
+    let value = format!(r#"<8>; title="{title}"; rel=up"#);
+    let checked = links(&[&value]);
+    assert_eq!(checked.link_status(), LinkStatus::Valid);
+    assert_eq!(checked.links().len(), 1);
+    let caps = limits().with_url_bytes(BASE.len()).unwrap();
+    let head = info(&[("Location", b"78"), ("Link", b"<78>; rel=next")], &caps);
+    assert_eq!(head.location_status(), LocationStatus::Invalid);
+    assert_eq!(head.link_status(), LinkStatus::Invalid);
+    let exact = info(&[("Location", b"8"), ("Link", b"<8>; rel=next")], &caps);
+    assert_eq!(exact.location_status(), LocationStatus::Valid);
+    assert_eq!(exact.link_status(), LinkStatus::Valid);
+}
