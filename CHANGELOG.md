@@ -58,3 +58,5 @@
 - Reopened a synchronized test journal after process termination and checked that a retained hold or
   debit prevented a second request.
 - Enforced the protocol dependency version policy on each active tree, including packaged consumers.
+- Counted numeric scalars consistently when applications unify Serde JSON features. Preserved all
+  key and depth checks on real objects.

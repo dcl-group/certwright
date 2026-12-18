@@ -54,6 +54,15 @@ case or normalize Unicode. Reject duplicates before conversion to a map can disc
 [RFC 8259 §4](https://www.rfc-editor.org/rfc/rfc8259#section-4) recommends uniqueness. This client
 requires it. Require one complete value with only JSON whitespace afterward.
 
+Charge a numeric scalar once, even when another crate enables `serde_json/arbitrary_precision`.
+Apply the parser's finite binary64 range to unknown numbers in either configuration, as allowed by
+[RFC 8259 §6](https://www.rfc-editor.org/rfc/rfc8259#section-6). In serde_json 1.0.157 the
+[number adapter](https://github.com/serde-rs/json/blob/v1.0.157/src/number.rs#L659-L698) can present
+a scalar as a one-entry map. Distinguish it by the deserializer event for a
+[real object key](https://github.com/serde-rs/json/blob/v1.0.157/src/de.rs#L2397-L2405). Never
+exempt a key by spelling. That would let input select its own budget. Test the distinction under
+both feature sets on dependency upgrades. This avoids an additional JSON lexer.
+
 Deserialize the typed DTO from the same immutable bytes with the same JSON parser only after the
 structural pass. Skip validated unknown noncritical values at that point. With ordered sets and
 bounded key lengths the work is O(n log m) for n input bytes and at most m members per object. The

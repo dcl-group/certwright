@@ -149,3 +149,49 @@ fn problem_body_applies_both_default_and_tightened_byte_ceilings() {
     assert!(problem(br#"{"type":"urn:x"}"#, &tiny).is_ok());
     assert!(problem(br#"{"type":"urn:x"} "#, &tiny).is_err());
 }
+
+#[test]
+fn decimal_scalars_and_real_objects_keep_their_own_budgets() {
+    // Also exercised with arbitrary_precision enabled by a downstream dependency.
+    let flat = limits()
+        .with_json_depth(1)
+        .unwrap()
+        .with_json_values(3)
+        .unwrap()
+        .with_json_total_key_bytes(5)
+        .unwrap();
+    for number in ["1.25", "0e+5", "-0", "999999999999999999999999", "-1.0e-5"] {
+        let doc = format!(r#"{{"type":"urn:x","n":{number}}}"#);
+        assert!(accepts(&doc, &flat), "scalar {number}");
+        assert!(!accepts(&doc, &flat.clone().with_json_values(2).unwrap()));
+    }
+    assert!(!accepts(r#"{"type":"urn:x","n":1e309}"#, &limits()));
+    for object in [
+        r#"{"type":"urn:x","n":{}}"#,
+        r#"{"type":"urn:x","n":{"$serde_json::private::Number":"1"}}"#,
+        r#"{"type":"urn:x","n":{"$serde_json::private::Number":1}}"#,
+    ] {
+        assert!(!accepts(object, &limits().with_json_depth(1).unwrap()));
+        assert!(accepts(object, &limits()));
+    }
+    let duplicate = r#"{"type":"urn:x","n":{"$serde_json::private::Number":"1","$serde_json::private::Number":"1"}}"#;
+    assert!(!accepts(duplicate, &limits()));
+}
+
+#[test]
+fn large_arrays_of_numbers_do_not_consume_object_key_storage() {
+    let caps = limits()
+        .with_json_depth(2)
+        .unwrap()
+        .with_json_total_key_bytes(5)
+        .unwrap();
+    for count in [4_680, 4_681] {
+        let numbers = vec!["0.1"; count].join(",");
+        let document = format!(r#"{{"type":"urn:x","n":[{numbers}]}}"#);
+        assert!(accepts(&document, &caps));
+        assert!(!accepts(
+            &document,
+            &caps.clone().with_json_values(count + 2).unwrap()
+        ));
+    }
+}

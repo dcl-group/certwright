@@ -47,7 +47,9 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    to `../mock`. Reject renamed, versioned and target-specific variants. The
    [path exception](dev/deny.toml) is paired with this check. Remove it if the test edge disappears.
 2. Fetch locked dependencies. Check all targets and run tests separately with no default features
-   and all features. Keep the regular test command for doctests.
+   and all features. Keep the regular test command for doctests. Rerun the JSON budget tests with
+   `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together. Cargo can
+   activate these features when another dependency shares the same parser.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
 3. Enforce the [license gate](dev/deny.toml) against unused exceptions. Check normal, build and

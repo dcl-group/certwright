@@ -71,22 +71,34 @@ impl<'de> Visitor<'de> for Value<'_, '_> {
     }
 
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
-        let depth = self.depth.checked_sub(1).ok_or_else(exceeded)?;
         let mut names = BTreeSet::new();
         // Compare decoded scalar sequences exactly (RFC 8259 §§4 and 8.3). No normalization.
-        while map
-            .next_key_seed(Key {
+        loop {
+            let item = map.next_key_seed(Key {
+                depth: self.depth,
                 budget: self.budget,
                 names: &mut names,
-            })?
-            .is_some()
-        {
+            })?;
+            if matches!(item, Some(Entry::Number)) {
+                // A scalar has already spent one value. It has no name, child or object depth.
+                let text = map.next_value::<String>()?;
+                if !names.is_empty()
+                    || map.next_key::<IgnoredAny>()?.is_some()
+                    || !serde_json::from_str::<f64>(&text).is_ok_and(f64::is_finite)
+                {
+                    return Err(M::Error::custom("invalid JSON number"));
+                }
+                return Ok(());
+            }
+            let depth = self.depth.checked_sub(1).ok_or_else(exceeded)?;
+            if item.is_none() {
+                return Ok(());
+            }
             map.next_value_seed(Value {
                 budget: self.budget,
                 depth,
             })?;
         }
-        Ok(())
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut array: A) -> Result<(), A::Error> {
@@ -122,15 +134,47 @@ impl<'de> Visitor<'de> for Value<'_, '_> {
 }
 
 struct Key<'a, 'b> {
+    depth: usize,
     budget: &'a mut Budget<'b>,
     names: &'a mut BTreeSet<Box<str>>,
 }
 
-impl<'de> DeserializeSeed<'de> for Key<'_, '_> {
-    type Value = ();
+enum Entry {
+    Member,
+    Number,
+}
 
-    fn deserialize<D: Deserializer<'de>>(self, parser: D) -> Result<(), D::Error> {
-        parser.deserialize_str(self)
+// Another dependency can enable serde_json's arbitrary_precision. Its deserialize_any
+// represents some numbers as a synthetic one-entry map. A real JSON key always visits Some,
+// while the number adapter hands the visitor a string directly. Never identify this case by
+// spelling. A peer can put any string, including a serializer's private marker, in a real key.
+struct KeyForm<'a, 'b>(Key<'a, 'b>);
+
+impl<'de> DeserializeSeed<'de> for Key<'_, '_> {
+    type Value = Entry;
+
+    fn deserialize<D: Deserializer<'de>>(self, parser: D) -> Result<Entry, D::Error> {
+        parser.deserialize_option(KeyForm(self))
+    }
+}
+
+impl<'de> Visitor<'de> for KeyForm<'_, '_> {
+    type Value = Entry;
+
+    fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("a JSON object member or a numeric scalar")
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, parser: D) -> Result<Entry, D::Error> {
+        if self.0.depth == 0 || self.0.names.len() >= self.0.budget.limits.json_members() {
+            return Err(exceeded());
+        }
+        parser.deserialize_str(self.0)?;
+        Ok(Entry::Member)
+    }
+
+    fn visit_borrowed_str<E: Error>(self, _: &'de str) -> Result<Entry, E> {
+        Ok(Entry::Number)
     }
 }
 
@@ -143,7 +187,7 @@ impl Visitor<'_> for Key<'_, '_> {
 
     fn visit_str<E: Error>(self, name: &str) -> Result<(), E> {
         let limits = self.budget.limits;
-        if self.names.len() >= limits.json_members() || name.len() > limits.json_key_bytes() {
+        if name.len() > limits.json_key_bytes() {
             return Err(exceeded());
         }
         self.budget.key_bytes = self

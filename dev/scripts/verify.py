@@ -367,6 +367,13 @@ def main():
             cargo("check", "--workspace", "--frozen", "--all-targets", flags)
             cargo("test", "--workspace", "--frozen", flags)
 
+        # Simulate feature unification with another JSON consumer in the same graph.
+        cargo(
+            "test", "--frozen", "-p", CLIENT, "--lib", "--no-default-features",
+            "--features", "serde_json/arbitrary_precision,serde_json/raw_value,serde_json/float_roundtrip",
+            "protocol::tests::json",
+        )
+
         for package in packages:
             features = set(package["features"]) - {"default"}
             selections = sorted(features)
