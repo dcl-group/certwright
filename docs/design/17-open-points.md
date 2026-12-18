@@ -3,15 +3,20 @@
 The [operation signatures](api-contract.rs) are a design check. They establish neither API stability
 nor runtime guarantees. The following gates require evidence at the indicated stage.
 
+The [discovery record](../verification/phase-2.md) covers the unsigned connector, scoped routes,
+bounded response handling and a test-only journal. Continue to apply the checks below to every new
+operation and adapter. The connector is opt-in. The default build still requires a supplied
+transport.
+
 ## Before accepting implementations
 
-| Gate         | Required evidence                                                                                                                                  | Safe default                                                                                                                          |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Connector    | A raw peer tests conflicting fields in both orders, aggregate 1xx size, split CRLF, chunks, TLS EOF, body read-ahead and cancellation.             | Keep the selected Hyper connector disabled until [framing and input limits](04-transport.md#45-http1-response-processing) are proven. |
-| Routing      | Test mixed addresses, translation, literal forms, redirect refusal, IPv6 failure and query preservation against a controlled resolver.             | Reject any unprovable path.                                                                                                           |
-| Parsing      | Exercise depth, duplicate names, Unicode escapes, strict A-label round trips and all wire limits under allocation pressure.                        | Keep unknown inputs inert and fail on ambiguous bindings.                                                                             |
-| Key adapter  | Test the exact algorithm and encoding profile, HMAC handle provisioning and wiping buffers with provider failures.                                 | No raw EAB import or fallback algorithm.                                                                                              |
-| Dependencies | Repeat the candidate resolution for actual features and targets, including the mock. Verify active provider, notices, MSRV and duplicate versions. | Add only dependencies required by a tested feature.                                                                                   |
+| Gate         | Required evidence                                                                                                                                  | Safe default                                                                                                                    |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Connector    | A raw peer tests conflicting fields in both orders, aggregate 1xx size, split CRLF, chunks, TLS EOF, body read-ahead and cancellation.             | Keep the connector opt-in. Require the [framing and input tests](04-transport.md#45-http1-response-processing) on every change. |
+| Routing      | Test mixed addresses, translation, literal forms, redirect refusal, IPv6 failure and query preservation against a controlled resolver.             | Reject any unprovable path.                                                                                                     |
+| Parsing      | Exercise depth, duplicate names, Unicode escapes, strict A-label round trips and all wire limits under allocation pressure.                        | Keep unknown inputs inert and fail on ambiguous bindings.                                                                       |
+| Key adapter  | Test the exact algorithm and encoding profile, HMAC handle provisioning and wiping buffers with provider failures.                                 | No raw EAB import or fallback algorithm.                                                                                        |
+| Dependencies | Repeat the candidate resolution for actual features and targets, including the mock. Verify active provider, notices, MSRV and duplicate versions. | Add only dependencies required by a tested feature.                                                                             |
 
 ## Before freezing the API
 
