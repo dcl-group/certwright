@@ -293,6 +293,71 @@ fn error_caps_apply_before_application_reads_and_preserve_holds() {
 }
 
 #[test]
+fn rejected_framing_and_excess_lengths_retain_only_observable_holds() {
+    // RFC 9110 §§7.6.1, 7.8, 8.6 and RFC 9112 §§6.1, 6.3. The independent mock
+    // writes the exact fields. The probe counts actual calls to Transport::read.
+    use certwright::Receipt;
+
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version).unwrap();
+        let mut cases = 0;
+        for status in [429, 503] {
+            for (field, refused) in [
+                ("Connection: close, Upgrade", true),
+                ("Upgrade: h2c", true),
+                ("Trailer: X-Later", true),
+                ("Transfer-Encoding: gzip", true),
+                ("Content-Length: 2, 2", true),
+                ("Content-Length: 65537", false),
+            ] {
+                let f = Fixture::new(&peer, limits());
+                let head = format!(
+                    "HTTP/1.1 {status} Busy\r\nContent-Type: application/problem+json\r\nRetry-After: 120\r\n{field}\r\n\r\n"
+                );
+                let id = peer.enqueue(script(&peer, head.as_bytes(), b"{}")).unwrap();
+                let error = rt.block_on(f.fetch(1)).unwrap_err();
+                let event = peer.wait_done(id, TIMEOUT).unwrap();
+                assert!(event.request && !event.effect);
+                assert_eq!(
+                    error.kind,
+                    FailureKind::InvalidResponse,
+                    "{version:?} {field}"
+                );
+                let attempt = error.evidence.decisive_attempt().unwrap();
+                assert!(
+                    attempt.headers_recorded && attempt.settled,
+                    "{version:?} {field}"
+                );
+                assert!(attempt.body_bytes.is_none() && error.problem.is_none());
+                let receipt = attempt.metadata.as_ref().unwrap();
+                assert_eq!(receipt.status(), status);
+                assert_eq!(
+                    matches!(receipt, Receipt::FramingRefused(_)),
+                    refused,
+                    "{field}"
+                );
+                assert_eq!(
+                    receipt.advice().delay(),
+                    Some(Duration::from_secs(120)),
+                    "{field}"
+                );
+                assert!(f.reads.grants.lock().unwrap().is_empty());
+                let later = rt.block_on(f.fetch(2)).unwrap_err();
+                assert!(matches!(later.kind, FailureKind::Deferred(_)));
+                assert_eq!(f.pinned.calls.load(SeqCst), 1);
+                cases += 1;
+            }
+        }
+        let journal = peer.shutdown().unwrap();
+        assert_eq!(
+            (journal.requests, journal.connections, journal.effects),
+            (cases, cases, 0)
+        );
+    }
+}
+
+#[test]
 fn optional_endpoint_refreshes_and_escaped_profile_limits() {
     let rt = Builder::new_current_thread().enable_all().build().unwrap();
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {

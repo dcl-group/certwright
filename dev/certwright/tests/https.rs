@@ -645,8 +645,23 @@ fn serialized_bytes_limit_tiny_chunks_independently_of_decoded_bytes() {
         .unwrap()
         .with_concurrency(1)
         .unwrap();
-    assert!(raw.len() > config.plaintext_bytes(Some(65_536)).unwrap());
-    let failure = exchange(&peer, script(&peer, head, &raw), config).unwrap_err();
+    let credit = config.plaintext_bytes(Some(65_536)).unwrap();
+    assert_eq!(credit, 196_608);
+    assert!(raw.len() > credit);
+    // Flush on exact divisors of the credit. An early peer timeout or short
+    // response must not serve as proof of the client's input ceiling.
+    let step = script(&peer, head, &raw)
+        .fragment_size(8192)
+        .unwrap()
+        .timeout(config.exchange_timeout())
+        .unwrap();
+    let failure = exchange(&peer, step, config).unwrap_err();
+    let event = peer.wait_done(1, TIMEOUT).unwrap();
+    assert!(matches!(
+        event.outcome,
+        PeerOutcome::Complete | PeerOutcome::Disconnected
+    ));
+    assert!(event.response_bytes >= credit);
     assert_eq!(failure.kind, FailureKind::InvalidResponse);
     let attempt = failure.evidence.decisive_attempt().unwrap();
     assert!(attempt.headers_recorded && attempt.body_bytes.is_none());
