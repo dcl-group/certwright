@@ -11,6 +11,10 @@ scripted peer do not establish interoperability with a provider.
 | ML-DSA leaf CSR                                          | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), caller-signed DER                                                                                                                                  | Untested        |
 | Extended paths                                           | [MTC 09](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09), [TAI 08](https://datatracker.ietf.org/doc/html/draft-ietf-tls-trust-anchor-ids-08), strict PEM with properties | Untested        |
 
+[Directory discovery](dev/certwright/tests/discovery.rs) exercises an unsigned GET with an injected
+transport. [Response checks](dev/certwright/tests/protocol.rs) cover metadata and error handling
+with synthetic inputs. They establish no support for a CA or profile.
+
 ## Initial restrictions
 
 ES256 is the sole account signing algorithm and HS256 is the sole EAB algorithm. The first leaf
