@@ -50,3 +50,5 @@
 - Added an offline directory example and exercised it against the extracted client package.
 - Added isolated AddressSanitizer campaigns for URLs, JSON, Link, retry timing and the decoded
   framing adapter. Each campaign checks resource limits independently of the workspace tests.
+- Added the optional HTTPS connector with explicit TLS 1.2 and 1.3 trust, AWS-LC, a Tokio clock and
+  a single-use Hyper HTTP/1.1 driver. Enforced cumulative plaintext and ciphertext limits.

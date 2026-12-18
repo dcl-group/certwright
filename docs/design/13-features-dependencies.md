@@ -2,9 +2,12 @@
 
 ## 13.1 Current build and proposed matrix
 
-The Rust 2024 workspace uses resolver 3 and tests Rust 1.99.0 and stable. Both manifests currently
-define only an empty default. The following capabilities are design targets. Introduce each feature
-with its implementation, keeping combinations additive.
+The Rust 2024 workspace uses resolver 3 and tests Rust 1.99.0 and stable. Both manifests have empty
+default features. The client implements `https` as an opt-in transport for
+[directory discovery](06-directory-accounts.md#61-discovery). TLS selects AWS-LC explicitly. Signing
+and the separate `aws-lc-rs` capability are planned. Enable the latter through `https` only after
+signing is implemented. No feature changes the defaults. The table describes the target
+capabilities.
 
 | Selection   | Intended capability                                                                                                                                                                      |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -30,20 +33,27 @@ identify implemented dependencies. Discovery uses only the core wire packages an
 visitors and civil date arithmetic need neither Serde derive nor Jiff's time zone database. Recheck
 versions, default features, advisories and resolved dependencies when adding each capability.
 
-| Build surface         | Candidate packages and features                                                                                                                                                                                  | Acceptance condition                                                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Core wire             | serde 1.0.230 (alloc), serde_json 1.0.157 (alloc), iri-string 0.7.16 (alloc)                                                                                                                                     | [Structural JSON pass](14-layout.md#142-json-boundary), exact URI spelling and bounded inputs                         |
-| Core DNS              | [idna 1.1.0](https://docs.rs/idna/1.1.0/idna/fn.domain_to_ascii_strict.html) with alloc and compiled_data                                                                                                        | Strict UTS #46 ASCII round trip. Review Unicode tables and version changes.                                           |
-| Core syntax           | x509-cert 0.3.2 and its der 0.8.3 / spki 0.8.1 dependencies, pem-rfc7468 1.0.0, base64ct 1.8.3                                                                                                                   | Exact DER consumption, independent PEM boundaries, no builder or additional crypto backend                            |
-| Core time and secrets | jiff 1.1.1 (no default features), secrecy 0.10.3, zeroize 1.9.2 (alloc)                                                                                                                                          | Strict timestamp grammar, fallible bounded buffers and controlled access                                              |
-| `aws-lc-rs`           | [aws-lc-rs 1.20.0](https://docs.rs/aws-lc-rs/1.20.0/) with aws-lc-sys                                                                                                                                            | Fixed-width signing, verify returned signatures and qualify [key import](05-crypto-jose.md#mac-adapter) independently |
-| `https`               | Tokio 1.54.2 (net, time, io-util), tokio-rustls 0.26.6, [rustls 0.23.49](https://docs.rs/rustls/0.23.49/) (std, aws_lc_rs, tls12), hyper 1.13.1 (client, http1), hyper-util 0.1.22 (tokio), http-body-util 0.1.5 | One authoritative framing implementation, explicit provider and no hidden request replay                              |
-| `mtc`                 | Reuse core DER and PEM machinery plus bounded TLS vectors                                                                                                                                                        | No verifier or trust bootstrap dependency                                                                             |
-| `tracing`             | tracing 0.1.45 (std)                                                                                                                                                                                             | Marker tests for redaction including nested failures                                                                  |
+| Build surface         | Candidate packages and features                                                                                                                                                                                      | Acceptance condition                                                                                                  |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Core wire             | serde 1.0.230 (alloc), serde_json 1.0.157 (alloc), iri-string 0.7.16 (alloc)                                                                                                                                         | [Structural JSON pass](14-layout.md#142-json-boundary), exact URI spelling and bounded inputs                         |
+| Core DNS              | [idna 1.1.0](https://docs.rs/idna/1.1.0/idna/fn.domain_to_ascii_strict.html) with alloc and compiled_data                                                                                                            | Strict UTS #46 ASCII round trip. Review Unicode tables and version changes.                                           |
+| Core syntax           | x509-cert 0.3.2 and its der 0.8.3 / spki 0.8.1 dependencies, pem-rfc7468 1.0.0, base64ct 1.8.3                                                                                                                       | Exact DER consumption, independent PEM boundaries, no builder or additional crypto backend                            |
+| Core time and secrets | jiff 1.1.1 (no default features), secrecy 0.10.3, zeroize 1.9.2 (alloc)                                                                                                                                              | Strict timestamp grammar, fallible bounded buffers and controlled access                                              |
+| `aws-lc-rs`           | [aws-lc-rs 1.20.0](https://docs.rs/aws-lc-rs/1.20.0/) with aws-lc-sys                                                                                                                                                | Fixed-width signing, verify returned signatures and qualify [key import](05-crypto-jose.md#mac-adapter) independently |
+| `https`               | Tokio 1.54.2 (net, time, io-util, rt), tokio-rustls 0.26.6, [rustls 0.23.49](https://docs.rs/rustls/0.23.49/) (std, aws_lc_rs, tls12), hyper 1.13.1 (client, http1), hyper-util 0.1.22 (tokio), http-body-util 0.1.5 | One authoritative framing implementation, explicit provider and no hidden request replay                              |
+| `mtc`                 | Reuse core DER and PEM machinery plus bounded TLS vectors                                                                                                                                                            | No verifier or trust bootstrap dependency                                                                             |
+| `tracing`             | tracing 0.1.45 (std)                                                                                                                                                                                                 | Marker tests for redaction including nested failures                                                                  |
 
-Disable default features in the candidate manifest. Use hyper-util only for the Tokio I/O bridge and
-http-body-util for one-shot request bodies and frame access. Do not select the legacy client. Hyper
-uses httparse internally. No second decoder operates on the response. See the
+The bundled transport and `TokioClock` require a live Tokio runtime with I/O and time enabled. Use
+[Builder::enable_all](https://docs.rs/tokio/1.54.2/tokio/runtime/struct.Builder.html#method.enable_all)
+or the two corresponding driver settings. Tokio exposes presence of a runtime but no stable query
+for each driver. A missing runtime fails closed. A disabled driver can panic in Tokio. Supply a
+correctly configured runtime for the full lifetime of the operation, including journal commits. The
+client starts no runtime and installs no global provider.
+
+Disable default features in the dependency declarations. Use hyper-util only for the Tokio I/O
+bridge and http-body-util for one-shot request bodies and frame access. Do not select the legacy
+client. Hyper uses httparse internally. No second decoder operates on the response. See the
 [decision and limits](16-decisions.md#163-http-connector).
 
 The isolated dependency study compiled the candidate selections, including all features, on macOS

@@ -49,6 +49,21 @@ ships no implicit system resolver. A connector must check the actual peer agains
 address before TLS. The application remains responsible for blocking routes or network address
 translation that conceal the ultimate destination.
 
+## Bundled HTTPS
+
+Enable `https`. Build `HttpsTransport::new(policy.clone(), resolver, roots)` with a bounded resolver
+and a nonempty slice of trusted DER certificates. Pass the transport, observer, `TokioClock::new()`,
+limits, original policy and checked product identity to the client. Use the actual connector and
+version in `ProductVersion`. The [directory example](examples/directory.rs) illustrates the argument
+order for `Client::new`.
+
+Poll the operation on a Tokio runtime with I/O and time enabled. Use `Builder::enable_all` when
+constructing the runtime. Disabling a required driver can cause Tokio to panic. Each dispatch uses a
+fresh HTTP/1.1 connection and explicit TLS 1.2 or 1.3 trust. The endpoint must select `http/1.1`
+with ALPN. No proxies, redirects, pooling, early data or hidden retry. Hyper exposes normalized
+framing and can remove a conflicting Content-Length. Require `FramingPolicy::RawHttp1` and an
+appropriate custom adapter when you need proof about the original fields.
+
 ## Planned use
 
 Choose an account key, configure trusted HTTPS roots and provide a signer. The client will expose
@@ -63,10 +78,9 @@ requests, other challenge solvers and automatic terms acceptance are outside thi
 
 ## Build status
 
-Rust 2024, MSRV 1.99.0. Only the empty default feature set exists. The proposed HTTPS feature is
-HTTP/1.1-only with explicit roots and a fresh connection per exchange. AWS-LC, tracing and Merkle
-Tree Certificate parsing are planned separately. No provider or feature combination has been
-qualified.
+Rust 2024, MSRV 1.99.0. The optional HTTPS connector uses AWS-LC for TLS and requires native build
+tools. Account signing, tracing and Merkle Tree Certificate parsing are planned separately. No
+public CA has been qualified.
 
 Version 0.1.0 is unpublished and carries no API compatibility promise. The default client requires
 no bundled runtime or TLS stack. See `docs/design/README.md` at the repository root for proposed

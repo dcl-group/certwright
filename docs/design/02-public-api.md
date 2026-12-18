@@ -240,11 +240,12 @@ Unrelated adapter combinations fail closed.
 outcomes. Fallible callbacks return bounded categories. No adapter error becomes a raw public error
 source.
 
-A transport declares its framing policy before admission and repeats it on both `Received::Head` and
-`Received::FramingRefused`. Reject mismatches. Construct a sanitized receipt from the bounded head.
-A caller adapter gets checked access to plan and dispatch fields and can create permits, receipts
-and proofs only for the corresponding journal, attempt and scope. Compare the returned
-[allocation and proof bindings](05-crypto-jose.md#pin-state-transitions) on every pinned attempt.
-Dispatch success records the byte allowance even if no head arrives. Settlement returns a release
-proof only for a proven terminal attempt. A cost settlement alone cannot release an unresolved key
-pin.
+A transport declares its framing policy before admission. The current opaque `Received` carries that
+policy through the original handoff binding on both the accepted and refused paths. The appendix
+illustrates the same requirement with two explicit variants. Reject mismatches. Construct a
+sanitized receipt from the bounded head. A caller adapter gets checked access to plan and dispatch
+fields and can create permits, receipts and proofs only for the corresponding journal, attempt and
+scope. Compare the returned [allocation and proof bindings](05-crypto-jose.md#pin-state-transitions)
+on every pinned attempt. Dispatch success records the byte allowance even if no head arrives.
+Settlement returns a release proof only for a proven terminal attempt. A cost settlement alone
+cannot release an unresolved key pin.

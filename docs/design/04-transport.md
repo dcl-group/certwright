@@ -347,13 +347,16 @@ optional path.
 
 Every HTTP/1 adapter must meet the input, acknowledgment and evidence guarantees below. Custom
 adapters may implement equivalent bounds with another decoder or stricter observable framing checks.
-The bundled connector will use one direct TLS connection per exchange with the low-level
+The [bundled connector](../../dev/certwright/src/https.rs) uses one direct TLS connection per
+exchange with the low-level
 [Hyper 1.13.1 HTTP/1 client](https://docs.rs/hyper/1.13.1/hyper/client/conn/http1/index.html).
-Negotiate HTTP/1.1 only. Send one request in origin-form, an explicit Host, Content-Length for a
-known request body and `Connection: close`. Reject HTTP/0.9, unexpected versions, upgrades and
-tunnels. No pool, pipelining, HTTP/2, forwarded response, proxy mode or detached task. Drop the
-sender, driver, unread data and socket together. The
-[trade-offs](16-decisions.md#163-http-connector) are part of the contract.
+Require explicit [ALPN](https://www.rfc-editor.org/rfc/rfc7301#section-3.1) selection of `http/1.1`
+over TLS 1.2 or 1.3. This local policy excludes servers that omit ALPN. Disable TLS resumption. Send
+one request in origin-form, an explicit Host, Content-Length for a known request body and
+`Connection: close`. Reject HTTP/0.9, unexpected versions, upgrades and tunnels. No pool,
+pipelining, HTTP/2, forwarded response, proxy mode or detached task. Drop the sender, driver, unread
+data and socket together. The [trade-offs](16-decisions.md#163-http-connector) are part of the
+contract.
 
 ### Bounded input before the final head
 

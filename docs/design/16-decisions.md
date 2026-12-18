@@ -49,6 +49,18 @@ adapter. Revisit the construction signature when the first signed operation need
 Adopting the eventual [four-adapter design](02-public-api.md#21-construction) may require changing
 client construction and adapter implementations before the API freeze.
 
+The opt-in connector requires positive HTTP/1.1 negotiation. Accepting a missing ALPN extension
+would support more legacy endpoints. It would also require relying on an implicit protocol choice.
+Use a caller-supplied transport for endpoints with different requirements. If this restriction
+changes, test both negotiation and the response version over new handshakes. Never retry a failed
+negotiation on another route.
+
+Use a caller-owned runtime. Creating a runtime inside a call could mask missing drivers, break an
+enclosing executor and complicate cancellation. A custom clock and transport keep the default graph
+independent of Tokio.
+[Document the runtime preconditions](13-features-dependencies.md#132-candidates-for-the-first-implementation)
+alongside the bundled adapters.
+
 ## 16.2 Version and release discipline
 
 Both packages inherit the repository URL for `dcl-group/certwright` on GitHub. The intended

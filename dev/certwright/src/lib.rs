@@ -8,6 +8,9 @@
 //! An acknowledged hold survives an invalid body in the caller's journal. [`VolatileObserver`]
 //! offers in-process accounting only. For recovery across exits, supply a durable observer.
 //!
+//! Enable the `https` feature for a bundled single-use HTTP/1.1 transport. Supply a bounded
+//! resolver and explicit DER roots. Poll on a Tokio runtime with time and I/O enabled.
+//!
 //! The API is under development. All network and persistence capabilities are explicit.
 
 mod client;
@@ -15,6 +18,8 @@ mod clock;
 mod core_types;
 mod evidence;
 mod exchange;
+#[cfg(feature = "https")]
+mod https;
 mod identity;
 mod protocol;
 mod routing;
@@ -25,6 +30,8 @@ pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
 pub use core_types::*;
 pub use evidence::*;
 pub use exchange::*;
+#[cfg(feature = "https")]
+pub use https::{HttpsBody, HttpsError, HttpsTransport, TokioClock};
 pub use identity::*;
 pub use protocol::*;
 pub use routing::*;
