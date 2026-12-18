@@ -1,0 +1,250 @@
+//! Strict, one-shot request decoding. No client code or response decoder.
+
+use httparse::{EMPTY_HEADER, Request, Status};
+use tokio::io::{AsyncRead, AsyncReadExt};
+use zeroize::Zeroizing;
+
+use super::{Control, Outcome, Step};
+
+// Local limits for one connection. The scratch buffer is reused for the body.
+const MAX_HEAD: usize = 64 * 1024;
+const MAX_FIELDS: usize = 256;
+pub(super) const MAX_BODY: usize = 1024 * 1024;
+// RFC 9112 §2.1, with the strict CRLF policy permitted by §2.2.
+const DELIMITER: &[u8] = b"\r\n\r\n";
+
+pub(super) async fn read(
+    tls: &mut (impl AsyncRead + Unpin),
+    control: &Control,
+    step: Option<&Step>,
+) -> Result<bool, Outcome> {
+    let mut scratch = Zeroizing::new(Vec::new());
+    scratch
+        .try_reserve_exact(MAX_HEAD)
+        .map_err(|_| Outcome::ResourceLimit)?;
+    scratch.resize(MAX_HEAD, 0);
+    let (end, filled) = read_head(tls, control, &mut scratch).await?;
+    let (length, mut matched) = parse(scratch.get(..end).ok_or(Outcome::InvalidRequest)?, step)?;
+    let prefix = scratch.get(end..filled).ok_or(Outcome::InvalidRequest)?;
+    if prefix.len() > length {
+        // Never interpret buffered surplus as a second request.
+        return Err(Outcome::InvalidRequest);
+    }
+
+    let expected = step.and_then(|s| s.body.as_ref());
+    matched &= expected.is_none_or(|body| body.len() == length && body.starts_with(prefix));
+    let mut consumed = prefix.len();
+    while consumed < length {
+        let remaining = length.saturating_sub(consumed);
+        let buffer = scratch
+            .get_mut(..remaining.min(MAX_HEAD))
+            .ok_or(Outcome::InvalidRequest)?;
+        let count = read_some(tls, control, buffer).await?;
+        let end = consumed.checked_add(count).ok_or(Outcome::InvalidRequest)?;
+        matched &= expected.is_none_or(|body| body.get(consumed..end) == buffer.get(..count));
+        consumed = end;
+    }
+    Ok(matched)
+}
+
+async fn read_head(
+    tls: &mut (impl AsyncRead + Unpin),
+    control: &Control,
+    scratch: &mut [u8],
+) -> Result<(usize, usize), Outcome> {
+    let mut used = 0_usize;
+    while used < scratch.len() {
+        // Inspect only new input and the possible three-byte delimiter overlap.
+        // A byte-at-a-time peer cannot force repeated parsing of the entire head.
+        let start = used.saturating_sub(DELIMITER.len().saturating_sub(1));
+        let available = scratch.get_mut(used..).ok_or(Outcome::InvalidRequest)?;
+        let received = read_some(tls, control, available).await?;
+        used = used.checked_add(received).ok_or(Outcome::InvalidRequest)?;
+        let window = scratch.get(start..used).ok_or(Outcome::InvalidRequest)?;
+        if let Some(position) = window.windows(DELIMITER.len()).position(|w| w == DELIMITER) {
+            let end = start
+                .checked_add(position)
+                .and_then(|n| n.checked_add(DELIMITER.len()))
+                .ok_or(Outcome::InvalidRequest)?;
+            return Ok((end, used));
+        }
+    }
+    Err(Outcome::InvalidRequest)
+}
+
+async fn read_some(
+    tls: &mut (impl AsyncRead + Unpin),
+    control: &Control,
+    buffer: &mut [u8],
+) -> Result<usize, Outcome> {
+    let n = tls.read(buffer).await.map_err(|_| Outcome::Disconnected)?;
+    if n == 0 {
+        return Err(Outcome::Disconnected);
+    }
+    control.update(|e| e.request_bytes = e.request_bytes.saturating_add(n));
+    Ok(n)
+}
+
+fn parse(head: &[u8], step: Option<&Step>) -> Result<(usize, bool), Outcome> {
+    if matches!(head.first(), Some(b'\r' | b'\n'))
+        || head.windows(2).any(|pair| {
+            matches!(pair, [b'\r', b] if *b != b'\n') || matches!(pair, [b, b'\n'] if *b != b'\r')
+        })
+    {
+        return Err(Outcome::InvalidRequest);
+    }
+    let mut fields = [EMPTY_HEADER; MAX_FIELDS];
+    let mut request = Request::new(&mut fields);
+    if request.parse(head) != Ok(Status::Complete(head.len())) || request.version != Some(1) {
+        return Err(Outcome::InvalidRequest);
+    }
+    // RFC 9112 §§3.1, 3.2, 3.2.1. Preserve all target octets, including '?'.
+    let method = request.method.ok_or(Outcome::InvalidRequest)?;
+    let target = request
+        .path
+        .filter(|p| p.starts_with('/') && p.is_ascii())
+        .ok_or(Outcome::InvalidRequest)?;
+    let mut host = None;
+    let mut length = None;
+    for field in request.headers.iter() {
+        if field.name.eq_ignore_ascii_case("host") {
+            if field.value.is_empty()
+                || !field.value.iter().all(u8::is_ascii_graphic)
+                || host.replace(field.value).is_some()
+            {
+                return Err(Outcome::InvalidRequest);
+            }
+        } else if field.name.eq_ignore_ascii_case("content-length") {
+            // RFC 9110 §8.6 and RFC 9112 §6.3. Require a single decimal
+            // value, even when two occurrences announce the same length.
+            if length.is_some() || !field.value.iter().all(u8::is_ascii_digit) {
+                return Err(Outcome::InvalidRequest);
+            }
+            length = Some(
+                std::str::from_utf8(field.value)
+                    .ok()
+                    .and_then(|text| text.parse::<usize>().ok())
+                    .filter(|&n| n <= MAX_BODY)
+                    .ok_or(Outcome::InvalidRequest)?,
+            );
+        } else if ["transfer-encoding", "trailer", "upgrade"]
+            .iter()
+            .any(|name| field.name.eq_ignore_ascii_case(name))
+        {
+            // Local fixed-length profile. No transfer coding (RFC 9112 §6.1),
+            // trailers (RFC 9110 §6.5), or switching protocols (§7.8).
+            return Err(Outcome::InvalidRequest);
+        }
+    }
+    let host = host.ok_or(Outcome::InvalidRequest)?;
+    let matched = step.is_some_and(|s| s.matches_head(method, host, target, request.headers));
+    Ok((length.unwrap_or(0), matched))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Control, Outcome, Step, parse, read};
+
+    #[test]
+    fn refuses_ambiguous_request_framing_before_an_effect() {
+        // RFC 9112 §§2.1, 3.2, 6.1, 6.3 and RFC 9110 §8.6. This peer
+        // accepts only one HTTP/1.1 request with absent or fixed length.
+        for invalid in [
+            "GET / HTTP/1.0\r\nHost: a",
+            "GET https://a/ HTTP/1.1\r\nHost: a",
+            "GET / HTTP/1.1",
+            "GET / HTTP/1.1\r\nHost:",
+            "GET / HTTP/1.1\r\nHost: a\r\nhost: a",
+            "GET / HTTP/1.1\nHost: a",
+            "GET / HTTP/1.1\r\nHost : a",
+            "GET / HTTP/1.1\r\nHost: a\r\n continued",
+            "\nGET / HTTP/1.1\r\nHost: a",
+            "\r\nGET / HTTP/1.1\r\nHost: a",
+            "GET / HTTP/1.1\r\nHost: a\r\nUpgrade: h2c",
+            "GET / HTTP/1.1\r\nHost: a\r\nTrailer: End",
+            "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked",
+            "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nTransfer-Encoding: chunked",
+            "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\ncontent-length: 1",
+            "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1, 1",
+            "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: +1",
+            "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 18446744073709551616",
+        ] {
+            let head = format!("{invalid}\r\n\r\n");
+            assert_eq!(parse(head.as_bytes(), None), Err(Outcome::InvalidRequest));
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_request_head_and_field_limits_include_the_terminator_and_host() {
+        // RFC 9112 §2.1. Independent lengths for local 64 KiB and 256-field caps.
+        let control = Control::new().unwrap();
+        let step = Step::new("GET", "a", "/", b"", b"").unwrap();
+        for (size, expected) in [
+            (65_535, Ok(true)),
+            (65_536, Ok(true)),
+            (65_537, Err(Outcome::InvalidRequest)),
+        ] {
+            let mut raw = b"GET / HTTP/1.1\r\nHost: a\r\nX: ".to_vec();
+            raw.resize(size - 4, b'a');
+            raw.extend_from_slice(b"\r\n\r\n");
+            assert_eq!(
+                read(&mut raw.as_slice(), &control, Some(&step)).await,
+                expected
+            );
+        }
+        for (extra, expected) in [
+            (254, Ok(true)),
+            (255, Ok(true)),
+            (256, Err(Outcome::InvalidRequest)),
+        ] {
+            let raw = format!(
+                "GET / HTTP/1.1\r\nHost: a\r\n{}\r\n",
+                "X: a\r\n".repeat(extra)
+            );
+            assert_eq!(
+                read(&mut raw.as_bytes(), &control, Some(&step)).await,
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn fixed_length_is_checked_on_declaration_and_streaming() {
+        // RFC 9112 §6.3. The 1 MiB cap is local. Compare across scratch
+        // buffer reuse and distinguish a mismatched last byte from truncation.
+        let control = Control::new().unwrap();
+        for length in [1_048_575, 1_048_576] {
+            let body = vec![b'X'; length];
+            let step = Step::new("POST", "a", "/", b"", b"")
+                .unwrap()
+                .expect_body(&body)
+                .unwrap();
+            let mut raw = format!("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: {length}\r\n\r\n")
+                .into_bytes();
+            raw.extend_from_slice(&body);
+            assert_eq!(
+                read(&mut raw.as_slice(), &control, Some(&step)).await,
+                Ok(true)
+            );
+            *raw.last_mut().unwrap() = b'Y';
+            assert_eq!(
+                read(&mut raw.as_slice(), &control, Some(&step)).await,
+                Ok(false)
+            );
+            raw.pop();
+            assert_eq!(
+                read(&mut raw.as_slice(), &control, Some(&step)).await,
+                Err(Outcome::Disconnected)
+            );
+        }
+        for raw in [
+            b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1048577\r\n\r\n".as_slice(),
+            b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\nsurplus",
+        ] {
+            assert_eq!(
+                read(&mut &*raw, &control, None).await,
+                Err(Outcome::InvalidRequest)
+            );
+        }
+    }
+}

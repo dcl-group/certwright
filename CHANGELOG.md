@@ -30,3 +30,5 @@
 - Added reference vectors, dependency policy and Linux CI checks for the design and workspace.
 - Added checked operation, journal, attempt and provider IDs, bounded correlation values, resource
   ceilings, product identification and redacted adapter errors.
+- Added a standalone loopback TLS peer with fresh test roots, scripted HTTP/1.1 faults, bounded
+  request decoding, pause points and a redacted journal. Enabled the active dependency license gate.

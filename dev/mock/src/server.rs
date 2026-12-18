@@ -1,0 +1,376 @@
+//! A single joined worker owns the listener, TLS identity, and active exchange.
+
+mod control;
+mod identity;
+mod request;
+mod step;
+
+use std::{
+    error, fmt,
+    net::{Ipv4Addr, SocketAddr},
+    sync::{Arc, mpsc},
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use tokio::{
+    io::{self, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    runtime,
+    sync::oneshot,
+    time,
+};
+use tokio_rustls::TlsAcceptor;
+
+use control::Control;
+pub use control::{Event, Journal, Outcome};
+pub use identity::TlsVersion;
+pub use step::{Barrier, Step};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_TIMEOUT: Duration = Duration::from_secs(60);
+// Local test limits, independent of any client policy. Include TLS negotiation and
+// record overhead even for peers that send no HTTP plaintext.
+const MAX_INBOUND_TLS: u64 = 4 * 1024 * 1024;
+const MAX_CONNECTIONS: usize = 128;
+
+/// Safe controller failures. Dependency diagnostics and wire values are discarded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum MockError {
+    /// The listener, runtime, or worker could not start.
+    Startup,
+    /// Generation or validation of the test identity failed.
+    Identity,
+    /// The step, barrier, connection number, or timeout is invalid.
+    Invalid,
+    /// A size or count bound was exceeded, or a buffer could not be reserved.
+    Limit,
+    /// The requested pause is absent, already released, or no longer reachable.
+    NotPaused,
+    /// The controller's wait expired. The step retains its own deadline.
+    Timeout,
+    /// The listener is closed.
+    Stopped,
+    /// The listener failed or the worker could not be joined.
+    Worker,
+}
+
+impl fmt::Display for MockError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Startup => "could not start the loopback worker",
+            Self::Identity => "could not prepare the test TLS identity",
+            Self::Invalid => "invalid mock controller input",
+            Self::Limit => "mock resource limit reached",
+            Self::NotPaused => "no matching mock pause",
+            Self::Timeout => "mock controller wait expired",
+            Self::Stopped => "mock listener stopped",
+            Self::Worker => "mock worker failed",
+        })
+    }
+}
+
+impl error::Error for MockError {}
+
+/// A synchronous controller for an isolated, single-worker TLS peer.
+///
+/// Each accepted connection takes the next queued step, even on TLS failure.
+/// Queue before connecting. The worker serves one request per connection and
+/// closes the listener after 128 connections. A new instance gets a fresh root,
+/// script, and journal. No runtime, certificate installation, or DNS is required
+/// from the controller. Use only synthetic inputs.
+///
+/// Keep the controller in the parent when killing a client subprocess. Run
+/// blocking waits on a different thread from the client driving the exchange.
+/// [Shutdown](Self::shutdown) and drop interrupt even a paused exchange and join
+/// the worker. They cannot retract an effect or bytes already sent.
+///
+/// ```
+/// use certwright_mock::{Barrier, MockServer, Step};
+///
+/// let server = MockServer::start()?;
+/// let step = Step::new(
+///     "GET", &server.authority(), "/dir?x=%2f&x=2",
+///     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n", b"{}",
+/// )?.pause_at(Barrier::AfterHead)?;
+/// let id = server.enqueue(step)?;
+/// assert_eq!(id, 1);
+/// assert_eq!(server.shutdown()?.requests, 0);
+/// # Ok::<(), certwright_mock::MockError>(())
+/// ```
+pub struct MockServer {
+    address: SocketAddr,
+    root: Vec<u8>,
+    control: Arc<Control>,
+    stop: Option<oneshot::Sender<()>>,
+    worker: Option<JoinHandle<Result<(), MockError>>>,
+}
+
+impl fmt::Debug for MockServer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MockServer").finish_non_exhaustive()
+    }
+}
+
+impl MockServer {
+    /// Bind an ephemeral IPv4 loopback port and allow TLS 1.2 and 1.3.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same startup failures as [`Self::start_with`].
+    pub fn start() -> Result<Self, MockError> {
+        Self::start_with(TlsVersion::Both)
+    }
+
+    /// Start with a fresh identity and the specified TLS versions.
+    ///
+    /// # Errors
+    ///
+    /// Fails if worker startup, listener setup, allocation, or identity generation fails.
+    pub fn start_with(version: TlsVersion) -> Result<Self, MockError> {
+        let control = Arc::new(Control::new()?);
+        let shared = Arc::clone(&control);
+        let (ready, started) = mpsc::sync_channel(1);
+        let (stop, stopped) = oneshot::channel();
+        let worker = thread::Builder::new()
+            .name("mock-loopback".into())
+            .spawn(move || {
+                let result = run(version, &shared, ready, stopped);
+                shared.close();
+                result
+            })
+            .map_err(|_| MockError::Startup)?;
+        let Ok((address, root)) = started.recv_timeout(DEFAULT_TIMEOUT) else {
+            drop(stop);
+            worker.join().map_err(|_| MockError::Worker)??;
+            return Err(MockError::Startup);
+        };
+        Ok(Self {
+            address,
+            root,
+            control,
+            stop: Some(stop),
+            worker: Some(worker),
+        })
+    }
+
+    /// The numeric socket address to supply to the test connector.
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// The DNS authority for Host, including the ephemeral port.
+    #[must_use]
+    pub fn authority(&self) -> String {
+        format!("localhost:{}", self.address.port())
+    }
+
+    /// The HTTPS origin with the DNS authority and no trailing slash.
+    #[must_use]
+    pub fn origin(&self) -> String {
+        format!("https://{}", self.authority())
+    }
+
+    /// The public DER trust anchor for this instance alone.
+    ///
+    /// The leaf covers `localhost` and `127.0.0.1`. Pin the connection to
+    /// [`Self::addr`] and supply only this root for a positive trust test.
+    #[must_use]
+    pub fn root_der(&self) -> &[u8] {
+        &self.root
+    }
+
+    /// Queue a single-use step, returning its one-based connection number.
+    ///
+    /// # Errors
+    ///
+    /// Fails after shutdown or if the 128-connection or cumulative 16 MiB
+    /// script budget would be exceeded. Consuming a step never refunds its cost.
+    pub fn enqueue(&self, step: Step) -> Result<usize, MockError> {
+        self.control.enqueue(step)
+    }
+
+    /// Snapshot the ordered journal, including any active exchange.
+    #[must_use]
+    pub fn journal(&self) -> Journal {
+        self.control.snapshot()
+    }
+
+    /// Block until the worker reaches the specified pause.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid ID, a zero wait or one over 60 seconds, an expired
+    /// wait, or a completed or stopped exchange. Timeout does not release a pause.
+    pub fn wait_paused(&self, id: usize, at: Barrier, wait: Duration) -> Result<(), MockError> {
+        self.control.wait(id, Some(at), wait).map(|_| ())
+    }
+
+    /// Resume exactly one matching, currently paused exchange.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the exchange is not paused at this point. Releases cannot be banked.
+    pub fn release(&self, id: usize, at: Barrier) -> Result<(), MockError> {
+        self.control.release(id, at)
+    }
+
+    /// Block for a terminal event, including a failed or unscripted connection.
+    ///
+    /// # Errors
+    ///
+    /// Fails for an invalid ID, a zero wait or one over 60 seconds, an expired
+    /// wait, or shutdown before the connection was accepted.
+    pub fn wait_done(&self, id: usize, wait: Duration) -> Result<Event, MockError> {
+        self.control.wait(id, None, wait)
+    }
+
+    /// Interrupt the listener and active connection, join, and return final counts.
+    ///
+    /// # Errors
+    ///
+    /// Reports an accept or worker failure. Individual exchanges have their own
+    /// [`Outcome`] in the journal.
+    pub fn shutdown(mut self) -> Result<Journal, MockError> {
+        self.join()?;
+        Ok(self.journal())
+    }
+
+    fn join(&mut self) -> Result<(), MockError> {
+        // Closing the sole sender wakes both accept and an in-flight exchange.
+        self.stop.take();
+        if let Some(worker) = self.worker.take() {
+            worker.join().map_err(|_| MockError::Worker)??;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        let _ = self.join();
+    }
+}
+
+fn run(
+    version: TlsVersion,
+    control: &Control,
+    ready: mpsc::SyncSender<(SocketAddr, Vec<u8>)>,
+    mut stopped: oneshot::Receiver<()>,
+) -> Result<(), MockError> {
+    let (acceptor, root) = identity::generate(version)?;
+    let runtime = runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_| MockError::Startup)?;
+    runtime.block_on(async move {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|_| MockError::Startup)?;
+        let address = listener.local_addr().map_err(|_| MockError::Startup)?;
+        ready
+            .send((address, root))
+            .map_err(|_| MockError::Startup)?;
+        drop(ready);
+        for id in 1..=MAX_CONNECTIONS {
+            let (socket, peer) = tokio::select! {
+                biased;
+                _ = &mut stopped => break,
+                result = listener.accept() => result.map_err(|_| MockError::Worker)?,
+            };
+            if !peer.ip().is_loopback() {
+                return Err(MockError::Worker);
+            }
+            let step = control.begin(id);
+            let limit = step.as_ref().map_or(DEFAULT_TIMEOUT, |s| s.timeout);
+            // One deadline for all reads, writes, and barriers. Dropping this
+            // future also drops the socket. There is no detached connection task.
+            let outcome = tokio::select! {
+                biased;
+                _ = &mut stopped => Outcome::Stopped,
+                () = time::sleep(limit) => Outcome::TimedOut,
+                result = exchange(socket, &acceptor, control, step.as_ref()) => {
+                    result.err().unwrap_or(Outcome::Complete)
+                }
+            };
+            control.finish(outcome);
+            if outcome == Outcome::Stopped {
+                break;
+            }
+        }
+        Ok(())
+    })
+}
+
+async fn exchange(
+    mut socket: TcpStream,
+    acceptor: &TlsAcceptor,
+    control: &Control,
+    step: Option<&Step>,
+) -> Result<(), Outcome> {
+    if let Some(step) = step {
+        control.checkpoint(step, Barrier::BeforeHandshake).await?;
+    }
+    let (reader, writer) = socket.split();
+    let limited = io::join(reader.take(MAX_INBOUND_TLS), writer);
+    let mut tls = acceptor
+        .accept(limited)
+        .await
+        .map_err(|_| Outcome::TlsFailed)?;
+    let session = tls.get_ref().1;
+    control.update(|e| e.tls = identity::negotiated(session.protocol_version()));
+    if let Some(step) = step {
+        if !step.matches_sni(session.server_name()) {
+            return Err(Outcome::Mismatch);
+        }
+        control.checkpoint(step, Barrier::BeforeRequest).await?;
+    }
+    let matched = request::read(&mut tls, control, step).await?;
+    control.update(|e| e.request = true);
+    let step = step.ok_or(Outcome::Exhausted)?;
+    if !matched {
+        return Err(Outcome::Mismatch);
+    }
+    control.checkpoint(step, Barrier::BeforeEffect).await?;
+    control.update(|e| e.effect = step.effect);
+    control.checkpoint(step, Barrier::AfterEffect).await?;
+    respond(&mut tls, control, step).await
+}
+
+async fn respond(
+    tls: &mut (impl AsyncWrite + Unpin),
+    control: &Control,
+    step: &Step,
+) -> Result<(), Outcome> {
+    let mut written = 0_usize;
+    for (end, point) in step.writes() {
+        let bytes = step
+            .response
+            .get(written..end)
+            .ok_or(Outcome::InvalidScript)?;
+        for chunk in bytes.chunks(step.fragment_size) {
+            tls.write_all(chunk)
+                .await
+                .map_err(|_| Outcome::Disconnected)?;
+            tls.flush().await.map_err(|_| Outcome::Disconnected)?;
+            written = written
+                .checked_add(chunk.len())
+                .ok_or(Outcome::InvalidScript)?;
+            control.update(|event| {
+                event.response_bytes = written;
+                event.body_bytes = written.saturating_sub(step.head_len);
+            });
+        }
+        if let Some(at) = point {
+            control.checkpoint(step, at).await?;
+        }
+    }
+    if step.abrupt {
+        return Err(Outcome::Abrupt);
+    }
+    // Send close_notify for TLS 1.2 (RFC 5246 §7.2.1) or 1.3 (RFC 8446 §6.1).
+    tls.shutdown().await.map_err(|_| Outcome::Disconnected)
+}

@@ -30,10 +30,10 @@ finding.
 
 ## Scope and support
 
-Both crates are unpublished scaffolds. **There are no supported releases.** Reports about the
-current design, source tree, build process or mock isolation are welcome. Examples include an
-unapproved request, disclosure of sensitive data, a repeated operation after interruption or a limit
-bypass. See the [threat model](docs/design/12-security.md).
+Both crates are unpublished. **There are no supported releases.** Reports about the current design,
+source tree, build process or mock isolation are welcome. Examples include an unapproved request,
+disclosure of sensitive data, a repeated operation after interruption or a limit bypass. See the
+[threat model](docs/design/12-security.md).
 
 Maintainers review reports privately, reproduce findings with synthetic inputs and coordinate
 disclosure with the reporter. For a confirmed vulnerability, document the affected configurations,

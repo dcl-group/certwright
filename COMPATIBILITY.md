@@ -1,8 +1,7 @@
 # Compatibility
 
-Design target as of 2026-12-18. **No CA has been tested with certwright.** The workspace is a
-scaffold. A specification, announcement or independently checked test input cannot establish that
-the client works against a provider.
+Development status as of 2026-12-19. **No CA has been tested with certwright.** Local tests of a
+scripted peer do not establish interoperability with a provider.
 
 | Surface                                                  | Wire baseline                                                                                                                                                                                          | Client evidence |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
@@ -67,9 +66,9 @@ can return a pending order. Never infer a replacement from matching names. Verif
 echo before continuing. An alreadyRevoked response outside the initially recognized HTTP 400 form
 remains a typed problem. Record actual behavior per build.
 
-The current Cargo lockfile and workspace dependency checks cover two empty scaffolds. An
-[isolated feature study](docs/design/13-features-dependencies.md) informs the design. No algorithm,
-transport, dependency combination or provider has client runtime evidence.
+The [mock tests](dev/mock/tests/transport.rs) use ephemeral test roots and independent request
+decoding. They cover TLS versions, request matching, raw response faults and process interruption.
+The mock implements no account, order or certificate authorization logic.
 
 ## Provider evidence
 

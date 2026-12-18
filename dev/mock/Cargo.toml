@@ -1,6 +1,6 @@
 [package]
 name = "certwright-mock"
-description = "Unpublished scaffold for an offline ACME test server."
+description = "Scriptable loopback HTTPS peer for ACME client tests."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,14 @@ include = ["src/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
 
 [features]
 default = []
+
+[dependencies]
+httparse.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+zeroize.workspace = true
 
 [lints]
 workspace = true

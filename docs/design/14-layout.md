@@ -2,19 +2,19 @@
 
 The repository root holds the project README, dual licenses, release history, security process,
 compatibility table, testing instructions and CI. The Cargo workspace is under
-[dev/](../../dev/Cargo.toml). Its lockfile records only the two scaffold packages. Both packages
+[dev/](../../dev/Cargo.toml). Its lockfile covers the client and the test peer. Both packages
 inherit version, edition, MSRV, license, repository URL, publication guard and lints. Each has its
 own package README and licenses so extracted archives stand alone.
 
-| Location           | Responsibility                                                    |
-| ------------------ | ----------------------------------------------------------------- |
-| dev/certwright/src | Client library. Only the crate root exists today.                 |
-| dev/mock/src       | Independent test server scaffold. No production dependency on it. |
-| docs/design        | Numbered design, decisions and open questions                     |
-| docs/vectors       | Synthetic and published inputs with provenance                    |
-| docs/verification  | Per-release evidence                                              |
-| live               | Opt-in external checks                                            |
-| todo               | Active tasks only                                                 |
+| Location           | Responsibility                                                       |
+| ------------------ | -------------------------------------------------------------------- |
+| dev/certwright/src | Client facade, policy and exchange code.                             |
+| dev/mock/src       | Independent test server with no production dependency on the client. |
+| docs/design        | Numbered design, decisions and open questions                        |
+| docs/vectors       | Synthetic and published inputs with provenance                       |
+| docs/verification  | Per-release evidence                                                 |
+| live               | Opt-in external checks                                               |
+| todo               | Active tasks only                                                    |
 
 ## 14.1 Planned module boundaries
 
@@ -56,13 +56,14 @@ documents in tests.
 
 ## 14.3 Independent mock server
 
-Build a test-only library with a controller and explicit shutdown. A harness can host it in a
-separate loopback process so client termination leaves CA state and counters intact. No public
-listener, ambient trust, external DNS update or live key is required. Each test supplies a
-deterministic clock, isolated state, private loopback endpoints and synthetic TLS identities.
-Generate ephemeral roots and server keys in the harness, supply only the chosen test root to the
-client and rotate to an unrelated root for negative tests. Never publish a fixture key or install a
-system root.
+The test-only library provides a synchronous controller and explicit shutdown. See the
+[mock guide](../../dev/mock/README.md) for executable controls, resource limits and a first script.
+A harness can host it in a separate loopback process so client termination leaves CA state and
+counters intact. No public listener, ambient trust, external DNS update or live key is required.
+Each test supplies a deterministic clock, isolated state, private loopback endpoints and synthetic
+TLS identities. Generate ephemeral roots and server keys in the harness, supply only the chosen test
+root to the client and rotate to an unrelated root for negative tests. Never publish a fixture key
+or install a system root.
 
 | Controller operation                      | Observable effect                                                                                       |
 | ----------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -80,9 +81,11 @@ bounded raw-byte writer for split informational heads, conflicting framing in ei
 coalesced body bytes, truncation and early connection closure. A normalizing server framework cannot
 substitute for these cases.
 
-Evaluate Tokio, rustls with the same explicit AWS-LC provider, an independent request decoder and a
-reviewed test identity generator. Keep mock-only dependencies separate and subject the whole
-workspace to the same license and provider checks. Publish the mock as a separate crate only after
-two independent consumers exercise its controls and redaction and the maintainer authorizes the
+The first implementation uses Tokio, rustls with an explicit AWS-LC provider, httparse on the
+request side and rcgen for ephemeral test identities. Scripted effects are synthetic. ACME account
+state, JWS verification, nonce consumption and issuance remain future work. Keep mock-only
+dependencies separate and subject the whole workspace to the same license and provider checks.
+Publish the mock as a separate crate only after two independent consumers exercise its controls and
+redaction and the maintainer authorizes the
 [release](16-decisions.md#162-version-and-release-discipline). Shared versions do not require
 simultaneous publication.

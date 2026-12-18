@@ -10,6 +10,14 @@ rust-version = "1.99.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/dcl-group/certwright"
 
+[workspace.dependencies]
+httparse = { version = "1.10.1", default-features = false, features = ["std"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "zeroize"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+tokio = { version = "1.54.2", default-features = false, features = ["io-util", "net", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"

@@ -1,12 +1,12 @@
 # certwright
 
-An asynchronous ACME client for Rust, currently in design. Neither workspace crate implements
-protocol operations yet. There is no release to install.
+An asynchronous ACME client for Rust, under development. The client checks local policy and the
+independent test server can replay scripted HTTPS responses on loopback. There is no release to
+install.
 
 The workspace has two packages planned for separate publication on crates.io.
 [certwright](dev/certwright/README.md) is the client and [certwright-mock](dev/mock/README.md) is
-the independent test server. Applications will be able to use the client without installing the
-mock.
+the independent test server. Applications can use the client without installing the mock.
 
 The design targets applications that need to resume a certificate order after a restart. A scheduler
 must durably record each outbound attempt and save the order location before the client consumes the
@@ -35,6 +35,6 @@ registry that prevents account-key reuse in certificate requests.
 - [Changes](CHANGELOG.md)
 
 The Rust 2024 workspace under `dev/` contains `certwright` and `certwright-mock`. Run
-`cargo test --workspace --locked` from that directory to check the scaffold.
+`cargo test --workspace --locked` from that directory to run the local checks.
 
 Dual licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

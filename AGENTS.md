@@ -6,7 +6,7 @@ instructions and research stay out of public artifacts.
 
 ## Boundaries
 
-The design targets ACME for DNS identifiers. The workspace is a scaffold. The caller owns
+The design targets ACME for DNS identifiers. The workspace is under development. The caller owns
 persistence, authorization to send, account custody, DNS, CSR signing, trust decisions and
 scheduling. Keep the public crate and its examples independent of any product or DNS SDK. Read
 [the design](docs/design/README.md) before changing behavior. Treat planned capabilities as

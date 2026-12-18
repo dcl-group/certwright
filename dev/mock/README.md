@@ -1,19 +1,50 @@
 # certwright-mock
 
-Test-only Rust library in design. This is an empty scaffold. There is no runnable server yet.
+A scriptable loopback HTTPS peer for client tests. Queue exact responses, pause delivery at specific
+offsets and compare the server's counters with a client's journal. Each instance has a fresh test
+root, an ephemeral IPv4 loopback port and one joined worker. It serves one request per connection.
+Use a separate instance for each independent scenario.
 
-The planned controller starts an isolated loopback TLS server, scripts responses by operation and
-occurrence, and exposes barriers before and after CA effects. A harness may host it in a separate
-process to preserve CA state while the client restarts. A bounded raw writer will allow framing
-errors and truncated bodies that normal HTTP handlers cannot produce.
+## First script
 
-Compare safe request and effect counts with the client's own observations. Use synthetic accounts
-and ephemeral test roots. Never point the harness at a public CA or production DNS. A separate
-crates.io release is planned after the mock passes its own API and safety review.
+```rust
+use certwright_mock::{Barrier, MockServer, Step};
 
-Rust 2024, MSRV 1.99.0. The only feature set is an empty default. Version 0.1.0 is unpublished and
-has no API compatibility promise. The planned server exercises the client through its
-caller-supplied transport or a separate HTTPS connector. The controller design in
-`docs/design/14-layout.md` at the repository root is outside this crate archive.
+fn script() -> Result<MockServer, certwright_mock::MockError> {
+    let peer = MockServer::start()?;
+    let step = Step::new(
+        "GET", &peer.authority(), "/directory",
+        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 30\r\nContent-Length: 8\r\n\r\n",
+        b"ab",
+    )?.status(429)?.pause_at(Barrier::AfterHead)?.abrupt();
+    peer.enqueue(step)?;
+    Ok(peer)
+}
+```
+
+Pin the test client to `peer.addr()`, the original hostname and `peer.root_der()` for this instance.
+Drive it on a separate thread or in a child process. The synchronous controller can wait for
+`Barrier::AfterHead` on connection 1 with a finite timeout. Release the barrier to deliver two of
+the eight announced bytes and drop TLS abruptly. Check the client retained its hold, then compare
+its attempt count with `peer.shutdown()?.requests`. A server write does not prove a client read.
+
+## Limits and safety
+
+- The next accepted connection consumes the next queued step, including failed handshakes. Use
+  `start_with` to constrain tests to TLS 1.2 or 1.3. Never install a test root globally.
+- A step can match exact headers, SNI and body bytes, trigger one synthetic effect or break the
+  connection at a barrier. The server independently decodes requests and writes raw responses. The
+  supplied status and purpose are local scenario labels. No server routine validates an ACME
+  signature, issues a certificate or interprets a response for the client.
+- Use only synthetic inputs. The bounded journal contains counters and event categories. Controller
+  shutdown interrupts pending waits and joins the worker. Keep the controller outside a client
+  process that may be killed during a recovery test.
+- Each instance allows 128 connections and 16 MiB of scripts. Each reply is limited to 4 MiB.
+  Requests allow a 64 KiB head, 256 fields and a 1 MiB fixed-length body. Set an exchange timeout up
+  to 60 seconds. The default is 10 seconds.
+
+Rust 2024, MSRV 1.99.0. Building the explicit AWS-LC provider requires a native toolchain. This
+library is independent of the client. Version 0.1.0 is unpublished and carries no API compatibility
+promise.
 
 Licensed under MIT OR Apache-2.0.

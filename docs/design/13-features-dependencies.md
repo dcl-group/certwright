@@ -47,10 +47,10 @@ uses httparse internally. No second decoder operates on the response. See the
 The isolated dependency study compiled the candidate selections, including all features, on macOS
 arm64 with Rust 1.99.0 and 1.100.1. The all-feature HTTP variant added nine active normal/build
 packages compared with direct httparse 1.10.1, counting distinct versions across all targets. This
-comparison excludes the mock. The graph contained two syn versions. A lockfile entry for ring was
-inactive in the inspected normal and build features. Repeat the checks with the actual code. AWS-LC
-also requires native build tools. Check C compiler, assembler and any platform-specific CMake or
-bindgen requirements against the
+comparison excludes the mock. The study graph contained two syn versions. A lockfile entry for ring
+was inactive in the inspected normal and build features. Repeat the checks with the actual code.
+AWS-LC also requires native build tools. Check C compiler, assembler and any platform-specific CMake
+or bindgen requirements against the
 [pinned build guidance](https://github.com/aws/aws-lc-rs/blob/v1.20.0/README.md) before claiming
 target support.
 
@@ -59,12 +59,11 @@ target support.
 Use [cargo-deny](../../dev/deny.toml) with MIT and Apache-2.0 as the general allowlist.
 Version-specific exceptions cover ISC for the AWS-LC and certificate validation stack, BSD-3-Clause
 for native and constant-time dependencies, and Unicode-3.0 for the identifier and IDNA tables. The
-current workspace check covers only two empty packages. The version-specific exceptions apply to an
-isolated candidate graph. Before adoption review SPDX expressions, native source and prebuilt object
-provenance, build scripts and notices. Repeat on each bump. The reviewed aws-lc-sys expression
-permits MIT in its final alternative, so no additional MIT-0 exception is needed. When the first
-workspace dependency lands, remove unused study exceptions and set `unused-license-exception` to
-`deny`. The package check enforces this transition.
+workspace enforces version-specific exceptions against the active graph. Before adoption review SPDX
+expressions, native source and prebuilt object provenance, build scripts and notices. Repeat on each
+bump. The reviewed aws-lc-sys expression permits MIT in its final alternative, so no additional
+MIT-0 exception is needed. The workspace denies unused license exceptions. The package check
+enforces that policy.
 
 Reject ring, OpenSSL, native-tls and RustCrypto rsa. Fail on duplicate versions at the cryptography,
 DER and HTTP boundaries. Review other duplicates individually, including procedural macro tooling.

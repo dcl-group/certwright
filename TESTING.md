@@ -1,16 +1,17 @@
 # Checking the workspace
 
 For a quick check run `cargo test --manifest-path dev/Cargo.toml --workspace --locked` from the
-repository root. Run `node docs/vectors/check.mjs` for the separate
-[offline vectors](docs/vectors/README.md). See the separate
-[protocol gates](docs/design/15-testing.md).
+repository root. Run `node docs/vectors/check.mjs` for the
+[offline vectors](docs/vectors/README.md). Each [protocol gate](docs/design/15-testing.md) needs its
+own evidence.
 
 ## Local checks and CI
 
 Use rustup with Rust 1.99.0 (MSRV), stable and 1.100.1, Python 3.12 or newer, cargo-deny 0.20.2 and
 [Node.js](.node-version) with npm. Install Clippy and rustfmt on 1.100.1. Pin the strict lint and
 format toolchain so new stable lints enter through a reviewed update. Keep testing on rolling
-stable. From the root of a clean checkout run
+stable. The mock builds AWS-LC and needs a C compiler and native build tools. Its socket tests
+require IPv4 loopback access. From the root of a clean checkout run
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -42,10 +43,9 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    and all features. Keep the regular test command for doctests.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
-2. On the first workspace dependency, prune unused study exceptions and set the
-   [license gate](dev/deny.toml) to deny unused exceptions. As features land, check all targets and
-   run tests for each one alone with defaults disabled and the combined `https,mtc` selection when
-   both exist. Review new feature interactions separately.
+2. Enforce the [license gate](dev/deny.toml) against unused exceptions. As features land, check all
+   targets and run tests for each one alone with defaults disabled and the combined `https,mtc`
+   selection when both exist. Review new feature interactions separately.
 3. Check that both packages use the workspace repository URL. Build both locked packages. Inspect
    the archive allowlist, licenses, manifest, sources, generated lockfile and example targets.
    Verify that the repository URL and any publication guard survive packaging. Extract to a
