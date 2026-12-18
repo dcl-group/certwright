@@ -367,3 +367,50 @@ fn empty_link_targets_keep_the_effective_query_but_blank_locations_are_invalid()
         assert_eq!(head.help()[0].display_url(), Some(target.as_str()));
     }
 }
+
+#[test]
+fn index_diagnostics_preserve_independent_human_relations_only() {
+    // RFC 8288 §3.3, RFC 8555 §6.6 and 7.3.3 and design §4.2.
+    for (relations, index) in [
+        ("INDEX terms-of-service help", IndexStatus::Mismatch),
+        (
+            "help INDEX terms-of-service alternate",
+            IndexStatus::Ambiguous,
+        ),
+    ] {
+        let field = format!(r#"</docs/terms>; rel="{relations}""#);
+        let head = links(&[&field]);
+        assert_eq!(head.index(), index);
+        assert!(head.links().is_empty());
+        for human in [head.help(), head.terms_of_service_links()] {
+            assert_eq!(human.len(), 1);
+            assert_eq!(
+                human[0].display_url(),
+                Some("https://ca.example/docs/terms")
+            );
+        }
+    }
+    let head = links(&[r#"<%2e/path>; rel="index help""#, "<8>; rel=next"]);
+    assert_eq!(head.index(), IndexStatus::Invalid);
+    assert!(head.help().is_empty());
+    assert_eq!(head.links().len(), 1);
+}
+
+#[test]
+fn locally_unsafe_index_context_cannot_be_hidden_by_a_matching_index() {
+    let matched = "</directory>; rel=index";
+    for anchor in ["%2e%2e/subpath", "/a%2fb", "https://user@ca.example/"] {
+        let link = format!(r#"<https://other.example/>; rel="index help"; anchor="{anchor}""#);
+        for values in [[link.as_str(), matched], [matched, link.as_str()]] {
+            let head = links(&values);
+            assert_eq!(head.index(), IndexStatus::Invalid);
+            assert!(head.links().is_empty());
+            assert!(head.help().is_empty());
+        }
+    }
+    for other in ["/other", "#part", "urn:other", "http://ca.example/"] {
+        let link = format!(r#"<https://other.example/>; rel=index; anchor="{other}""#);
+        assert_eq!(links(&[&link, matched]).index(), IndexStatus::Match);
+        assert_eq!(links(&[&link]).index(), IndexStatus::Missing);
+    }
+}

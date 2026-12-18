@@ -150,11 +150,23 @@ impl List {
                 // RFC 8288 §3.2. A different or unsupported context cannot describe this
                 // response. Resolve a relative anchor independently of the link target.
                 let anchor = str::from_utf8(&anchor).map_err(|_| LinkStatus::Invalid)?;
-                UriReferenceStr::new(anchor).map_err(|_| LinkStatus::Invalid)?;
-                if context.target.resolve(anchor, context.limits).as_ref().ok()
-                    != Some(context.target)
+                let uri = UriReferenceStr::new(anchor).map_err(|_| LinkStatus::Invalid)?;
+                if uri.fragment_str().is_some()
+                    || uri
+                        .scheme_str()
+                        .is_some_and(|s| !s.eq_ignore_ascii_case("https"))
                 {
                     continue;
+                }
+                match context.target.resolve(anchor, context.limits) {
+                    Ok(target) if &target == context.target => {}
+                    Err(_) if parameters.relations.index => {
+                        // Reject unsafe context data without processing the target. An
+                        // independent matching index cannot erase this diagnostic.
+                        self.index(None, false, context);
+                        continue;
+                    }
+                    _ => continue,
                 }
             }
             self.record(raw, parameters.relations, context);
@@ -163,8 +175,12 @@ impl List {
 
     fn record(&mut self, raw: &[u8], rels: Relations, context: &Context<'_>) {
         if rels.index {
-            self.index(context.resolve(raw), !rels.resources.is_empty(), context);
-            return;
+            let target = context.resolve(raw);
+            let human = target.is_some() && (rels.help || rels.terms);
+            self.index(target, !rels.resources.is_empty(), context);
+            if !human {
+                return;
+            }
         }
         // RFC 8555 §§6.6 and 7.3.3. Human references are separate from resource links.
         if rels.help || rels.terms {
@@ -180,6 +196,10 @@ impl List {
             } else {
                 self.result.help.push(reference);
             }
+        }
+        // A combined index can supply independent human metadata, never a resource.
+        if rels.index {
+            return;
         }
         if rels.resources.is_empty() {
             if !rels.help && !rels.terms && !valid_reference(raw, context) {

@@ -82,3 +82,5 @@
   settlement check for durable observers.
 - Checked for a missing Tokio runtime before allocating a request. Preserved uncertainty when a
   transport fails in its first poll.
+- Preserved help and terms relations on valid index links. Distinguished unsafe anchors from
+  unrelated link contexts without authorizing any traversal.

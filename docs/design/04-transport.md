@@ -191,19 +191,23 @@ On a well-framed response for a non-directory ACME resource described in
 [RFC 8555 §7.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.1), check the `index` relation in
 the bounded [Link list](08-certificates.md#82-link-traversal). Resolve its target against the actual
 response URL and apply the [link context](https://www.rfc-editor.org/rfc/rfc8288#section-3.2) rules
-before comparison. Ignore a link with an unsupported anchor. Compare the exact validated absolute
-spelling with the configured directory, even for an allowed secondary origin. Do not fetch it.
+before comparison. Ignore a link describing another context, a fragment or an unsupported scheme.
+For an index with an HTTPS or relative anchor that fails local safety or size checks, record an
+invalid diagnostic and ignore the entire link value. Never treat it as unanchored. Compare the exact
+validated absolute spelling with the configured directory, even for an allowed secondary origin. Do
+not fetch it.
 
 Record one bounded diagnostic per head. Distinguish a match, absence, malformed or unsafe reference,
 distinct competing targets and a well-formed mismatch. Repeated identical references count once for
 comparison and separately toward the Link limit. Expose only the already known directory on a match.
-Keep foreign or invalid targets out of evidence. This diagnostic alone cannot fail a valid response,
-authorize a request, change the scope or replace the directory. Apply independent constraints on
-other relations. Never promote an index target into an actionable next, up or alternate link. A
-single link combining index with an actionable relation is ambiguous and grants no authority. Do not
-require an index on the directory itself. For the diagnostic, unsafe or malformed index data takes
-precedence over ambiguity, then mismatch. An otherwise well-formed HTTPS reference to another
-directory is a mismatch, even on a different host.
+Keep foreign or invalid targets out of index evidence. A valid target can independently provide
+inert `help` or `terms-of-service` metadata under [section 6](06-directory-accounts.md). This
+diagnostic alone cannot fail a valid response, authorize a request, change the scope or replace the
+directory. Apply independent constraints on other relations. Never promote an index target into an
+actionable next, up or alternate link. A single link combining index with an actionable relation is
+ambiguous and grants no authority. Do not require an index on the directory itself. For the
+diagnostic, unsafe or malformed index data takes precedence over ambiguity, then mismatch. An
+otherwise well-formed HTTPS reference to another directory is a mismatch, even on a different host.
 
 ### Address policy
 
