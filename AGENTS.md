@@ -39,3 +39,20 @@ Prettier and Rust with rustfmt. Preserve fixture bytes. Update design, compatibi
 changelog alongside changes to behavior. Keep task notes in todo/ only while open. Use small
 Conventional Commits and explicit paths. Do not publish, push, tag or use live accounts without
 specific authorization. Report untested behavior and unresolved assumptions explicitly.
+
+## Commit attribution
+
+Keep the maintainer's configured Git identity as author and committer. Verify both before the first
+commit in a checkout. Credit agents in the final trailer block, separated from the commit body by a
+blank line.
+
+- Every agent-created commit must credit the authoring agent. For Codex use
+  `Co-Authored-By: OpenAI Codex <noreply@openai.com>`. Add one `Co-Authored-By` line per distinct
+  contributor who wrote material included in that commit. Use established identities only.
+- Credit independent reviews of the included work with one `Reviewed-By: <reviewer name>` line per
+  reviewer. Use the recorded model name for an agent reviewer. If a review covered an earlier draft,
+  state that scope in the commit body. Review credit records participation without implying approval
+  of later edits.
+- Keep each credit specific to the commit. Deduplicate repeated contributions, omit unrelated
+  reviews and never invent email addresses. Recheck the trailers after an amend or squash with
+  `git log -1 --format=%B | git interpret-trailers --parse`.
