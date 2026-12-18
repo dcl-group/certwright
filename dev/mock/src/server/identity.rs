@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use rcgen::{
-    BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
+    BasicConstraints, CertificateParams, CertifiedIssuer, CustomExtension, DnType,
+    ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
 };
 use rustls::{
     ProtocolVersion, ServerConfig, SupportedProtocolVersion,
@@ -43,12 +43,26 @@ fn key_pair() -> Result<Zeroizing<KeyPair>, MockError> {
         .map_err(|_| MockError::Identity)
 }
 
-pub(super) fn generate(version: TlsVersion) -> Result<(TlsAcceptor, Vec<u8>), MockError> {
-    // RFC 5280 §§4.2.1.3, 4.2.1.9. Only the ephemeral root may sign a leaf.
+#[derive(Clone, Copy)]
+pub(super) enum Chain {
+    Direct,
+    Large,
+}
+
+fn authority(name: &str, path_len: u8) -> CertificateParams {
+    // RFC 5280 §§4.2.1.3, 4.2.1.9. Limit each issuer to the exact test path.
     let mut ca = CertificateParams::default();
-    ca.distinguished_name.push(DnType::CommonName, "Mock root");
-    ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    ca.distinguished_name.push(DnType::CommonName, name);
+    ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(path_len));
     ca.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    ca
+}
+
+pub(super) fn generate(
+    version: TlsVersion,
+    chain: Chain,
+) -> Result<(TlsAcceptor, Vec<u8>), MockError> {
+    let ca = authority("Mock root", u8::from(matches!(chain, Chain::Large)));
     let ca_key = key_pair()?;
     let issuer = CertifiedIssuer::self_signed(ca, &*ca_key).map_err(|_| MockError::Identity)?;
 
@@ -61,16 +75,41 @@ pub(super) fn generate(version: TlsVersion) -> Result<(TlsAcceptor, Vec<u8>), Mo
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     leaf.use_authority_key_identifier_extension = true;
     let leaf_key = key_pair()?;
-    let cert = leaf
-        .signed_by(&*leaf_key, &issuer)
-        .map_err(|_| MockError::Identity)?;
+    let certificates = match chain {
+        Chain::Direct => {
+            let cert = leaf
+                .signed_by(&*leaf_key, &issuer)
+                .map_err(|_| MockError::Identity)?;
+            vec![cert.into()]
+        }
+        Chain::Large => {
+            let mut intermediate = authority("Mock intermediate", 0);
+            // RFC 5280 §4.2 and RFC 5612 §2. Use the example enterprise number
+            // and a DER OCTET STRING containing exactly 32 KiB of zero octets.
+            let mut value = vec![0x04, 0x82, 0x80, 0x00];
+            value.resize(32_772, 0);
+            intermediate
+                .custom_extensions
+                .push(CustomExtension::from_oid_content(
+                    &[1, 3, 6, 1, 4, 1, 32473, 1],
+                    value,
+                ));
+            let key = key_pair()?;
+            let signer = CertifiedIssuer::signed_by(intermediate, &*key, &issuer)
+                .map_err(|_| MockError::Identity)?;
+            let cert = leaf
+                .signed_by(&*leaf_key, &signer)
+                .map_err(|_| MockError::Identity)?;
+            vec![cert.into(), signer.der().clone()]
+        }
+    };
 
     // Borrow rcgen's guarded PKCS #8 buffer instead of cloning private DER.
-    // Both guards wipe their serialized keys on every exit. The provider owns
+    // Key guards wipe their serialized copies on every exit. The provider owns
     // the live TLS signing key until the worker drops the acceptor.
     let key = PrivatePkcs8KeyDer::from(leaf_key.serialized_der());
     let signer = aws_lc_rs::sign::any_ecdsa_type(&key.into()).map_err(|_| MockError::Identity)?;
-    let certified = CertifiedKey::new(vec![cert.into()], signer);
+    let certified = CertifiedKey::new(certificates, signer);
     certified.keys_match().map_err(|_| MockError::Identity)?;
     let versions: &[&SupportedProtocolVersion] = match version {
         TlsVersion::Tls12 => &[&TLS12],

@@ -31,7 +31,9 @@ its attempt count with `peer.shutdown()?.requests`. A server write does not prov
 ## Limits and safety
 
 - The next accepted connection consumes the next queued step, including failed handshakes. Use
-  `start_with` to constrain tests to TLS 1.2 or 1.3. Never install a test root globally.
+  `start_with` to constrain tests to TLS 1.2 or 1.3. Use `start_with_large_chain` to exercise a
+  multi-record handshake with a valid intermediate larger than 32 KiB. Never install a test root
+  globally.
 - A step can match exact headers, SNI and body bytes, trigger one synthetic effect or break the
   connection at a barrier. The server independently decodes requests and writes raw responses. The
   supplied status and purpose are local scenario labels. No server routine validates an ACME

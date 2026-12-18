@@ -24,6 +24,7 @@ use tokio_rustls::TlsAcceptor;
 
 use control::Control;
 pub use control::{Event, Journal, Outcome};
+use identity::Chain;
 pub use identity::TlsVersion;
 pub use step::{Barrier, Step};
 
@@ -129,6 +130,22 @@ impl MockServer {
     ///
     /// Fails if worker startup, listener setup, allocation, or identity generation fails.
     pub fn start_with(version: TlsVersion) -> Result<Self, MockError> {
+        Self::launch(version, Chain::Direct)
+    }
+
+    /// Exercise handshake accounting with a valid intermediate larger than 32 KiB.
+    ///
+    /// The intermediate carries an inert, noncritical example extension. The fresh root
+    /// remains the only trust anchor. The client must charge all TLS records before HTTP.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same startup failures as [`Self::start_with`].
+    pub fn start_with_large_chain(version: TlsVersion) -> Result<Self, MockError> {
+        Self::launch(version, Chain::Large)
+    }
+
+    fn launch(version: TlsVersion, chain: Chain) -> Result<Self, MockError> {
         let control = Arc::new(Control::new()?);
         let shared = Arc::clone(&control);
         let (ready, started) = mpsc::sync_channel(1);
@@ -136,7 +153,7 @@ impl MockServer {
         let worker = thread::Builder::new()
             .name("mock-loopback".into())
             .spawn(move || {
-                let result = run(version, &shared, ready, stopped);
+                let result = run(version, chain, &shared, ready, stopped);
                 shared.close();
                 result
             })
@@ -256,11 +273,12 @@ impl Drop for MockServer {
 
 fn run(
     version: TlsVersion,
+    chain: Chain,
     control: &Control,
     ready: mpsc::SyncSender<(SocketAddr, Vec<u8>)>,
     mut stopped: oneshot::Receiver<()>,
 ) -> Result<(), MockError> {
-    let (acceptor, root) = identity::generate(version)?;
+    let (acceptor, root) = identity::generate(version, chain)?;
     let runtime = runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()

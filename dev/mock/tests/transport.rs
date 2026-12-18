@@ -621,3 +621,22 @@ fn killing_a_separate_client_preserves_effect_and_peer() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn a_large_intermediate_uses_multiple_tls_records_with_explicit_trust() -> TestResult {
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with_large_chain(version)?;
+        let id = peer.enqueue(ordinary()?)?;
+        let tls = send(&peer, GET)?;
+        let certificates = tls.conn.peer_certificates().unwrap();
+        assert_eq!(certificates.len(), 2);
+        assert!(certificates[1].len() > 32_768);
+        assert_eq!(receive(tls)?, [OK, b"{}"].concat());
+        let event = peer.wait_done(id, WAIT)?;
+        assert_eq!(
+            (event.tls, event.outcome),
+            (Some(version), Outcome::Complete)
+        );
+    }
+    Ok(())
+}

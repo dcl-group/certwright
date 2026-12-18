@@ -36,3 +36,4 @@
   the packaged client. CI checks the locked graph and a fresh MSRV resolution.
 - Added exact HTTPS target validation, per-purpose origin and address authorization, bounded
   single-resolution plans and checks on the actual peer before TLS.
+- Added a large intermediate certificate scenario for multi-record TLS handshake accounting.
