@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Set up a Rust 2024 workspace. Version 0.1.0 is an unpublished scaffold with no API compatibility
-  promise. Select the first public version at release review.
+- Set up a Rust 2024 workspace. Version 0.1.0 is unpublished with no API compatibility promise.
+  Select the first public version at release review.
 - Set the shared GitHub repository in both manifests. Planned separate crates.io releases for the
   client and the mock. Publication remains disabled for both packages.
 - Prepared a shared private vulnerability report form and checks for reporter access and maintainer
@@ -27,5 +27,6 @@
 - Distinguished registry conflicts, deferrals and outages. Specified CSR name comparison,
   registration contact omission, the storage allowance for large orders and authenticated recovery
   of original certificate representations.
-- Added reference vectors, dependency policy and Linux CI checks for the design and scaffold. No
-  ACME operation, CA integration or TLS connector is implemented.
+- Added reference vectors, dependency policy and Linux CI checks for the design and workspace.
+- Added checked operation, journal, attempt and provider IDs, bounded correlation values, resource
+  ceilings, product identification and redacted adapter errors.

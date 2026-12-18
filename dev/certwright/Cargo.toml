@@ -1,6 +1,6 @@
 [package]
 name = "certwright"
-description = "Unpublished scaffold for an asynchronous Rust ACME client for DNS identifiers."
+description = "Asynchronous ACME client for DNS identifiers."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 readme = "README.md"
-# Keep future offline examples in the package allowlist. None ship in the scaffold.
+# Integration tests are repository-only. Package standalone examples.
 include = ["src/**", "examples/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
 
 [features]

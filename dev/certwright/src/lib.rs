@@ -1,3 +1,10 @@
-//! Planned asynchronous ACME client for DNS identifiers.
+//! An asynchronous ACME client for DNS identifiers.
 //!
-//! Design preview. This crate has no protocol implementation or public API yet.
+//! The initial API checks local policy before any exchange. All network and persistence
+//! capabilities are explicit. The API is under development.
+
+mod core_types;
+mod identity;
+
+pub use core_types::*;
+pub use identity::*;

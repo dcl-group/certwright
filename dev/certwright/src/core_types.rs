@@ -1,0 +1,439 @@
+//! Checked local identities, resource ceilings and independent outcome categories.
+
+use std::{error::Error, fmt, sync::Arc, time::Duration};
+
+// Keep opaque local identifiers and scheduling policy out of nested diagnostics (§12.3).
+macro_rules! redacted_debug {
+    ($name:ident) => {
+        impl fmt::Debug for $name {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                out.write_str(concat!(stringify!($name), " { .. }"))
+            }
+        }
+    };
+}
+
+macro_rules! identifier {
+    ($name:ident, $description:literal) => {
+        #[doc = $description]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name([u8; 16]);
+
+        impl $name {
+            /// Checks a local identifier. The assigning authority must enforce uniqueness.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`IdError`] for the reserved all-zero placeholder.
+            pub fn new(bytes: [u8; 16]) -> Result<Self, IdError> {
+                if bytes == [0; 16] {
+                    return Err(IdError);
+                }
+                Ok(Self(bytes))
+            }
+
+            /// Borrows the exact local bytes for explicit comparison or protected storage.
+            #[must_use]
+            pub const fn as_bytes(&self) -> &[u8; 16] {
+                &self.0
+            }
+        }
+
+        redacted_debug!($name);
+    };
+}
+
+// Design §§3.1 and 10.1. None of these identifiers appears on the ACME wire.
+identifier!(
+    ProviderId,
+    "Caller identity for a provider across configuration generations."
+);
+identifier!(
+    OperationId,
+    "Stable caller identifier for one logical intent."
+);
+identifier!(
+    JournalId,
+    "Stable namespace of an observer journal, including after recovery."
+);
+identifier!(
+    AttemptId,
+    "One allocation within a journal. Pair with [`JournalId`] across stores."
+);
+
+/// A reserved local identifier was supplied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct IdError;
+
+impl fmt::Display for IdError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("the all-zero identifier is reserved")
+    }
+}
+
+impl Error for IdError {}
+
+/// An opaque caller value. Retrieve it explicitly only for a trusted correlation sink.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CorrelationToken(Arc<str>);
+
+redacted_debug!(CorrelationToken);
+
+impl CorrelationToken {
+    /// Validates and copies 1–64 ASCII letters, digits or `._:-` (design §12.4).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CorrelationError`] for a disallowed byte or length.
+    pub fn new(value: &str) -> Result<Self, CorrelationError> {
+        if !(1..=64).contains(&value.len())
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+        {
+            return Err(CorrelationError);
+        }
+        Ok(Self(Arc::from(value)))
+    }
+
+    /// Borrows the original value, which may be sensitive even after syntax validation.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Correlation input failed the local syntax or length check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CorrelationError;
+
+impl fmt::Display for CorrelationError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("use 1–64 ASCII letters, digits or ._:- for correlation")
+    }
+}
+
+impl Error for CorrelationError {}
+
+// Local scheduling limits only. Remote Retry-After evidence follows design §4.4.
+pub(crate) const MAX_INTERVAL: Duration = Duration::from_secs(u32::MAX as u64);
+
+/// A temporary admission delay. Reconsider the intent with a fresh attempt after this interval.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Deferral(Duration);
+
+redacted_debug!(Deferral);
+
+impl Deferral {
+    /// Checks a local delay without disclosing scheduling policy in diagnostics.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeferralError`] for zero or more than [`u32::MAX`] seconds.
+    pub fn new(delay: Duration) -> Result<Self, DeferralError> {
+        if delay.is_zero() || delay > MAX_INTERVAL {
+            return Err(DeferralError);
+        }
+        Ok(Self(delay))
+    }
+
+    /// Returns the delay for explicit use by the caller's scheduler.
+    #[must_use]
+    pub const fn delay(&self) -> Duration {
+        self.0
+    }
+}
+
+/// A local deferral lies outside the supported interval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DeferralError;
+
+impl fmt::Display for DeferralError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("the deferral must be positive and at most 4294967295 seconds")
+    }
+}
+
+impl Error for DeferralError {}
+
+/// Furthest established observation for the decisive attempt (design §3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Stage {
+    /// Local checks, possibly before any allocation.
+    Local,
+    /// The observer assigned an attempt ID.
+    Allocated,
+    /// The observer granted a single-use permit.
+    Admitted,
+    /// The observer recorded dispatch and charged the attempt.
+    Dispatched,
+    /// Transport handoff allowed a request write.
+    PossibleWrite,
+    /// A final response head was observed, possibly with refused framing.
+    Headers,
+    /// The complete representation arrived within the grant.
+    BodyComplete,
+    /// The representation passed the operation's validation checks.
+    Validated,
+}
+
+/// Effect of the requested mutation, independent of [`Stage`] and [`FailureKind`] (design §3.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Certainty {
+    /// A pure read has no mutation to settle.
+    NotApplicable,
+    /// Evidence rules out a write, including any required no-handoff settlement.
+    Unsent,
+    /// A possible effect remains unresolved.
+    Unknown,
+    /// A definitive rejection applies to this attempt.
+    Rejected,
+    /// Validated evidence establishes the requested effect.
+    Confirmed,
+}
+
+/// A bounded reason for failure. Consult stage, effect and evidence before deciding what to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FailureKind {
+    /// A local argument or deadline domain was invalid.
+    InvalidInput,
+    /// A required capability is unavailable.
+    Unsupported,
+    /// The active policy denied the operation.
+    PolicyDenied,
+    /// The observer requested a delay before a fresh admission.
+    Deferred(Deferral),
+    /// A permit expired before dispatch.
+    PermitExpired,
+    /// A required budget was exhausted.
+    BudgetExhausted,
+    /// Cooperative cancellation was observed.
+    Cancelled,
+    /// A deadline elapsed.
+    Deadline,
+    /// Transport failed without a usable response.
+    Transport,
+    /// Observer work failed or its acknowledgment is uncertain.
+    Observer,
+    /// A response violated protocol, framing or resource limits.
+    InvalidResponse,
+    /// An identity or binding failed validation.
+    BindingMismatch,
+    /// A validated ACME problem was returned.
+    Acme,
+    /// A rate limit was observed.
+    RateLimited,
+    /// The remote service is unavailable.
+    Unavailable,
+}
+
+/// An invalid resource limit, timeout or HTTP allowance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LimitsError {
+    /// A timeout is zero, too large or inconsistent with the exchange timeout.
+    Timeout,
+    /// The requested slot count is outside 1–64.
+    Concurrency,
+    /// A ceiling is zero or would raise an active limit.
+    Ceiling,
+    /// A body grant is zero or exceeds the active response limits.
+    BodyGrant,
+    /// The resulting byte allowance is unrepresentable.
+    Overflow,
+}
+
+impl fmt::Display for LimitsError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Timeout => "use positive timeouts with connect ≤ exchange ≤ 4294967295 seconds",
+            Self::Concurrency => "use 1–64 concurrent exchanges",
+            Self::Ceiling => "use a positive value within the current ceiling",
+            Self::BodyGrant => "use a positive grant within the response budget",
+            Self::Overflow => "the byte allowance cannot be represented",
+        })
+    }
+}
+
+impl Error for LimitsError {}
+
+// One declaration per §4.3 ceiling keeps the defaults, accessors and checks together.
+macro_rules! define_limits {
+    ($( $name:ident, $setter:ident, $max:literal, $description:literal; )+) => {
+        /// Checked per-client ceilings and timeouts (design §§2.1 and 4.3).
+        ///
+        /// Start with [`Self::new`]. Lower each positive ceiling as needed. Concurrency is
+        /// independently configurable. When several limits apply, enforce all of them.
+        ///
+        /// ```
+        /// use std::time::Duration;
+        /// use certwright::{Limits, LimitsError};
+        ///
+        /// let limits = Limits::new(Duration::from_secs(3), Duration::from_secs(10))?
+        ///     .with_concurrency(1)?
+        ///     .with_directory_body_bytes(32_768)?;
+        /// assert_eq!(limits.directory_body_bytes(), 32_768);
+        /// # Ok::<(), LimitsError>(())
+        /// ```
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct Limits {
+            connect_timeout: Duration,
+            exchange_timeout: Duration,
+            concurrency: usize,
+            $($name: usize,)+
+        }
+
+        impl Limits {
+            /// Starts with the profile ceilings and four concurrent exchanges.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`LimitsError::Timeout`] unless both intervals are positive, connect is
+            /// at most exchange and exchange is at most [`u32::MAX`] seconds.
+            pub fn new(
+                connect_timeout: Duration,
+                exchange_timeout: Duration,
+            ) -> Result<Self, LimitsError> {
+                if connect_timeout.is_zero()
+                    || connect_timeout > exchange_timeout
+                    || exchange_timeout > MAX_INTERVAL
+                {
+                    return Err(LimitsError::Timeout);
+                }
+                Ok(Self {
+                    connect_timeout,
+                    exchange_timeout,
+                    concurrency: 4,
+                    $($name: $max,)+
+                })
+            }
+
+            $(
+                #[doc = concat!($description, " Defaults to ", stringify!($max), ".")]
+                #[must_use]
+                pub const fn $name(&self) -> usize {
+                    self.$name
+                }
+
+                #[doc = concat!("Sets the ceiling for [`Self::", stringify!($name), "`].")]
+                ///
+                /// # Errors
+                ///
+                /// Returns [`LimitsError::Ceiling`] for zero or an increase.
+                pub fn $setter(mut self, value: usize) -> Result<Self, LimitsError> {
+                    if value == 0 || value > self.$name {
+                        return Err(LimitsError::Ceiling);
+                    }
+                    self.$name = value;
+                    Ok(self)
+                }
+            )+
+        }
+    };
+}
+
+define_limits! {
+    directory_url_bytes, with_directory_url_bytes, 512, "Bytes in the directory URL.";
+    directory_body_bytes, with_directory_body_bytes, 65_536, "Decoded directory body bytes.";
+    url_bytes, with_url_bytes, 8_192, "Bytes in other URLs, including resolved references.";
+    request_body_bytes, with_request_body_bytes, 1_048_576, "Serialized request body bytes.";
+    body_bytes, with_body_bytes, 1_048_576, "Decoded bytes in other response bodies.";
+    header_bytes, with_header_bytes, 65_536, "Aggregate bytes across all response heads.";
+    links, with_links, 32, "Link values per response.";
+    addresses, with_addresses, 32, "Combined address candidates in one resolution.";
+    connect_attempts, with_connect_attempts, 4, "Distinct connection attempts per exchange.";
+    informational_responses, with_informational_responses, 4, "Informational heads per exchange.";
+    header_fields, with_header_fields, 256, "Field occurrences across all response heads.";
+    pre_ack_read_bytes, with_pre_ack_read_bytes, 8_192, "Plaintext bytes per read before acknowledgment.";
+    profiles, with_profiles, 128, "Profiles in a directory.";
+    profile_name_bytes, with_profile_name_bytes, 256, "UTF-8 bytes in a decoded profile name.";
+    profile_descriptor_bytes, with_profile_descriptor_bytes, 4_096, "Bytes in a profile descriptor.";
+    caa_identities, with_caa_identities, 128, "CAA identities in a directory.";
+    problem_type_bytes, with_problem_type_bytes, 2_048, "Bytes in a problem type.";
+    problem_title_bytes, with_problem_title_bytes, 1_024, "Bytes in a problem title.";
+    problem_detail_bytes, with_problem_detail_bytes, 4_096, "Bytes in a problem detail.";
+    problem_instance_bytes, with_problem_instance_bytes, 8_192, "Bytes in a problem instance.";
+    subproblems, with_subproblems, 64, "Subproblems in one problem.";
+    json_depth, with_json_depth, 32, "JSON container depth, counting the root as one.";
+    json_values, with_json_values, 32_768, "Total JSON values in one document.";
+    json_members, with_json_members, 1_024, "Members in any one JSON object.";
+    json_key_bytes, with_json_key_bytes, 1_024, "Decoded bytes in a JSON key.";
+    json_total_key_bytes, with_json_total_key_bytes, 131_072, "Total decoded key bytes in one document.";
+}
+
+impl Limits {
+    /// Maximum time for all connection attempts together.
+    #[must_use]
+    pub const fn connect_timeout(&self) -> Duration {
+        self.connect_timeout
+    }
+
+    /// Maximum time for a single exchange, also subject to the operation deadline.
+    #[must_use]
+    pub const fn exchange_timeout(&self) -> Duration {
+        self.exchange_timeout
+    }
+
+    /// Number of exchange slots shared by one client.
+    #[must_use]
+    pub const fn concurrency(&self) -> usize {
+        self.concurrency
+    }
+
+    /// Configures the number of concurrent exchanges independently of the resource ceilings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LimitsError::Concurrency`] outside the inclusive range 1–64.
+    pub fn with_concurrency(mut self, slots: usize) -> Result<Self, LimitsError> {
+        if !(1..=64).contains(&slots) {
+            return Err(LimitsError::Concurrency);
+        }
+        self.concurrency = slots;
+        Ok(self)
+    }
+
+    /// Total HTTP/1 plaintext credit since connection start, including framing (design §4.3).
+    ///
+    /// Pass `None` before acknowledgment and for bodyless responses. For a permitted body,
+    /// supply the smaller of the purpose-specific limit and the dispatch grant. Keep enforcing
+    /// that body cap independently. Never reset the cumulative counter when raising credit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LimitsError::BodyGrant`] for zero or a grant exceeding both response limits,
+    /// or [`LimitsError::Overflow`] on arithmetic overflow.
+    pub fn plaintext_bytes(&self, body: Option<usize>) -> Result<usize, LimitsError> {
+        let Some(grant) = body else {
+            return Ok(self.header_bytes);
+        };
+        if grant == 0 || grant > self.body_bytes.max(self.directory_body_bytes) {
+            return Err(LimitsError::BodyGrant);
+        }
+        self.header_bytes
+            .checked_add(grant)
+            .and_then(|total| total.checked_add(65_536))
+            .ok_or(LimitsError::Overflow)
+    }
+
+    /// Total inbound TLS credit, including handshake bytes (design §4.3).
+    ///
+    /// Use the same body grant and accounting phases as [`Self::plaintext_bytes`].
+    ///
+    /// # Errors
+    ///
+    /// Propagates invalid grant and overflow errors from the plaintext calculation and
+    /// returns [`LimitsError::Overflow`] if the TLS calculation overflows.
+    pub fn tls_bytes(&self, body: Option<usize>) -> Result<usize, LimitsError> {
+        self.plaintext_bytes(body)?
+            .checked_mul(2)
+            .and_then(|total| total.checked_add(262_144))
+            .ok_or(LimitsError::Overflow)
+    }
+}

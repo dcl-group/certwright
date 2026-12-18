@@ -1,7 +1,8 @@
 # certwright
 
-Design preview of an asynchronous Rust ACME client for DNS identifiers. The current package is an
-empty scaffold without public operations. It cannot issue, renew or revoke certificates.
+An asynchronous Rust ACME client for DNS identifiers, under development. The first public types
+check resource limits, identifiers and HTTP product names. The client cannot issue, renew or revoke
+certificates.
 
 ## Planned use
 

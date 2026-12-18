@@ -1,9 +1,9 @@
 # Checking the workspace
 
-For a quick scaffold check run `cargo test --manifest-path dev/Cargo.toml --workspace --locked` from
-the repository root. No Rust tests, runnable examples or optional features exist yet. Run
-`node docs/vectors/check.mjs` for the separate [offline vectors](docs/vectors/README.md). A green
-scaffold job does not meet the [protocol gates](docs/design/15-testing.md).
+For a quick check run `cargo test --manifest-path dev/Cargo.toml --workspace --locked` from the
+repository root. Run `node docs/vectors/check.mjs` for the separate
+[offline vectors](docs/vectors/README.md). See the separate
+[protocol gates](docs/design/15-testing.md).
 
 ## Local checks and CI
 
