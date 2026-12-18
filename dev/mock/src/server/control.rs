@@ -103,6 +103,8 @@ struct State {
 pub(super) struct Control {
     state: Mutex<State>,
     changed: Condvar,
+    #[cfg(test)]
+    pub(super) listener: std::sync::OnceLock<std::sync::Weak<tokio::net::TcpListener>>,
 }
 
 impl Control {
@@ -126,6 +128,8 @@ impl Control {
         Ok(Self {
             state: Mutex::new(state),
             changed: Condvar::new(),
+            #[cfg(test)]
+            listener: std::sync::OnceLock::new(),
         })
     }
 

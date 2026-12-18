@@ -288,6 +288,15 @@ fn run(
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|_| MockError::Startup)?;
+        #[cfg(test)]
+        let listener = {
+            let listener = Arc::new(listener);
+            control
+                .listener
+                .set(Arc::downgrade(&listener))
+                .map_err(|_| MockError::Startup)?;
+            listener
+        };
         let address = listener.local_addr().map_err(|_| MockError::Startup)?;
         ready
             .send((address, root))
@@ -391,4 +400,31 @@ async fn respond(
     }
     // Send close_notify for TLS 1.2 (RFC 5246 §7.2.1) or 1.3 (RFC 8446 §6.1).
     tls.shutdown().await.map_err(|_| Outcome::Disconnected)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{MockError, MockServer};
+
+    #[test]
+    fn shutdown_and_drop_release_the_original_listener_and_worker() -> Result<(), MockError> {
+        // A new listener may already own the ephemeral port when a reconnect is attempted.
+        // Observe the actual listener object and the last worker-owned control reference.
+        for explicit in [true, false] {
+            let server = MockServer::start()?;
+            let listener = server.control.listener.get().unwrap().clone();
+            let control = Arc::downgrade(&server.control);
+            assert!(listener.upgrade().is_some());
+            if explicit {
+                server.shutdown()?;
+            } else {
+                drop(server);
+            }
+            assert!(listener.upgrade().is_none());
+            assert!(control.upgrade().is_none());
+        }
+        Ok(())
+    }
 }
