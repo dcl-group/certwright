@@ -93,11 +93,12 @@ cooperative cancellation cannot interrupt its commit. Use a separate finite call
 timeout. Stop new network work at the operation deadline. If cancellation arrives during a commit,
 await its bounded outcome, record known facts and stop before additional I/O. If the head or a
 decisive body fact is already available, acknowledge it even on this exit. Cancellation cannot undo
-a write. A definitive refusal before allocation yields to a concurrent stop. An uncertain allocation
-remains an observer failure. After a ready read, retain delivered facts and recheck the exchange
-deadline before returning success. A complete late body can establish an effect or a hold but cannot
-publish a fresh directory. A longer internal interval never overflows or extends an existing
-representable outer deadline.
+a write. A ready result from a poll already in progress is evidence. A wake alone is not. Never poll
+network work again to see what might be ready after a stop. A definitive refusal before allocation
+yields to a concurrent stop. An uncertain allocation remains an observer failure. After a ready
+read, retain delivered facts and recheck the exchange deadline before returning success. A complete
+late body can establish an effect or a hold but cannot publish a fresh directory. A longer internal
+interval never overflows or extends an existing representable outer deadline.
 
 Drop, process death or a commit timeout can still lose an acknowledgment. Recover by attempt ID,
 preserve holds and uncertain charges, and fence late workers. Never depend on an async destructor.

@@ -26,8 +26,9 @@ const MAX_OPERATIONS: usize = 1_024;
 /// up to 1,024 operations. It never evicts a debit to make room. It allows overlapping reads,
 /// remembers each attempt and fences an abandoned dispatch before another attempt can proceed.
 ///
-/// Valid holds use the client's monotonic clock. Missing or unusable advice and unresolved
-/// dispatches block the scope until operator review. There is no automatic reset. This observer
+/// Valid holds use the client's monotonic clock. Missing or unusable advice, unresolved
+/// dispatches and stops that can hide a body-only hold block the scope until operator review.
+/// There is no automatic reset. This observer
 /// cannot provide evidence across process loss or authorize a retry. Use a durable application
 /// journal for recovery or for budgets that span clients.
 ///
@@ -308,7 +309,7 @@ impl VolatileObserver {
         };
         row.live = Weak::new();
         if settlement.failure() == Some(FailureKind::Observer)
-            || (attempt.handed_off() && !attempt.headers_recorded)
+            || settlement.may_have_lost_hold()
             || attempt.status != row.head.map(|(_, status)| status)
             || attempt.body_limit_recorded != row.body_hold
         {

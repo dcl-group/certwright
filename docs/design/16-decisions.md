@@ -61,6 +61,13 @@ independent of Tokio.
 [Document the runtime preconditions](13-features-dependencies.md#132-candidates-for-the-first-implementation)
 alongside the bundled adapters.
 
+A task wake cannot certify which response bytes are ready. Polling a generic transport again after a
+stop could start more I/O. Preserve results already delivered and flag an interrupted problem body
+at settlement. A durable observer must handle the
+[possible missing hold](10-recovery.md#102-crash-boundaries) before admitting more work. The
+volatile implementation blocks the affected scope. This can delay a harmless request when a body
+never arrived.
+
 The exchange wrapper owns the transport until header observation finishes. Granting body access is a
 separate decision. Tying the socket to an optional grant could release a bodyless connection before
 the journal acknowledged its status. The bundled connector uses

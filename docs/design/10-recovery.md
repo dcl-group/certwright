@@ -303,6 +303,13 @@ asynchronous cleanup during drop. If a hold may have been lost, apply a finite p
 caller-supplied minimum deferral from recovery time or block until a trusted operator resolves the
 uncertainty.
 
+Check `Settlement::may_have_lost_hold`. Cancellation or expiry can win before the next body poll,
+even if the body and stop woke the same task. On an accepted error head compatible with problem
+JSON, an interrupted body can hide a [body-only limit](04-transport.md#44-time-and-retries). Block
+the scope or apply the recovery floor. Preserve any stronger existing hold. A 429 or 503 already
+requires a header hold. An interrupted directory 200 cannot establish a body-only limit. Do not
+report an unobserved problem or grant a late poll to the transport.
+
 Retain the maximum applicable hold deadline. Commit a body-only rate limit through
 `observe(BodyLimit)` before returning failure. A hard stop before acknowledgment preserves dispatch
 uncertainty, without guaranteeing recovery of unseen advice. Before an automatic badNonce retry,

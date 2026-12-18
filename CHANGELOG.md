@@ -78,3 +78,5 @@
   package on both toolchains.
 - Retained accepted connections through the header acknowledgment even for a bodyless or oversized
   response. Kept their read grants closed.
+- Blocked the volatile scope when a stop can conceal a body-only rate limit. Added an explicit
+  settlement check for durable observers.

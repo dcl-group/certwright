@@ -844,3 +844,91 @@ fn an_immediately_woken_worker_sees_the_abandoned_debit_during_drop() {
     );
     assert_eq!(script.counts(), (1, 1));
 }
+
+#[test]
+fn stopping_as_a_problem_becomes_ready_fences_an_unobserved_hold() {
+    struct Stop<'a>(&'a AtomicBool);
+
+    impl certwright::CancelSignal for Stop<'_> {
+        fn is_cancelled(&self) -> bool {
+            self.0.load(SeqCst)
+        }
+
+        // The script's shared release wakes the body and cancellation together.
+        fn poll_cancelled(&self, _: &mut Context<'_>) -> Poll<()> {
+            if self.is_cancelled() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    for cancel in [false, true] {
+        for status in [200, 403, 429, 503] {
+            let script = Script::default();
+            let reply = if status == 200 {
+                Reply::OK
+            } else {
+                Reply::limit(status, Some(b"20"))
+            };
+            script.push(Reply {
+                pause: Pause::Body,
+                ..reply
+            });
+            script.push(Reply::OK);
+            let f = volatile(&script, 1);
+            let stopped = AtomicBool::new(false);
+            let op = OperationContext {
+                scope: f.scope(),
+                operation: OperationId::new([1; 16]).unwrap(),
+                correlation: &CorrelationToken::new(MARKER).unwrap(),
+                deadline: f.deadline_after(SECOND).unwrap(),
+                cancellation: &Stop(&stopped),
+                attempt_limit: 1,
+                commit_timeout: SECOND,
+            };
+            let mut work = pin!(f.directory(&op, f.scope().directory()));
+            assert!(poll(work.as_mut()).is_pending());
+            assert_eq!(script.counts(), (1, 1));
+            if cancel {
+                stopped.store(true, SeqCst);
+            } else {
+                script.now.store(1, SeqCst);
+            }
+            script.release();
+            let err = drive(work).unwrap_err();
+            assert_eq!(
+                err.kind,
+                if cancel {
+                    FailureKind::Cancelled
+                } else {
+                    FailureKind::Deadline
+                }
+            );
+            let attempt = err.evidence.decisive_attempt().unwrap();
+            assert!(attempt.headers_recorded && attempt.settled);
+            assert!(!attempt.body_limit_recorded);
+            assert_eq!(attempt.body_bytes, None);
+            assert!(err.problem.is_none());
+            let next = drive(fetch(&f, 2));
+            match status {
+                200 => {
+                    assert!(next.is_ok());
+                    assert_eq!(script.counts(), (2, 2));
+                }
+                403 => {
+                    assert_eq!(next.unwrap_err().kind, FailureKind::PolicyDenied);
+                    assert_eq!(script.counts(), (1, 1));
+                }
+                _ => {
+                    assert_eq!(
+                        next.unwrap_err().kind,
+                        deferred(if cancel { 20 } else { 19 })
+                    );
+                    assert_eq!(script.counts(), (1, 1));
+                }
+            }
+        }
+    }
+}

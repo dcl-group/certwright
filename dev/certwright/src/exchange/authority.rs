@@ -624,6 +624,33 @@ impl Settlement<'_> {
         self.body_limit
     }
 
+    /// Whether this attempt can conceal an unacknowledged hold.
+    ///
+    /// Reconcile the journal, block the scope or apply a positive recovery deferral before
+    /// further work. An interrupted read can hide a body-only rate limit. Do not fabricate
+    /// a problem or infer a delay from unread bytes. A false result never waives a hold
+    /// already required by a header or body observation.
+    #[must_use]
+    pub fn may_have_lost_hold(&self) -> bool {
+        let attempt = self.attempt;
+        if !attempt.handed_off() {
+            return false;
+        }
+        if !attempt.headers_recorded || self.failure == Some(FailureKind::Observer) {
+            return true;
+        }
+        // RFC 8555 §6.6 and design §10.2. A 429 or 503 already required a header hold.
+        matches!(
+            self.failure,
+            Some(FailureKind::Cancelled | FailureKind::Deadline)
+        ) && self.plan.method() != Method::Head
+            && attempt.body_bytes.is_none()
+            && matches!(attempt.metadata.as_ref(), Some(Receipt::Headers(head))
+                if (400..=599).contains(&head.status())
+                && !matches!(head.status(), 429 | 503)
+                && head.info().accepts_problem())
+    }
+
     /// Why the operation stopped, if known before settlement began.
     #[must_use]
     pub fn failure(&self) -> Option<FailureKind> {
