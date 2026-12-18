@@ -22,6 +22,11 @@ The example injects a synthetic peer and a frozen clock. It checks one committed
 acknowledged head, a bounded body, final settlement and a published snapshot. It needs no CA
 account, credentials, DNS or socket. The client defaults to a caller-supplied transport.
 
+Enable [`https`](dev/certwright/README.md#bundled-https) for a single-use HTTP/1.1 connector with
+explicit roots, bounded name resolution and a caller-owned Tokio runtime. The
+[loopback integration tests](dev/certwright/tests/https.rs) show both successful discovery and
+injected faults with the independent peer.
+
 ## Planned certificate workflow
 
 The design targets applications that need to resume a certificate order after a restart. A scheduler

@@ -29,6 +29,8 @@ exceptions = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# scripts/verify.py permits only the repository test dependency on ../mock.
+allow-wildcard-paths = true
 # Intended TLS/crypto providers.
 deny = [
     # Forbid duplicate versions on wire or cryptographic boundaries.

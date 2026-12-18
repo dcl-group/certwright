@@ -10,8 +10,9 @@ own evidence.
 Use rustup with Rust 1.99.0 (MSRV), stable and 1.100.1, Python 3.12 or newer, cargo-deny 0.20.2 and
 [Node.js](.node-version) with npm. Install Clippy and rustfmt on 1.100.1. Pin the strict lint and
 format toolchain so new stable lints enter through a reviewed update. Keep testing on rolling
-stable. The mock builds AWS-LC and needs a C compiler and native build tools. Its socket tests
-require IPv4 loopback access. From the root of a clean checkout run
+stable. The mock and optional client HTTPS connector build AWS-LC and need a C compiler and native
+build tools. Socket tests require IPv4 and IPv6 loopback access. From the root of a clean checkout
+run
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -43,8 +44,8 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 1. Run [dependency guard tests](dev/scripts/test_verify.py) against real Cargo metadata. Check path
    declarations, resolved dependency kinds, package identities and source registries. The only
    eligible local dependency between packages is a direct development dependency from `certwright`
-   to `../mock`. Reject renamed, versioned and target-specific variants. Keep the
-   [path exception](dev/deny.toml) disabled until that declaration is present.
+   to `../mock`. Reject renamed, versioned and target-specific variants. The
+   [path exception](dev/deny.toml) is paired with this check. Remove it if the test edge disappears.
 2. Fetch locked dependencies. Check all targets and run tests separately with no default features
    and all features. Keep the regular test command for doctests.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)

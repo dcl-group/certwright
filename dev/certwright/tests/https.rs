@@ -1,0 +1,657 @@
+//! Exercise the public client over real, single-use TLS connections to a separate decoder.
+#![cfg(test)]
+#![cfg(feature = "https")]
+
+use std::{
+    io::{self, ErrorKind},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+
+use certwright::{
+    AdapterResult, Certainty, Client, CorrelationToken, DirectorySnapshot, DirectoryUrl,
+    FailureKind, FramingPolicy, HttpsTransport, JournalId, Limits, NeverCancel, OperationContext,
+    OperationId, Outcome, ProductVersion, ProviderId, Purpose, Receipt, ResolvedAddresses,
+    Resolver, RetryStatus, RoutingPolicy, Scope, TokioClock, TransportIdentity, VolatileObserver,
+};
+use certwright_mock::{MockServer, Step, TlsVersion};
+use tokio::{net::TcpSocket, runtime::Builder};
+
+#[path = "https/cancellation.rs"]
+mod cancellation;
+#[path = "https/connection.rs"]
+mod connection;
+
+const TIMEOUT: Duration = Duration::from_secs(8);
+const TARGET: &str = "/directory?x=%2F&x=%2f&y=";
+const AGENT: &str = concat!(
+    "certwright/",
+    env!("CARGO_PKG_VERSION"),
+    " hyper/1.13.1 socket-tests/1"
+);
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+#[derive(Clone)]
+struct Pinned {
+    calls: Arc<AtomicUsize>,
+    answers: Vec<IpAddr>,
+}
+
+impl Pinned {
+    fn new(answers: Vec<IpAddr>) -> Self {
+        Self {
+            calls: Arc::default(),
+            answers,
+        }
+    }
+}
+
+impl Resolver for Pinned {
+    fn resolve(
+        &self,
+        _: &str,
+        limits: &Limits,
+    ) -> impl Future<Output = AdapterResult<ResolvedAddresses>> + Send {
+        self.calls.fetch_add(1, SeqCst);
+        std::future::ready(ResolvedAddresses::complete(
+            self.answers.iter().copied(),
+            limits,
+        ))
+    }
+}
+
+fn limits() -> Limits {
+    Limits::new(Duration::from_secs(4), TIMEOUT)
+        .unwrap()
+        .with_concurrency(1)
+        .unwrap()
+}
+
+fn routes(origin: &str, limits: &Limits) -> RoutingPolicy {
+    let directory = DirectoryUrl::new(&format!("{origin}{TARGET}"), limits).unwrap();
+    let scope = Scope::new(ProviderId::new([1; 16]).unwrap(), 1, directory.clone());
+    let mut policy = RoutingPolicy::new(scope);
+    for purpose in [
+        Purpose::Directory,
+        Purpose::NewNonce,
+        Purpose::NewAccount,
+        Purpose::NewOrder,
+    ] {
+        policy = policy
+            .with_address(purpose, directory.target(), LOOPBACK)
+            .unwrap();
+    }
+    policy
+}
+
+fn script(peer: &MockServer, head: &[u8], body: &[u8]) -> Step {
+    Step::new("GET", &peer.authority(), TARGET, head, body)
+        .unwrap()
+        .expect_sni("localhost")
+        .unwrap()
+        .expect_header("connection", b"close")
+        .unwrap()
+        .expect_header("accept-encoding", b"identity")
+        .unwrap()
+        .expect_header("user-agent", AGENT.as_bytes())
+        .unwrap()
+        .expect_body(b"")
+        .unwrap()
+}
+
+fn data(peer: &MockServer) -> Vec<u8> {
+    let o = peer.origin();
+    format!(r#"{{"newOrder":"{o}/order","newNonce":"{o}/nonce","newAccount":"{o}/account"}}"#)
+        .into_bytes()
+}
+
+fn fixed(length: usize) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n")
+}
+
+fn run<R: Resolver>(
+    connector: HttpsTransport<R>,
+    policy: RoutingPolicy,
+    limits: Limits,
+) -> Outcome<DirectorySnapshot> {
+    let observer = VolatileObserver::new(JournalId::new([2; 16]).unwrap(), policy.scope().clone());
+    let identity = TransportIdentity::new(
+        ProductVersion::new("hyper/1.13.1").unwrap(),
+        Some(ProductVersion::new("socket-tests/1").unwrap()),
+    );
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async move {
+        let client = Client::new(
+            connector,
+            observer,
+            TokioClock::new(),
+            limits,
+            policy,
+            identity,
+        );
+        let op = OperationContext {
+            scope: client.scope(),
+            operation: OperationId::new([3; 16]).unwrap(),
+            correlation: &CorrelationToken::new("offline").unwrap(),
+            deadline: client.deadline_after(TIMEOUT).unwrap(),
+            cancellation: &NeverCancel,
+            attempt_limit: 1,
+            commit_timeout: Duration::from_secs(1),
+        };
+        client.directory(&op, client.scope().directory()).await
+    })
+}
+
+fn exchange(peer: &MockServer, step: Step, limits: Limits) -> Outcome<DirectorySnapshot> {
+    let id = peer.enqueue(step).unwrap();
+    let policy = routes(&peer.origin(), &limits);
+    let pinned = Pinned::new(vec![LOOPBACK]);
+    let connector =
+        HttpsTransport::new(policy.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
+    let result = run(connector, policy, limits);
+    let event = peer.wait_done(id, TIMEOUT).unwrap();
+    assert!(event.request, "{event:?}");
+    assert_eq!(pinned.calls.load(SeqCst), 1);
+    assert_eq!(peer.journal().connections, id);
+    assert_eq!(peer.journal().requests, id);
+    let evidence = match &result {
+        Ok(obs) => &obs.evidence,
+        Err(fail) => &*fail.evidence,
+    };
+    assert_eq!(evidence.attempts.len(), 1);
+    let attempt = evidence.decisive_attempt().unwrap();
+    assert_eq!(attempt.effect, Certainty::NotApplicable);
+    assert!(attempt.dispatched() && attempt.handed_off() && attempt.settled);
+    result
+}
+
+#[test]
+fn one_request_per_socket_on_both_tls_versions() {
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version).unwrap();
+        let body = data(&peer);
+        for size in [1, 7, 16_384] {
+            let step = script(&peer, fixed(body.len()).as_bytes(), &body)
+                .fragment_size(size)
+                .unwrap();
+            let obs = exchange(&peer, step, limits()).unwrap();
+            assert!(obs.value.data().missing_key_change());
+            assert_eq!(
+                obs.value.data().new_order().as_str(),
+                format!("{}/order", peer.origin())
+            );
+            let attempt = obs.evidence.decisive_attempt().unwrap();
+            assert_eq!(
+                (attempt.status, attempt.body_bytes, attempt.headers_recorded),
+                (Some(200), Some(body.len()), true)
+            );
+            assert_eq!(
+                attempt.metadata.as_ref().unwrap().framing(),
+                FramingPolicy::NormalizedHttp1
+            );
+        }
+        let journal = peer.shutdown().unwrap();
+        assert_eq!(
+            (journal.connections, journal.requests, journal.effects),
+            (3, 3, 0)
+        );
+        assert!(journal.events.iter().all(|e| e.tls == Some(version)));
+    }
+}
+
+#[test]
+fn raw_policy_and_unsupported_scope_stop_before_resolution() {
+    let peer = MockServer::start().unwrap();
+    let pinned = Pinned::new(vec![LOOPBACK]);
+    let policy = routes(&peer.origin(), &limits());
+    let raw = policy
+        .clone()
+        .with_required_framing(FramingPolicy::RawHttp1);
+    let transport = HttpsTransport::new(raw.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
+    let error = run(transport, raw, limits()).unwrap_err();
+    assert_eq!(error.kind, FailureKind::Unsupported);
+    assert!(error.evidence.attempts.is_empty());
+    let other = routes("https://different.example", &limits());
+    let transport = HttpsTransport::new(other, pinned.clone(), &[peer.root_der()]).unwrap();
+    let error = run(transport, policy, limits()).unwrap_err();
+    assert_eq!(error.kind, FailureKind::Unsupported);
+    assert!(error.evidence.attempts.is_empty());
+    assert_eq!(pinned.calls.load(SeqCst), 0);
+    assert_eq!(peer.shutdown().unwrap().connections, 0);
+}
+
+#[test]
+fn mixed_answers_and_truncated_candidate_sets_make_no_connection() {
+    let peer = MockServer::start().unwrap();
+    let policy = routes(&peer.origin(), &limits());
+    let admin = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    for answers in [vec![LOOPBACK, admin], vec![LOOPBACK; 33], vec![]] {
+        let pinned = Pinned::new(answers);
+        let transport =
+            HttpsTransport::new(policy.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
+        let error = run(transport, policy.clone(), limits()).unwrap_err();
+        assert!(error.evidence.decisive_attempt().unwrap().dispatched());
+        assert_eq!(pinned.calls.load(SeqCst), 1);
+        assert_eq!(peer.journal().connections, 0);
+    }
+}
+
+// Reserve both loopback addresses on one ephemeral port. The fallback test must never
+// accidentally connect to an unrelated service on the other address family.
+fn paired_loopbacks<T>(bind: impl Fn(SocketAddr) -> io::Result<T>) -> (MockServer, T) {
+    for _ in 0..16 {
+        let peer = MockServer::start().unwrap();
+        let other = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), peer.addr().port());
+        match bind(other) {
+            Ok(ipv6) => return (peer, ipv6),
+            Err(error) if error.kind() == ErrorKind::AddrInUse => {}
+            Err(error) => panic!("cannot reserve IPv6 loopback: {error}"),
+        }
+    }
+    panic!("cannot reserve both loopback addresses on one port");
+}
+
+#[test]
+fn trust_and_hostname_failures_never_advance_to_another_candidate() {
+    let (peer, unused) = paired_loopbacks(TcpListener::bind);
+    unused.set_nonblocking(true).unwrap();
+    let other = MockServer::start().unwrap();
+    let pinned = Pinned::new(vec![LOOPBACK, IpAddr::V6(Ipv6Addr::LOCALHOST)]);
+    let policy = routes(&peer.origin(), &limits());
+    for roots in [
+        vec![],
+        vec![b"bad DER".as_slice()],
+        vec![peer.root_der(), b"bad DER"],
+    ] {
+        assert!(HttpsTransport::new(policy.clone(), pinned.clone(), &roots).is_err());
+    }
+    let foreign_host = format!("https://wrong.example:{}", peer.addr().port());
+    let wrong = routes(&foreign_host, &limits());
+    for (route, root) in [(policy, other.root_der()), (wrong, peer.root_der())] {
+        let target = route.scope().directory().target().clone();
+        let route = route
+            .with_address(Purpose::Directory, &target, IpAddr::V6(Ipv6Addr::LOCALHOST))
+            .unwrap();
+        let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
+        let connector = HttpsTransport::new(route.clone(), pinned.clone(), &[root]).unwrap();
+        let error = run(connector, route, limits()).unwrap_err();
+        assert!(error.evidence.decisive_attempt().unwrap().status.is_none());
+        let event = peer.wait_done(id, TIMEOUT).unwrap();
+        assert!(!event.request);
+    }
+    let journal = peer.shutdown().unwrap();
+    assert_eq!((journal.connections, journal.requests), (2, 0));
+    assert_eq!(pinned.calls.load(SeqCst), 2);
+    assert_eq!(unused.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn a_tcp_failure_can_advance_within_the_original_resolution() {
+    // A merely bound TCP socket can silently drop SYNs on macOS. Reserve the port as
+    // the source of an established loopback connection so new connections get a refusal.
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let (peer, _reserved) = paired_loopbacks(|addr| {
+        let socket = TcpSocket::new_v6()?;
+        socket.bind(addr)?;
+        let sink = TcpListener::bind((Ipv6Addr::LOCALHOST, 0))?;
+        let source = rt.block_on(async {
+            tokio::time::timeout(TIMEOUT, socket.connect(sink.local_addr()?)).await?
+        })?;
+        Ok((source, sink))
+    });
+    let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    let pinned = Pinned::new(vec![ipv6, LOOPBACK]);
+    let policy = routes(&peer.origin(), &limits());
+    let target = policy.scope().directory().target().clone();
+    let policy = policy
+        .with_address(Purpose::Directory, &target, ipv6)
+        .unwrap();
+    let body = data(&peer);
+    let id = peer
+        .enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
+        .unwrap();
+    let transport =
+        HttpsTransport::new(policy.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
+    run(transport, policy, limits()).unwrap();
+    assert!(peer.wait_done(id, TIMEOUT).unwrap().request);
+    assert_eq!(pinned.calls.load(SeqCst), 1);
+    assert_eq!(peer.shutdown().unwrap().requests, 1);
+}
+
+#[test]
+fn aggregate_head_ceiling_counts_interim_replies_and_all_delimiters() {
+    let peer = MockServer::start().unwrap();
+    let body = data(&peer);
+    for cap in [300_usize, 65_536] {
+        let limits = limits().with_header_bytes(cap).unwrap();
+        for n in [
+            cap.checked_sub(1).unwrap(),
+            cap,
+            cap.checked_add(1).unwrap(),
+        ] {
+            let interim = "HTTP/1.1 103 Early Hints\r\nX-Test: ok\r\n\r\n";
+            let head = fixed(body.len());
+            let prefix = format!("{interim}{}X-Fill: ", head.strip_suffix("\r\n").unwrap());
+            let pad = n.checked_sub(prefix.len()).unwrap().checked_sub(4).unwrap();
+            let raw = format!("{prefix}{}\r\n\r\n", "a".repeat(pad));
+            assert_eq!(raw.len(), n);
+            let result = exchange(&peer, script(&peer, raw.as_bytes(), &body), limits.clone());
+            assert_eq!(
+                result.is_ok(),
+                n <= cap,
+                "head {n}, cap {cap}, result {result:?}"
+            );
+            if let Err(failure) = result {
+                assert!(
+                    failure
+                        .evidence
+                        .decisive_attempt()
+                        .unwrap()
+                        .metadata
+                        .is_none()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn coalesced_interim_responses_never_reset_head_or_field_credit() {
+    let peer = MockServer::start().unwrap();
+    let body = data(&peer);
+    for n in [3_usize, 4, 5] {
+        let hint = "HTTP/1.1 103 Early Hints\r\nRetry-After: 300\r\n\r\n".repeat(n);
+        let raw = hint + &fixed(body.len());
+        let reply = exchange(&peer, script(&peer, raw.as_bytes(), &body), limits());
+        assert_eq!(reply.is_ok(), n <= 4);
+        match reply {
+            Ok(obs) => assert_eq!(
+                obs.evidence
+                    .decisive_attempt()
+                    .unwrap()
+                    .metadata
+                    .as_ref()
+                    .unwrap()
+                    .advice()
+                    .status(),
+                RetryStatus::Missing
+            ),
+            Err(failure) => assert!(
+                failure
+                    .evidence
+                    .decisive_attempt()
+                    .unwrap()
+                    .metadata
+                    .is_none()
+            ),
+        }
+    }
+    for n in [255_usize, 256, 257] {
+        // Count one interim field and two final application fields alongside the padding.
+        let mut raw = String::from("HTTP/1.1 100 Continue\r\nX: one\r\n\r\n");
+        let head = fixed(body.len());
+        raw.push_str(head.strip_suffix("\r\n").unwrap());
+        raw.push_str(&"X: a\r\n".repeat(n.checked_sub(3).unwrap()));
+        raw.push_str("\r\n");
+        let result = exchange(&peer, script(&peer, raw.as_bytes(), &body), limits());
+        assert_eq!(result.is_ok(), n <= 256, "fields {n}, result {result:?}");
+    }
+    for bad in [
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\n\r\n",
+        "HTTP/1.1 103 Early Hints\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 100 Continue\r\nTransfer-Encoding: chunked\r\n\r\n",
+    ] {
+        let raw = format!("{bad}{}", fixed(body.len()));
+        let failure = exchange(&peer, script(&peer, raw.as_bytes(), &body), limits()).unwrap_err();
+        assert!(
+            failure
+                .evidence
+                .decisive_attempt()
+                .unwrap()
+                .metadata
+                .is_none()
+        );
+    }
+}
+
+fn chunked(body: &[u8]) -> Vec<u8> {
+    let mut result = format!("{:x}\r\n", body.len()).into_bytes();
+    result.extend_from_slice(body);
+    result.extend_from_slice(b"\r\n0\r\n\r\n");
+    result
+}
+
+#[test]
+fn normalized_chunked_profile_follows_the_one_decoder_in_both_field_orders() {
+    let peer = MockServer::start().unwrap();
+    let body = data(&peer);
+    let framed = chunked(&body);
+    for fields in [
+        "Transfer-Encoding: chunked\r\n",
+        "Content-Length: 1\r\nTransfer-Encoding: chunked\r\n",
+        "Transfer-Encoding: chunked\r\nContent-Length: 1\r\n",
+    ] {
+        let raw = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{fields}\r\n");
+        let obs = exchange(&peer, script(&peer, raw.as_bytes(), &framed), limits()).unwrap();
+        let attempt = obs.evidence.decisive_attempt().unwrap();
+        assert_eq!(attempt.body_bytes, Some(body.len()));
+        assert_eq!(
+            attempt.metadata.as_ref().unwrap().framing(),
+            FramingPolicy::NormalizedHttp1
+        );
+    }
+    let raw = fixed(body.len()).replace("\r\n", "\n");
+    exchange(&peer, script(&peer, raw.as_bytes(), &body), limits()).unwrap();
+}
+
+#[test]
+fn refused_heads_preserve_status_and_retry_but_decoder_errors_cannot_invent_them() {
+    let peer = MockServer::start().unwrap();
+    for status in [429, 503] {
+        let head = format!("HTTP/1.1 {status} Busy\r\nRetry-After: 17\r\nLocation: /evil\r\n");
+        let refused = format!("{head}Content-Length: 2\r\nContent-Length: 2\r\n\r\n");
+        let failure =
+            exchange(&peer, script(&peer, refused.as_bytes(), b"ab"), limits()).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::InvalidResponse);
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert!(attempt.headers_recorded && attempt.settled);
+        assert!(attempt.body_bytes.is_none());
+        let Some(Receipt::FramingRefused(receipt)) = &attempt.metadata else {
+            panic!("missing refusal receipt");
+        };
+        assert_eq!(receipt.status(), status);
+        assert_eq!(receipt.advice().delay(), Some(Duration::from_secs(17)));
+        let broken = format!("{head}Content-Length: 2\r\nContent-Length: 3\r\n\r\n");
+        let failure =
+            exchange(&peer, script(&peer, broken.as_bytes(), b"ab"), limits()).unwrap_err();
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert!(attempt.status.is_none() && attempt.metadata.is_none());
+    }
+    let failure = exchange(
+        &peer,
+        script(&peer, b"HTTP/1.1 xxx Busy\r\n\r\n", b""),
+        limits(),
+    )
+    .unwrap_err();
+    assert!(
+        failure
+            .evidence
+            .decisive_attempt()
+            .unwrap()
+            .metadata
+            .is_none()
+    );
+}
+
+#[test]
+fn truncation_trailers_and_unsupported_codings_cannot_publish_a_snapshot() {
+    let peer = MockServer::start().unwrap();
+    let body = data(&peer);
+    let framed = chunked(&body);
+    let mut trailed = framed.strip_suffix(b"\r\n").unwrap().to_vec();
+    trailed.extend_from_slice(b"X: y\r\n\r\n");
+    for (fields, raw) in [
+        ("Transfer-Encoding: chunked\r\n", trailed.as_slice()),
+        ("Transfer-Encoding: chunked\r\nTrailer: X\r\n", &framed),
+        ("Transfer-Encoding: gzip, chunked\r\n", &framed),
+        (
+            "Transfer-Encoding: chunked\r\n",
+            framed.strip_suffix(b"0\r\n\r\n").unwrap(),
+        ),
+        ("Content-Encoding: gzip\r\n", &body),
+        (
+            "Content-Encoding: identity\r\nContent-Encoding: identity\r\n",
+            &body,
+        ),
+    ] {
+        let head = format!("HTTP/1.1 200 OK\r\n{fields}Content-Type: application/json\r\n\r\n");
+        assert!(exchange(&peer, script(&peer, head.as_bytes(), raw), limits()).is_err());
+    }
+    let long = fixed(body.len().checked_add(1).unwrap());
+    assert!(exchange(&peer, script(&peer, long.as_bytes(), &body), limits()).is_err());
+    let close = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n";
+    exchange(&peer, script(&peer, close, &body), limits()).unwrap();
+    assert!(exchange(&peer, script(&peer, close, &body).abrupt(), limits()).is_err());
+}
+
+#[test]
+fn body_limit_applies_to_declared_and_streamed_data() {
+    let peer = MockServer::start().unwrap();
+    for n in [65_535_usize, 65_536, 65_537] {
+        let mut body = data(&peer);
+        body.resize(n, b' ');
+        let result = exchange(&peer, script(&peer, fixed(n).as_bytes(), &body), limits());
+        assert_eq!(result.is_ok(), n <= 65_536, "declared body {n}, {result:?}");
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let result = exchange(&peer, script(&peer, head, &chunked(&body)), limits());
+        assert_eq!(result.is_ok(), n <= 65_536, "chunked body {n}, {result:?}");
+    }
+    let body = data(&peer);
+    let cap = body.len().checked_sub(1).unwrap();
+    let result = exchange(
+        &peer,
+        script(&peer, fixed(body.len()).as_bytes(), &body),
+        limits().with_directory_body_bytes(cap).unwrap(),
+    );
+    assert!(result.is_err());
+}
+
+#[test]
+fn handshake_and_record_fragmentation_spend_the_same_cumulative_credit() {
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with_large_chain(version).unwrap();
+        let body = data(&peer);
+        exchange(
+            &peer,
+            script(&peer, fixed(body.len()).as_bytes(), &body),
+            limits(),
+        )
+        .unwrap();
+
+        // One byte per authenticated record spends the pre-head TLS allowance while
+        // plaintext is well below its cap. No reliable status reaches the observer.
+        let prefix = format!(
+            "HTTP/1.1 200 OK\r\nX: {}\r\nContent-Type: application/json\r\n\r\n",
+            "a".repeat(24_576)
+        );
+        let fragmented = script(&peer, prefix.as_bytes(), &body)
+            .fragment_size(1)
+            .unwrap();
+        let failure = exchange(&peer, fragmented, limits()).unwrap_err();
+        assert_ne!(failure.kind, FailureKind::Deadline);
+        assert!(
+            failure
+                .evidence
+                .decisive_attempt()
+                .unwrap()
+                .metadata
+                .is_none()
+        );
+
+        // The post-acknowledgment limit includes the certificate flight and the head.
+        let mut padded = body;
+        padded.resize(36_000, b' ');
+        let fragmented = script(&peer, fixed(padded.len()).as_bytes(), &padded)
+            .fragment_size(1)
+            .unwrap();
+        let failure = exchange(&peer, fragmented, limits()).unwrap_err();
+        assert_ne!(failure.kind, FailureKind::Deadline);
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert!(attempt.headers_recorded && attempt.body_bytes.is_none());
+    }
+}
+
+#[test]
+fn bodyless_replies_and_redirects_do_not_produce_another_exchange() {
+    let peer = MockServer::start().unwrap();
+    for (status, field, refused) in [
+        (204, "", false),
+        (204, "Content-Length: 0\r\n", true),
+        (204, "Transfer-Encoding: chunked\r\n", true),
+        (304, "Content-Length: 1000000000\r\n", false),
+        (304, "Transfer-Encoding: chunked\r\n", false),
+        (302, "Location: /redirect\r\nContent-Length: 0\r\n", false),
+        (
+            307,
+            "Location: https://unrelated.invalid/\r\nContent-Length: 0\r\n",
+            false,
+        ),
+    ] {
+        let head = format!("HTTP/1.1 {status} Status\r\n{field}\r\n");
+        let failure = exchange(&peer, script(&peer, head.as_bytes(), b""), limits()).unwrap_err();
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert_eq!(attempt.status, Some(status));
+        assert_eq!(
+            matches!(&attempt.metadata, Some(Receipt::FramingRefused(_))),
+            refused
+        );
+        assert!(attempt.headers_recorded);
+        assert!(attempt.body_bytes.is_none());
+    }
+    assert_eq!(peer.shutdown().unwrap().requests, 7);
+}
+
+#[test]
+fn serialized_bytes_limit_tiny_chunks_independently_of_decoded_bytes() {
+    let peer = MockServer::start().unwrap();
+    let mut body = data(&peer);
+    body.resize(40_000, b' ');
+    let head =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: application/json\r\n\r\n";
+    let mut raw = Vec::new();
+    for byte in body {
+        raw.extend_from_slice(b"1\r\n");
+        raw.push(byte);
+        raw.extend_from_slice(b"\r\n");
+    }
+    raw.extend_from_slice(b"0\r\n\r\n");
+    assert!(raw.len() > limits().plaintext_bytes(Some(65_536)).unwrap());
+    let failure = exchange(&peer, script(&peer, head, &raw), limits()).unwrap_err();
+    assert_ne!(failure.kind, FailureKind::Deadline);
+    let attempt = failure.evidence.decisive_attempt().unwrap();
+    assert!(attempt.headers_recorded && attempt.body_bytes.is_none());
+}
+
+#[test]
+fn ninety_nine_percent_of_a_problem_still_requires_a_header_hold() {
+    let peer = MockServer::start().unwrap();
+    for status in [429, 503] {
+        let head = format!(
+            "HTTP/1.1 {status} Busy\r\nRetry-After: 30\r\nContent-Type: application/problem+json\r\nContent-Length: 100\r\n\r\n"
+        );
+        let step = script(&peer, head.as_bytes(), &[b' '; 99]).abrupt();
+        let failure = exchange(&peer, step, limits()).unwrap_err();
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert!(attempt.headers_recorded && attempt.settled);
+        assert!(failure.problem.is_none() && attempt.body_bytes.is_none());
+        let Some(Receipt::Headers(receipt)) = &attempt.metadata else {
+            panic!("missing accepted head")
+        };
+        assert_eq!(receipt.status(), status);
+        assert_eq!(receipt.advice().delay(), Some(Duration::from_secs(30)));
+    }
+}

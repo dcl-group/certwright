@@ -107,6 +107,7 @@ dependencies = [
 name = "certwright"
 version = "0.1.0"
 dependencies = [
+ "certwright-mock",
  "http-body-util",
  "hyper",
  "hyper-util",

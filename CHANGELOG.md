@@ -52,3 +52,6 @@
   framing adapter. Each campaign checks resource limits independently of the workspace tests.
 - Added the optional HTTPS connector with explicit TLS 1.2 and 1.3 trust, AWS-LC, a Tokio clock and
   a single-use Hyper HTTP/1.1 driver. Enforced cumulative plaintext and ciphertext limits.
+- Exercised directory discovery through the independent TLS peer, including framing errors, lost
+  connections, partial reads, failed handshakes and cancellation. Kept the mock dependency out of
+  the client package.

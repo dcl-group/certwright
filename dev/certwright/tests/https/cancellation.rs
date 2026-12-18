@@ -1,0 +1,292 @@
+//! Real, partially delivered responses. Keep the runtime alive while the peer checks for EOF.
+
+use std::{
+    future::poll_fn,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
+
+use certwright::{
+    AdapterResult, BodyBytes, BodyLimits, CancelSignal, Client, CorrelationToken, Dispatched,
+    FailureKind, FramingPolicy, HttpsBody, HttpsTransport, JournalId, NeverCancel,
+    OperationContext, OperationId, ProductVersion, Received, RoutingPolicy, TokioClock, Transport,
+    TransportIdentity, VolatileObserver,
+};
+use certwright_mock::{Barrier, MockServer, Outcome, TlsVersion};
+use tokio::{runtime::Builder, task, time};
+
+use super::{LOOPBACK, Pinned, TIMEOUT, limits, routes, script};
+
+#[derive(Default)]
+struct Signal {
+    stop: AtomicBool,
+    waiter: Mutex<Option<Waker>>,
+}
+
+impl Signal {
+    fn stop(&self) {
+        self.stop.store(true, SeqCst);
+        let waiter = self.waiter.lock().unwrap().take();
+        if let Some(waiter) = waiter {
+            waiter.wake();
+        }
+    }
+}
+
+impl CancelSignal for Signal {
+    fn is_cancelled(&self) -> bool {
+        self.stop.load(SeqCst)
+    }
+
+    fn poll_cancelled(&self, cx: &mut Context<'_>) -> Poll<()> {
+        *self.waiter.lock().unwrap() = Some(cx.waker().clone());
+        if self.is_cancelled() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+struct ReadProbe {
+    transport: HttpsTransport<Pinned>,
+    reading: Arc<AtomicBool>,
+}
+
+impl Transport for ReadProbe {
+    type Body = HttpsBody;
+
+    fn framing_policy(&self) -> FramingPolicy {
+        self.transport.framing_policy()
+    }
+
+    fn supports(&self, routing: &RoutingPolicy) -> bool {
+        self.transport.supports(routing)
+    }
+
+    async fn start(&self, request: Dispatched<'_>) -> AdapterResult<Received<Self::Body>> {
+        self.transport.start(request).await
+    }
+
+    async fn read(&self, body: Self::Body, grant: BodyLimits) -> AdapterResult<BodyBytes> {
+        assert!(!self.reading.swap(true, SeqCst));
+        self.transport.read(body, grant).await
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    HardDrop,
+    Signal,
+    Deadline,
+}
+
+fn enqueue(peer: &MockServer, body: bool) -> (usize, Barrier) {
+    // Loopback controls delivery. Only the client can end the wait for the missing suffix.
+    let (head, suffix, at) = if body {
+        (
+            b"HTTP/1.1 429 Busy\r\nRetry-After: 120\r\nContent-Type: application/problem+json\r\nContent-Length: 42\r\n\r\n".as_slice(),
+            b"{".as_slice(),
+            Barrier::AfterBody(1),
+        )
+    } else {
+        (
+            b"HTTP/1.1 200 OK\r\n".as_slice(),
+            b"".as_slice(),
+            Barrier::AfterHead,
+        )
+    };
+    let reply = script(peer, head, suffix)
+        .pause_at(at)
+        .unwrap()
+        .await_client_close();
+    let id = peer.enqueue(reply).unwrap();
+    (id, at)
+}
+
+fn probed(
+    peer: &MockServer,
+) -> (
+    Client<ReadProbe, VolatileObserver, TokioClock>,
+    Pinned,
+    Arc<AtomicBool>,
+) {
+    let resolver = Pinned::new(vec![LOOPBACK]);
+    let policy = routes(&peer.origin(), &limits());
+    let reading = Arc::new(AtomicBool::new(false));
+    let connector = ReadProbe {
+        transport: HttpsTransport::new(policy.clone(), resolver.clone(), &[peer.root_der()])
+            .unwrap(),
+        reading: Arc::clone(&reading),
+    };
+    let observer = VolatileObserver::new(JournalId::new([2; 16]).unwrap(), policy.scope().clone());
+    let client = Client::new(
+        connector,
+        observer,
+        TokioClock::new(),
+        limits(),
+        policy,
+        TransportIdentity::new(
+            ProductVersion::new("hyper/1.13.1").unwrap(),
+            Some(ProductVersion::new("socket-tests/1").unwrap()),
+        ),
+    );
+    (client, resolver, reading)
+}
+
+async fn check_stop(peer: &Arc<MockServer>, body: bool, stop: Stop) {
+    let (id, at) = enqueue(peer, body);
+    let observed = Arc::clone(peer);
+    let mut paused = task::spawn_blocking(move || observed.wait_paused(id, at, TIMEOUT));
+    let (client, resolver, reading) = probed(peer);
+    let signal = Signal::default();
+    let budget = if stop == Stop::Deadline {
+        Duration::from_secs(2)
+    } else {
+        TIMEOUT
+    };
+    let operation = OperationContext {
+        scope: client.scope(),
+        operation: OperationId::new([1; 16]).unwrap(),
+        correlation: &CorrelationToken::new("stop").unwrap(),
+        deadline: client.deadline_after(budget).unwrap(),
+        cancellation: &signal,
+        attempt_limit: 1,
+        commit_timeout: Duration::from_secs(1),
+    };
+    let directory = client.scope().directory();
+    {
+        let mut call = Box::pin(client.directory(&operation, directory));
+        let mut reached = false;
+        poll_fn(|cx| {
+            assert!(call.as_mut().poll(cx).is_pending());
+            if !reached {
+                let Poll::Ready(result) = Pin::new(&mut paused).poll(cx) else {
+                    return Poll::Pending;
+                };
+                result.unwrap().unwrap();
+                reached = true;
+            }
+            if reading.load(SeqCst) == body {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        if stop != Stop::HardDrop {
+            let expected = if stop == Stop::Signal {
+                signal.stop();
+                FailureKind::Cancelled
+            } else {
+                FailureKind::Deadline
+            };
+            let failure = call.await.unwrap_err();
+            assert_eq!(failure.kind, expected);
+            assert_eq!(
+                failure.evidence.cancellation_requested,
+                stop == Stop::Signal
+            );
+            let attempt = failure.evidence.decisive_attempt().unwrap();
+            assert!(attempt.handed_off() && attempt.settled);
+            assert_eq!(attempt.headers_recorded, body);
+            assert_eq!(attempt.status, body.then_some(429));
+            assert!(attempt.body_bytes.is_none());
+        }
+    }
+    peer.release(id, at).unwrap();
+    let observed = Arc::clone(peer);
+    let event = task::spawn_blocking(move || observed.wait_done(id, TIMEOUT))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.outcome, Outcome::ClientClosed);
+    assert_eq!(event.body_bytes, usize::from(body));
+    assert!(client.cached_directory().unwrap().is_none());
+
+    // A hard drop needs reconciliation, a lost head blocks, and an observed hold survives.
+    let next = OperationContext {
+        operation: OperationId::new([2; 16]).unwrap(),
+        cancellation: &NeverCancel,
+        deadline: client.deadline_after(TIMEOUT).unwrap(),
+        ..operation
+    };
+    let error = client.directory(&next, directory).await.unwrap_err();
+    if body && stop != Stop::HardDrop {
+        assert!(matches!(error.kind, FailureKind::Deferred(_)));
+    } else {
+        assert_eq!(error.kind, FailureKind::PolicyDenied);
+    }
+    assert_eq!(resolver.calls.load(SeqCst), 1);
+    assert_eq!(peer.journal().requests, id);
+}
+
+#[test]
+fn incomplete_replies_lose_their_socket_without_another_dispatch() {
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = Arc::new(MockServer::start_with(version).unwrap());
+        for body in [false, true] {
+            for mode in [Stop::Signal, Stop::HardDrop] {
+                rt.block_on(async {
+                    time::timeout(TIMEOUT, check_stop(&peer, body, mode))
+                        .await
+                        .unwrap();
+                });
+            }
+        }
+        let journal = Arc::try_unwrap(peer).unwrap().shutdown().unwrap();
+        assert_eq!((journal.connections, journal.requests), (4, 4));
+    }
+}
+
+#[test]
+fn slow_body_expires_without_extending_the_exchange_or_losing_the_hold() {
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let peer = Arc::new(MockServer::start().unwrap());
+    rt.block_on(async {
+        time::timeout(TIMEOUT, check_stop(&peer, true, Stop::Deadline))
+            .await
+            .unwrap();
+    });
+    assert_eq!(
+        Arc::try_unwrap(peer).unwrap().shutdown().unwrap().requests,
+        1
+    );
+}
+
+#[test]
+fn a_local_stop_never_hands_the_target_to_the_resolver() {
+    let peer = MockServer::start().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let (client, resolver, reading) = probed(&peer);
+        let signal = Signal::default();
+        signal.stop();
+        let operation = OperationContext {
+            scope: client.scope(),
+            operation: OperationId::new([1; 16]).unwrap(),
+            correlation: &CorrelationToken::new("stop").unwrap(),
+            deadline: client.deadline_after(TIMEOUT).unwrap(),
+            cancellation: &signal,
+            attempt_limit: 1,
+            commit_timeout: Duration::from_secs(1),
+        };
+        let failure = client
+            .directory(&operation, client.scope().directory())
+            .await
+            .unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Cancelled);
+        assert!(failure.evidence.cancellation_requested);
+        assert!(failure.evidence.attempts.is_empty());
+        assert_eq!(resolver.calls.load(SeqCst), 0);
+        assert!(!reading.load(SeqCst));
+    });
+    let wire = peer.shutdown().unwrap();
+    assert_eq!((wire.connections, wire.requests, wire.effects), (0, 0, 0));
+}
