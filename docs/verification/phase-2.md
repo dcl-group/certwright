@@ -171,6 +171,14 @@ saw no connection after a trust or hostname failure.
   [smaller problem budget](../../dev/certwright/tests/https/directory.rs) was applied at body
   authorization, with both 16 and 17 byte inputs against a 16-byte limit. A valid directory retained
   its larger allowance.
+- In later contended debug runs the in-memory tiny-chunk case timed out after 15 seconds. The
+  separate socket case had also hit its 8-second test deadline once. The
+  [buffered test](../../dev/certwright/src/https/tests/bounds.rs) now requires a wake after every
+  pending poll and caps the number of polls by the input allowance plus one. It exercises the same
+  final delimiter at the limit and one byte on either side. The
+  [socket test](../../dev/certwright/tests/https.rs) still sends 40,000 single-byte chunks. It
+  requires InvalidResponse under a 30-second test timeout. Expiry has separate tests. Neither change
+  affects library timeouts. Both cases passed three consecutive runs per compiler.
 - [Suspension tests](../../dev/certwright/tests/https/suspension.rs) checked that even a bodyless
   response or a suppressed body kept its connection until the header transaction completed. An
   interrupted compatible 403 problem can lose a body-only hold. The

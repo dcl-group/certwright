@@ -124,6 +124,7 @@ fn run<R: Resolver>(
     policy: RoutingPolicy,
     limits: Limits,
 ) -> Outcome<DirectorySnapshot> {
+    let timeout = limits.exchange_timeout();
     let observer = VolatileObserver::new(JournalId::new([2; 16]).unwrap(), policy.scope().clone());
     let identity = TransportIdentity::new(
         ProductVersion::new("hyper/1.13.1").unwrap(),
@@ -143,7 +144,7 @@ fn run<R: Resolver>(
             scope: client.scope(),
             operation: OperationId::new([3; 16]).unwrap(),
             correlation: &CorrelationToken::new("offline").unwrap(),
-            deadline: client.deadline_after(TIMEOUT).unwrap(),
+            deadline: client.deadline_after(timeout).unwrap(),
             cancellation: &NeverCancel,
             attempt_limit: 1,
             commit_timeout: Duration::from_secs(1),
@@ -638,9 +639,15 @@ fn serialized_bytes_limit_tiny_chunks_independently_of_decoded_bytes() {
         raw.extend_from_slice(b"\r\n");
     }
     raw.extend_from_slice(b"0\r\n\r\n");
-    assert!(raw.len() > limits().plaintext_bytes(Some(65_536)).unwrap());
-    let failure = exchange(&peer, script(&peer, head, &raw), limits()).unwrap_err();
-    assert_ne!(failure.kind, FailureKind::Deadline);
+    // Leave room for 40,000 tiny chunks on a contended debug build. The slow-body
+    // case checks expiry independently. Only the framing error satisfies this test.
+    let config = Limits::new(Duration::from_secs(4), Duration::from_secs(30))
+        .unwrap()
+        .with_concurrency(1)
+        .unwrap();
+    assert!(raw.len() > config.plaintext_bytes(Some(65_536)).unwrap());
+    let failure = exchange(&peer, script(&peer, head, &raw), config).unwrap_err();
+    assert_eq!(failure.kind, FailureKind::InvalidResponse);
     let attempt = failure.evidence.decisive_attempt().unwrap();
     assert!(attempt.headers_recorded && attempt.body_bytes.is_none());
 }

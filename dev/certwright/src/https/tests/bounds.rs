@@ -3,7 +3,11 @@
 use std::{
     future::Future,
     pin::pin,
-    task::{Context, Waker},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    task::{Context, Poll, Wake, Waker},
 };
 
 use tokio::io::{AsyncReadExt as _, repeat};
@@ -185,40 +189,66 @@ fn decoded_data_and_serialized_framing_have_independent_limits() {
     });
 }
 
+// Every input byte is already available in memory. Require an actual wake before each
+// repoll and bound the work by wire size, independently of time spent off the CPU.
+fn drive_buffered<F: Future>(work: F, credit: usize) -> F::Output {
+    struct Notified(AtomicBool);
+
+    impl Wake for Notified {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Relaxed);
+        }
+    }
+
+    let flag = Arc::new(Notified(AtomicBool::new(false)));
+    let waker = Waker::from(Arc::clone(&flag));
+    let mut cx = Context::from_waker(&waker);
+    let mut work = pin!(work);
+    for _ in 0..=credit {
+        flag.0.store(false, Relaxed);
+        if let Poll::Ready(result) = work.as_mut().poll(&mut cx) {
+            return result;
+        }
+        assert!(
+            flag.0.load(Relaxed),
+            "buffered driver stalled without a wake"
+        );
+    }
+    panic!("buffered driver exceeded the poll budget");
+}
+
 #[test]
 fn serialized_body_limit_counts_tiny_chunks_extensions_and_the_last_delimiter() {
-    run(async {
-        let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
-        let chunk = "1\r\na\r\n";
-        let last = "0;pad=";
-        let end = "\r\n\r\n";
-        let cap = 33_000;
-        let credit = limits().plaintext_bytes(Some(cap)).unwrap();
-        let count = credit
-            .checked_div(chunk.len())
+    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let chunk = "1\r\na\r\n";
+    let last = "0;pad=";
+    let end = "\r\n\r\n";
+    let cap = 33_000;
+    let credit = limits().plaintext_bytes(Some(cap)).unwrap();
+    let count = credit
+        .checked_div(chunk.len())
+        .unwrap()
+        .checked_sub(20)
+        .unwrap();
+    let prefix = format!("{head}{}{last}", chunk.repeat(count));
+    for n in [
+        credit.checked_sub(1).unwrap(),
+        credit,
+        credit.checked_add(1).unwrap(),
+    ] {
+        let pad = n
+            .checked_sub(prefix.len())
             .unwrap()
-            .checked_sub(20)
+            .checked_sub(end.len())
             .unwrap();
-        let prefix = format!("{head}{}{last}", chunk.repeat(count));
-        for n in [
-            credit.checked_sub(1).unwrap(),
-            credit,
-            credit.checked_add(1).unwrap(),
-        ] {
-            let pad = n
-                .checked_sub(prefix.len())
-                .unwrap()
-                .checked_sub(end.len())
-                .unwrap();
-            let peer = Peer::new(format!("{prefix}{}{end}", "a".repeat(pad)));
-            let trace = peer.trace();
-            let result = peer.read(&limits(), cap).await;
-            if n <= credit {
-                assert_eq!(result.unwrap().len(), count);
-            } else {
-                assert_eq!(result, Err(AdapterError::InvalidResponse));
-            }
-            assert_eq!(trace.lock().unwrap().delivered, n.min(credit));
+        let peer = Peer::new(format!("{prefix}{}{end}", "a".repeat(pad)));
+        let trace = peer.trace();
+        let result = drive_buffered(peer.read(&limits(), cap), credit);
+        if n <= credit {
+            assert_eq!(result.unwrap().len(), count);
+        } else {
+            assert_eq!(result, Err(AdapterError::InvalidResponse));
         }
-    });
+        assert_eq!(trace.lock().unwrap().delivered, n.min(credit));
+    }
 }
