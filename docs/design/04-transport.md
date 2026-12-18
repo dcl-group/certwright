@@ -143,6 +143,15 @@ segments once under [RFC 3986 §5](https://www.rfc-editor.org/rfc/rfc3986#sectio
 dot segments before resolution and revalidate the result. Never decode and re-encode the query.
 Preserve repeated keys, escape spelling and empty query markers.
 
+The local HTTP profile accepts ASCII host labels of 1–63 bytes and at most 253 bytes in the undotted
+name. Require letters, digits or hyphens, with no leading or trailing hyphen. Reject a trailing root
+dot, a numeric or hexadecimal final label, noncanonical IPv4 text and unbracketed IPv6 literals. A
+complete canonical IPv4 address is a literal. Do not feed it to a name resolver. See
+[RFC 3986 §7.4](https://www.rfc-editor.org/rfc/rfc3986#section-7.4). This restriction concerns HTTP
+hosts. Apply separate [DNS identifier rules](07-orders-dns01.md) to orders. In paths, reject encoded
+slash, backslash, question mark, number sign and ASCII controls before resolution. Leave escaped
+query octets intact.
+
 Keep the exact resolved absolute URL for the JWS. Compare origins separately by scheme, normalized
 host and effective port. Use the original authority for Host. An empty absolute path maps to the
 required slash in [origin-form](https://www.rfc-editor.org/rfc/rfc9112#section-3.2.1) without
@@ -200,6 +209,12 @@ addresses are unroutable.
 | IPv4 multicast and reserved           | `224.0.0.0/4`, `240.0.0.0/4` including limited broadcast                                                                                                                                                     |
 | IPv6                                  | Outside `2000::/3` after mapped-address handling. This excludes unspecified, loopback, compatible, local, multicast, link-local and the well-known `64:ff9b::/96` and `64:ff9b:1::/48` translation prefixes. |
 | IPv6 exceptions inside global unicast | `2001::/23` including Teredo, `2001:db8::/32`, `2002::/16`, `2620:4f:8000::/48`, `3fff::/20`                                                                                                                 |
+
+An explicit pin set replaces the public range for its purpose and origin. Add each approved address
+separately. Permit an exception to the public policy only for exact loopback, RFC 1918 private IPv4
+and RFC 4193 unique local IPv6 addresses. Require explicit loopback pins for `localhost` and its
+subdomains under [RFC 6761 §6.3](https://www.rfc-editor.org/rfc/rfc6761#section-6.3). Resolve those
+names locally. A pin for the directory does not extend to an account endpoint.
 
 Private or loopback deployments require a narrow explicit provider policy. Reject unsupported
 proxies and translation paths whose final destination cannot be authorized. Callers must also block

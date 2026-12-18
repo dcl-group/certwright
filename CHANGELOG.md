@@ -34,3 +34,5 @@
   request decoding, pause points and a redacted journal. Enabled the active dependency license gate.
 - Added dependency guard regressions, all-target provider checks and a separate offline consumer for
   the packaged client. CI checks the locked graph and a fresh MSRV resolution.
+- Added exact HTTPS target validation, per-purpose origin and address authorization, bounded
+  single-resolution plans and checks on the actual peer before TLS.

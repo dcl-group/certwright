@@ -14,5 +14,8 @@ include = ["src/**", "examples/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT"
 [features]
 default = []
 
+[dependencies]
+iri-string.workspace = true
+
 [lints]
 workspace = true

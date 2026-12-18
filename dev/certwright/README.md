@@ -1,8 +1,21 @@
 # certwright
 
 An asynchronous Rust ACME client for DNS identifiers, under development. The first public types
-check resource limits, identifiers and HTTP product names. The client cannot issue, renew or revoke
-certificates.
+check resource limits, identifiers, HTTP product names and target URLs. The client cannot issue,
+renew or revoke certificates.
+
+## Address policy
+
+Construct a `DirectoryUrl` with the active `Limits` and bind it to a provider ID and generation with
+`Scope::new`. A `RoutingPolicy` starts with that exact directory, its origin for advertised
+endpoints and conservative public address ranges. A second origin needs explicit approval per
+purpose. Address pins replace the public range for that origin and purpose. Even a loopback test
+needs an explicit pin.
+
+Supply a bounded `Resolver` that returns a complete candidate set and stops on drop. The client
+ships no implicit system resolver. A connector must check the actual peer against the selected
+address before TLS. The application remains responsible for blocking routes or network address
+translation that conceal the ultimate destination.
 
 ## Planned use
 

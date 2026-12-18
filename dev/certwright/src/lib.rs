@@ -5,6 +5,8 @@
 
 mod core_types;
 mod identity;
+mod routing;
 
 pub use core_types::*;
 pub use identity::*;
+pub use routing::*;
