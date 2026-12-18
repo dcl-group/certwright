@@ -29,7 +29,7 @@ TRANSPORT = {
 }
 BOUNDARIES = {
     "aws-lc-rs", "aws-lc-sys", "rcgen", "rustls", "rustls-pki-types", "rustls-webpki",
-    "tokio-rustls", "zeroize", "der", "spki", "x509-cert", "base64ct", "pem-rfc7468",
+    "tokio-rustls", "zeroize", "der", "spki", "x509-cert", "base64ct", "pem-rfc7468", "yasna",
     "httparse", "http", "http-body", "http-body-util", "hyper", "hyper-util",
 }
 BANNED = {"ring", "openssl", "openssl-sys", "openssl-src", "native-tls", "rsa"}

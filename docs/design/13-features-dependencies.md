@@ -80,8 +80,9 @@ workspace denies unused license exceptions. The package check enforces that poli
 
 Reject ring, OpenSSL, native-tls and RustCrypto rsa. Fail on duplicate versions at the cryptography,
 DER and HTTP boundaries. Enforce the named set in both the deny policy and the
-[resolved-tree check](../../dev/scripts/verify.py), including `http-body` and `http-body-util`.
-Revisiting one package through several feature edges is valid. Review other duplicates individually,
-including procedural macro tooling. Inspect normal, build, development and target-specific feature
-edges, not just package names in a lockfile. Check the downstream application separately and repeat
-both locked and fresh resolution before release.
+[resolved-tree check](../../dev/scripts/verify.py), including `http-body`, `http-body-util` and the
+mock certificate generator's `yasna` DER writer. Revisiting one package through several feature
+edges is valid. Review other duplicates individually, including procedural macro tooling. Inspect
+normal, build, development and target-specific feature edges, not just package names in a lockfile.
+Check the downstream application separately and repeat both locked and fresh resolution before
+release.

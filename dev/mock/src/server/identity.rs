@@ -134,7 +134,7 @@ pub(super) fn generate(
         .map_err(|_| MockError::Identity)?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified)));
-    // ALPN (RFC 7301 §3.1). Never offer HTTP/2 or resume a previous test exchange.
+    // RFC 7301 §3.1. Only the negotiation fixture offers HTTP/2. Never resume a session.
     config.alpn_protocols = match alpn {
         Alpn::Http11 => vec![b"http/1.1".to_vec()],
         Alpn::Absent => Vec::new(),

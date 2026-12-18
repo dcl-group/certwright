@@ -43,6 +43,7 @@ deny = [
     { crate = "tokio-rustls", deny-multiple-versions = true },
     { crate = "zeroize", deny-multiple-versions = true },
     { crate = "der", deny-multiple-versions = true },
+    { crate = "yasna", deny-multiple-versions = true },
     { crate = "spki", deny-multiple-versions = true },
     { crate = "x509-cert", deny-multiple-versions = true },
     { crate = "base64ct", deny-multiple-versions = true },
