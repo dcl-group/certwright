@@ -6,7 +6,10 @@ use std::{
     sync::Arc,
 };
 
-use iri_string::types::{UriAbsoluteStr, UriAbsoluteString, UriReferenceStr};
+use iri_string::{
+    percent_encode::decode::{DecodedFragment, decode_whatwg_bytes},
+    types::{UriAbsoluteStr, UriAbsoluteString, UriReferenceStr},
+};
 
 use crate::Limits;
 
@@ -336,18 +339,40 @@ fn check_path(path: &str, relative: bool) -> Result<(), RouteError> {
         {
             return Err(RouteError::UnsafePath);
         }
-        // Disallow escaped slash, backslash, query and fragment separators and ASCII controls.
-        if segment.as_bytes().windows(3).any(|s| {
-            matches!(
-                s,
-                [b'%', b'2' | b'3' | b'7', b'F' | b'f']
-                    | [b'%', b'5', b'C' | b'c']
-                    | [b'%', b'2', b'3']
-                    | [b'%', b'0' | b'1', _]
+        if segment.contains('%') {
+            check_escapes(segment)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_escapes(segment: &str) -> Result<(), RouteError> {
+    // The URI parser has already validated each triplet. Inspect adjacent escaped octets
+    // without building a decoded path or using it for signing (RFC 3986 §2.4).
+    let mut previous = None;
+    for fragment in decode_whatwg_bytes(segment.as_bytes()).bytes_fragments() {
+        let byte = match fragment {
+            DecodedFragment::Direct(_) => {
+                previous = None;
+                continue;
+            }
+            DecodedFragment::StrayPercent => return Err(RouteError::InvalidUrl),
+            DecodedFragment::DecodedByte(byte) => byte,
+        };
+        // RFC 3629 §4 and §10. Reject non-shortest prefixes, including the obsolete extended
+        // forms, before a downstream decoder could reinterpret an encoded path separator.
+        if byte.is_ascii_control()
+            || matches!(byte, b'/' | b'\\' | b'?' | b'#')
+            || matches!(
+                (previous, byte),
+                (Some(0xc0 | 0xc1 | 0xf8 | 0xfc), 0x80..=0xbf)
+                    | (Some(0xe0), 0x80..=0x9f)
+                    | (Some(0xf0), 0x80..=0x8f)
             )
-        }) {
+        {
             return Err(RouteError::UnsafePath);
         }
+        previous = Some(byte);
     }
     Ok(())
 }
@@ -379,6 +404,46 @@ mod tests {
                     assert_eq!(path.unwrap().origin_form(), format!("/{encoded}"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn non_shortest_path_prefixes_are_rejected_before_relative_resolution() {
+        // RFC 3629 §10 and design §4.2. The query stays opaque. No valid UTF-8 is rewritten.
+        let limits = Limits::new(Duration::from_secs(1), Duration::from_secs(2)).unwrap();
+        let base = Target::parse("https://ca.example/", &limits).unwrap();
+        for path in [
+            "a%C0%AFb",
+            "%c0%ae%2e",
+            "%e0%80%af",
+            "%F0%80%80%AF",
+            "%fc%80%80%80%80%ae",
+        ] {
+            let full = format!("https://ca.example/{path}/admin");
+            assert_eq!(Target::parse(&full, &limits), Err(RouteError::UnsafePath));
+            assert_eq!(
+                base.resolve(&format!("{path}/../test"), &limits),
+                Err(RouteError::UnsafePath)
+            );
+            let query = format!("?q={path}");
+            assert_eq!(
+                base.resolve(&query, &limits).unwrap().origin_form(),
+                format!("/{query}")
+            );
+        }
+        for path in [
+            "%C3%A9",
+            "%e0%A0%80",
+            "%F0%90%80%80",
+            "%c0x%af",
+            "%C0/%af",
+            "%C0",
+            "%FF",
+        ] {
+            assert_eq!(
+                base.resolve(path, &limits).unwrap().origin_form(),
+                format!("/{path}")
+            );
         }
     }
 

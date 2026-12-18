@@ -111,6 +111,13 @@ fn every_executable_spelling_and_optional_presence_affects_equality() {
 #[test]
 fn invalid_or_duplicate_endpoint_and_metadata_members_fail_closed() {
     let caps = limits();
+    for path in ["acme%c0%afadmin", "%C0%AE%C0%AE/admin"] {
+        let endpoint = REQUIRED.replace("ca.example/o", &format!("ca.example/{path}"));
+        assert_eq!(
+            decode(&format!("{{{endpoint}}}"), &caps).unwrap_err(),
+            FailureKind::InvalidResponse
+        );
+    }
     for field in REQUIRED.split(',') {
         let missing = REQUIRED
             .split(',')

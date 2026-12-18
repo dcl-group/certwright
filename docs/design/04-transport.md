@@ -161,8 +161,10 @@ dot, a numeric or hexadecimal final label, noncanonical IPv4 text and unbrackete
 complete canonical IPv4 address is a literal. Do not feed it to a name resolver. See
 [RFC 3986 §7.4](https://www.rfc-editor.org/rfc/rfc3986#section-7.4). This restriction concerns HTTP
 hosts. Apply separate [DNS identifier rules](07-orders-dns01.md) to orders. In paths, reject encoded
-slash, backslash, question mark, number sign and ASCII controls before resolution. Leave escaped
-query octets intact.
+slash, backslash, question mark, number sign and ASCII controls before resolution. Reject adjacent
+escaped octets that start a non-shortest UTF-8 encoding, including legacy five- and six-byte
+prefixes, under the [local path policy](16-decisions.md#163-http-connector). Leave escaped query
+octets intact.
 
 Keep the exact resolved absolute URL for the JWS. Compare origins separately by scheme, normalized
 host and effective port. Use the original authority for Host. An empty absolute path maps to the

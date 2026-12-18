@@ -84,3 +84,5 @@
   transport fails in its first poll.
 - Preserved help and terms relations on valid index links. Distinguished unsafe anchors from
   unrelated link contexts without authorizing any traversal.
+- Rejected ambiguous non-shortest encodings in path escapes before resolving relative links.
+  Preserved original text and opaque query bytes.

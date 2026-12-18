@@ -111,6 +111,14 @@ each require explicit authorization.
 
 ## 16.3 HTTP connector
 
+Keep the wire path opaque for signing. As an additional local check, reject adjacent escaped bytes
+starting with C0, C1, F8 or FC followed by a continuation byte, E0 followed by 80–9F, or F0 followed
+by 80–8F. These prefixes can lead to ambiguous decoding including the
+[non-shortest forms discussed in RFC 3629 §10](https://www.rfc-editor.org/rfc/rfc3629#section-10).
+Reject them before merging paths, even when incomplete. A legacy provider using the same byte pairs
+as binary data needs different endpoint spellings. Requiring UTF-8 text throughout would also
+exclude unrelated opaque octets. This check never decodes query bytes or changes the signing target.
+
 Use `hyper::client::conn::http1` for the first bundled connector. The
 [exchange contract](04-transport.md#45-http1-response-processing) requires a caller-owned driver, an
 exact request target and a bounded stream between TLS and the HTTP decoder. A connection per
