@@ -58,8 +58,15 @@ fn invalid_controls_and_unreachable_cuts_are_refused() -> Result<(), MockError> 
     for wait in [Duration::ZERO, Duration::MAX] {
         assert_eq!(step()?.timeout(wait).unwrap_err(), MockError::Invalid);
         assert_eq!(peer.wait_done(1, wait), Err(MockError::Invalid));
+        assert_eq!(peer.wait_request_bytes(1, 1, wait), Err(MockError::Invalid));
     }
+    let wait = Duration::from_secs(1);
+    assert_eq!(peer.wait_request_bytes(1, 0, wait), Err(MockError::Invalid));
     for id in [0, 129, usize::MAX] {
+        assert_eq!(
+            peer.wait_request_bytes(id, 1, wait),
+            Err(MockError::Invalid)
+        );
         assert_eq!(
             peer.wait_done(id, Duration::from_secs(1)),
             Err(MockError::Invalid)

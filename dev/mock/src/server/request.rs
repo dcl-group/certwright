@@ -50,19 +50,32 @@ pub(super) async fn read(
     // RFC 9112 §§6.3 and 9.3.2. The declared length ends the request. This single-use
     // mock also refuses pipelined plaintext that is ready in another buffer. Never wait
     // for EOF before replying. Dropping a pending AsyncReadExt::read consumes no bytes.
-    let probe = scratch.get_mut(..1).ok_or(Outcome::InvalidRequest)?;
+    guard_boundary(tls, control, std::future::ready(Ok(()))).await?;
+    Ok(matched)
+}
+
+// Keep observing one additional byte during a scripted pre-effect pause. A byte that
+// arrived first invalidates the effect, but cannot independently release the barrier.
+pub(super) async fn guard_boundary(
+    tls: &mut (impl AsyncRead + Unpin),
+    control: &Control,
+    gate: impl Future<Output = Result<(), Outcome>>,
+) -> Result<(), Outcome> {
+    let mut probe = Zeroizing::new([0_u8]);
+    let mut gate = std::pin::pin!(gate);
     tokio::select! {
         biased;
-        result = tls.read(probe) => {
+        result = tls.read(&mut *probe) => {
             if let Ok(n) = result {
-                control.update(|e| e.request_bytes = e.request_bytes.saturating_add(n));
+                control.record_input(n);
             }
+            gate.await?;
             match super::client_end(result) {
-                Outcome::ClientClosed => Ok(matched),
+                Outcome::ClientClosed => Ok(()),
                 outcome => Err(outcome),
             }
         }
-        () = std::future::ready(()) => Ok(matched),
+        result = &mut gate => result,
     }
 }
 
@@ -100,7 +113,7 @@ async fn read_some(
     if n == 0 {
         return Err(Outcome::Disconnected);
     }
-    control.update(|e| e.request_bytes = e.request_bytes.saturating_add(n));
+    control.record_input(n);
     Ok(n)
 }
 
@@ -180,6 +193,7 @@ mod tests {
     fn refuses_ambiguous_request_framing_before_an_effect() {
         // RFC 9112 §§2.1, 3.2, 6.1, 6.3 and RFC 9110 §8.6. This peer
         // accepts only one HTTP/1.1 request with absent or fixed length.
+        // RFC 9110 §§7.6.1 and 7.8. Match whole connection options in every list.
         let other = b"GET / HTTP/1.1\r\nHost: a\r\nConnection: , x-upgrade, close,\r\n\r\n";
         assert_eq!(parse(other, None), Ok((0, false)));
         for invalid in [
@@ -249,6 +263,7 @@ mod tests {
     async fn buffered_surplus_is_rejected_across_read_boundaries() {
         use tokio::io::AsyncReadExt as _;
 
+        // RFC 9112 §6.3 and design §14.3. Check every split of the final byte pair.
         let control = Control::new().unwrap();
         let head = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\n";
         let step = Step::new("POST", "a", "/", b"", b"")

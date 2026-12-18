@@ -20,7 +20,8 @@ pub enum Barrier {
     BeforeHandshake,
     /// TLS established, before reading HTTP.
     BeforeRequest,
-    /// A matching HTTP request is complete, before any effect.
+    /// A matching HTTP request is complete, before any effect. Additional plaintext observed
+    /// during the pause prevents the effect once the controller releases the barrier.
     BeforeEffect,
     /// After the optional synthetic effect, before the first response byte.
     AfterEffect,

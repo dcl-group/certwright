@@ -231,7 +231,12 @@ impl MockServer {
     /// Fails for an invalid ID, a zero wait or one over 60 seconds, an expired
     /// wait, or a completed or stopped exchange. Timeout does not release a pause.
     pub fn wait_paused(&self, id: usize, at: Barrier, wait: Duration) -> Result<(), MockError> {
-        self.control.wait(id, Some(at), wait).map(|_| ())
+        let event = self.control.wait(id, wait, |e| e.paused == Some(at))?;
+        if event.paused == Some(at) {
+            Ok(())
+        } else {
+            Err(MockError::NotPaused)
+        }
     }
 
     /// Resume exactly one matching, currently paused exchange.
@@ -250,7 +255,28 @@ impl MockServer {
     /// Fails for an invalid ID, a zero wait or one over 60 seconds, an expired
     /// wait, or shutdown before the connection was accepted.
     pub fn wait_done(&self, id: usize, wait: Duration) -> Result<Event, MockError> {
-        self.control.wait(id, None, wait)
+        self.control.wait(id, wait, |_| false)
+    }
+
+    /// Waits for at least `minimum` HTTP request bytes or a terminal event.
+    ///
+    /// Inspect [`Event::request_bytes`] even on success. A connection can end early.
+    /// This does not release a pause or grant permission for an effect.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a zero minimum, invalid ID, zero wait, wait over 60 seconds,
+    /// expired wait or stopped worker without a matching event.
+    pub fn wait_request_bytes(
+        &self,
+        id: usize,
+        minimum: usize,
+        wait: Duration,
+    ) -> Result<Event, MockError> {
+        if minimum == 0 {
+            return Err(MockError::Invalid);
+        }
+        self.control.wait(id, wait, |e| e.request_bytes >= minimum)
     }
 
     /// Interrupt the listener and active connection, join, and return final counts.
@@ -374,7 +400,12 @@ async fn exchange(
     if !matched {
         return Err(Outcome::Mismatch);
     }
-    control.checkpoint(step, Barrier::BeforeEffect).await?;
+    let permission = control.checkpoint(step, Barrier::BeforeEffect);
+    if step.pauses_at(Barrier::BeforeEffect) {
+        request::guard_boundary(&mut tls, control, permission).await?;
+    } else {
+        permission.await?;
+    }
     control.update(|e| e.effect = step.effect);
     control.checkpoint(step, Barrier::AfterEffect).await?;
     respond(&mut tls, control, step).await?;

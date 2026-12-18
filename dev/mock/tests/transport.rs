@@ -166,7 +166,7 @@ fn disallowed_versions_protocols_and_sni_stop_before_http() -> TestResult {
 
 #[test]
 fn unsupported_framing_and_partial_requests_cannot_trigger_effects() -> TestResult {
-    // RFC 9112 §§3.2, 6.3, 8. Verify the journal independently of the parser.
+    // RFC 9112 §§3.2, 6.3, 8 and RFC 9110 §§7.6.1, 7.8. Check the independent journal.
     let peer = MockServer::start()?;
     for request in [
         b"GET / HTTP/1.1\r\nHost: localhost\r\nHost: localhost\r\n\r\n".as_slice(),
@@ -199,7 +199,7 @@ fn unsupported_framing_and_partial_requests_cannot_trigger_effects() -> TestResu
 fn extra_plaintext_in_the_final_body_record_fails_before_the_effect() -> TestResult {
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         let peer = MockServer::start_with(version)?;
-        // A body larger than the head scratch space forces a separate body read,
+        // RFC 9112 §6.3 and design §14.3. Exceed the head scratch space to force a body read,
         // even if the kernel coalesces every write. Put the extra octet in the final record.
         let head = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65537\r\n\r\n";
         let expected = vec![b'x'; 65_537];
@@ -229,6 +229,50 @@ fn extra_plaintext_in_the_final_body_record_fails_before_the_effect() -> TestRes
         assert!(event.request && event.effect);
         let journal = peer.shutdown()?;
         assert_eq!((journal.requests, journal.effects), (1, 1));
+    }
+    Ok(())
+}
+
+#[test]
+fn extra_plaintext_during_the_effect_pause_prevents_acceptance() -> TestResult {
+    // RFC 9112 §6.3 and design §14.3. The first request is complete and the
+    // effect has not happened. Deliver the next record while that decision is held.
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version)?;
+        for body in [b"".as_slice(), b"x"] {
+            let request = format!(
+                "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            let bytes = [request.as_bytes(), body].concat();
+            let id = peer.enqueue(
+                Step::new("POST", "localhost", "/", OK, b"{}")?
+                    .expect_body(body)?
+                    .effect()
+                    .pause_at(Barrier::BeforeEffect)?,
+            )?;
+            let mut tls = send(&peer, &bytes)?;
+            peer.wait_paused(id, Barrier::BeforeEffect, WAIT)?;
+            assert_eq!(peer.journal().events[id - 1].request_bytes, bytes.len());
+            tls.write_all(b"extra")?;
+            tls.flush()?;
+            // Wait for the worker to see the octet so release cannot outrun TCP delivery.
+            let held = peer.wait_request_bytes(id, bytes.len() + 1, WAIT)?;
+            assert_eq!(held.paused, Some(Barrier::BeforeEffect));
+            assert!(held.request && !held.effect);
+            peer.release(id, Barrier::BeforeEffect)?;
+            let event = peer.wait_done(id, WAIT)?;
+            assert_eq!(event.outcome, Outcome::InvalidRequest);
+            assert!(event.request && !event.effect);
+            assert_eq!(event.request_bytes, bytes.len() + 1);
+            assert_eq!(event.response_bytes, 0);
+            assert_eq!(peer.wait_request_bytes(id, bytes.len() + 2, WAIT)?, event);
+        }
+        let journal = peer.shutdown()?;
+        assert_eq!(
+            (journal.requests, journal.effects, journal.response_bytes),
+            (2, 0, 0)
+        );
     }
     Ok(())
 }

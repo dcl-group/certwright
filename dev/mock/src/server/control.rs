@@ -192,6 +192,13 @@ impl Control {
         }
     }
 
+    pub(super) fn record_input(&self, n: usize) {
+        if n != 0 {
+            self.update(|e| e.request_bytes = e.request_bytes.saturating_add(n));
+            self.changed.notify_all();
+        }
+    }
+
     pub(super) fn snapshot(&self) -> Journal {
         let state = self.lock();
         // Even 128 replies at the individual 4 MiB limit fit in a 32-bit usize.
@@ -233,17 +240,18 @@ impl Control {
     pub(super) fn wait(
         &self,
         id: usize,
-        at: Option<Barrier>,
         wait: Duration,
+        ready: impl Fn(&Event) -> bool,
     ) -> Result<Event, MockError> {
         if !(1..=MAX_CONNECTIONS).contains(&id) || wait.is_zero() || wait > MAX_TIMEOUT {
             return Err(MockError::Invalid);
         }
         let index = id.saturating_sub(1);
         let reached = |state: &State| {
-            state.events.get(index).is_some_and(|event| {
-                event.outcome != Outcome::Active || (at.is_some() && event.paused == at)
-            })
+            state
+                .events
+                .get(index)
+                .is_some_and(|event| event.outcome != Outcome::Active || ready(event))
         };
         let (state, _) = self
             .changed
@@ -256,11 +264,7 @@ impl Control {
                 MockError::Timeout
             });
         }
-        let event = state.events.get(index).ok_or(MockError::Stopped)?;
-        if at.is_some() && event.paused != at {
-            return Err(MockError::NotPaused);
-        }
-        Ok(*event)
+        state.events.get(index).copied().ok_or(MockError::Stopped)
     }
 
     pub(super) fn release(&self, id: usize, at: Barrier) -> Result<(), MockError> {

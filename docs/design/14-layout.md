@@ -103,10 +103,13 @@ script. A lone option does not establish a protocol switch under
 [RFC 9110 §7.8](https://www.rfc-editor.org/rfc/rfc9110#section-7.8). Rejecting it catches an
 unexpected client configuration. At the
 [request boundary](https://www.rfc-editor.org/rfc/rfc9112#section-6.3), reject surplus plaintext in
-the same read or immediately available to one additional nonblocking read. Waiting for EOF would
-deadlock a requester waiting for the reply. A later write cannot invalidate a committed effect. Use
-the explicit close observation to detect extra plaintext after the reply. Never interpret it as a
-new request.
+the same read or immediately available to one additional nonblocking read. During a scripted pause
+before the effect, continue polling for one extra byte until release. Expose its arrival through the
+bounded request byte counter. The controller can wait for that observation to avoid racing network
+delivery. Preserve the completed request count, reject the extra byte and suppress the effect. Do
+not wait for EOF before replying. A later write cannot invalidate a committed effect. Use the
+explicit close observation to detect extra plaintext after the reply. Never interpret it as a new
+request.
 
 The first implementation uses Tokio, rustls with an explicit AWS-LC provider, httparse on the
 request side and rcgen for ephemeral test identities. Scripted effects are synthetic. ACME account
