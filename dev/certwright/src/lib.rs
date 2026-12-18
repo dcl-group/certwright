@@ -5,6 +5,8 @@
 
 mod clock;
 mod core_types;
+#[cfg(test)]
+mod exchange;
 mod identity;
 #[cfg(test)]
 mod protocol;

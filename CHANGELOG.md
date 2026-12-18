@@ -43,3 +43,4 @@
 - Checked body grants against the originating exchange, declared size and application cap.
 - Added a bounded mock check for client closure during an incomplete reply, independent of server
   shutdown.
+- Exercised client clock domains, independent commit timeouts and cancellation-safe FIFO slots.

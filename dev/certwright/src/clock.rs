@@ -10,6 +10,12 @@ use std::{
 
 use crate::core_types::FailureKind;
 
+#[cfg(test)]
+mod domain;
+
+#[cfg(test)]
+use domain::Time;
+
 /// Caller-owned observation clock and wakeable monotonic timer.
 ///
 /// The origin must stay fixed for the client's lifetime. All methods and future polls must
@@ -93,3 +99,6 @@ impl fmt::Display for DeadlineError {
 }
 
 impl Error for DeadlineError {}
+
+#[cfg(test)]
+mod tests;
