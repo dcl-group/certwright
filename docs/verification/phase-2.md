@@ -52,10 +52,11 @@ The [guard tests](../../dev/scripts/test_verify.py) check declared and resolved 
 reject 15 declaration substitutions. Both packages retain `publish = false`. A package test opens
 the real Cargo archive, verifies its allowlist and creates a separate project using only the
 extracted client and registry sources. The mock archive contains its unit tests and doctests. The
-original separate consumer ran the three limit tests and fourteen transport tests from the
-repository against the extracted server library. The [verifier](../../dev/scripts/verify.py) now
-repeats this check using a second temporary project, including the added ALPN test. It copies the
-repository's test sources into that project and resolves the mock to the unmodified extraction. The
+first external mock consumer ran three repository limit tests, twelve repository transport tests and
+two of its own controller checks against an early extraction. The
+[verifier](../../dev/scripts/verify.py) now copies the complete repository integration suites into a
+temporary project. Both compilers passed the three limit and fifteen transport tests against the
+unchanged mock extraction. These include the large intermediate, client closure and ALPN cases. The
 client is absent from that graph. No registry publication was attempted.
 
 The native dependency review compared 80 packaged non-vendored files in aws-lc-sys 0.48.0 with
