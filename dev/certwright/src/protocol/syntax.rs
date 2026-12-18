@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 // RFC 9110 §5.6.3. In particular, do not accept LF, CR or Unicode whitespace.
-pub(super) fn ows(mut bytes: &[u8]) -> &[u8] {
+pub(crate) fn ows(mut bytes: &[u8]) -> &[u8] {
     while let [b' ' | b'\t', rest @ ..] = bytes {
         bytes = rest;
     }
@@ -11,6 +11,11 @@ pub(super) fn ows(mut bytes: &[u8]) -> &[u8] {
         bytes = rest;
     }
     bytes
+}
+
+// RFC 9110 §5.6.2. Field names and parameter tokens use the same ASCII alphabet.
+pub(crate) fn tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
 /// One forward pass through a field bounded by the transport's aggregate byte limit.
@@ -34,11 +39,7 @@ impl<'a> Cursor<'a> {
 
     // RFC 9110 §5.6.2.
     pub fn token(&mut self) -> Option<&'a [u8]> {
-        let n = self
-            .0
-            .iter()
-            .take_while(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
-            .count();
+        let n = self.0.iter().take_while(|&&b| tchar(b)).count();
         let (token, rest) = self.0.split_at_checked(n)?;
         self.0 = rest;
         (!token.is_empty()).then_some(token)
@@ -66,6 +67,31 @@ impl<'a> Cursor<'a> {
             let (&escaped, rest) = self.0.split_first()?;
             decoded.push(escaped);
             self.0 = rest;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cursor, ows, tchar};
+
+    #[test]
+    fn only_http_whitespace_and_token_bytes_have_syntactic_meaning() {
+        // RFC 9110 §5.6.2 also defines the alphabet by excluding delimiters from VCHAR.
+        let delimiters = br#"(),/:;<=>?@[\]{}""#;
+        for byte in u8::MIN..=u8::MAX {
+            let input = [byte, b'x', byte];
+            let expected = byte.is_ascii_graphic() && !delimiters.contains(&byte);
+            assert_eq!(tchar(byte), expected);
+            assert_eq!(Cursor(&input).token().is_some(), expected);
+            assert_eq!(
+                ows(&input),
+                if matches!(byte, 9 | 32) {
+                    b"x".as_slice()
+                } else {
+                    &input
+                }
+            );
         }
     }
 }

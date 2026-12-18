@@ -174,6 +174,8 @@ pub(crate) fn inspect(
     let (location_status, location) = match single(fields.values("location")) {
         Err(()) => (LocationStatus::Ambiguous, None),
         Ok(None) => (LocationStatus::Missing, None),
+        // Local profile. An empty Location cannot identify a provisionally created resource.
+        Ok(Some([])) => (LocationStatus::Invalid, None),
         Ok(Some(raw)) => match context.resolve(raw) {
             None => (LocationStatus::Invalid, None),
             Some(url) if !context.allowed(&url) => (LocationStatus::Denied, None),
@@ -198,10 +200,7 @@ pub(super) struct Context<'a> {
 
 impl Context<'_> {
     pub fn resolve(&self, raw: &[u8]) -> Option<Target> {
-        // RFC 3986 §5. Always use the actual response URL, including its exact query.
-        if raw.is_empty() {
-            return None;
-        }
+        // RFC 3986 §5.2.2. Empty Link references inherit the full path and exact query.
         self.target
             .resolve(str::from_utf8(raw).ok()?, self.limits)
             .ok()

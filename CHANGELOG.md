@@ -60,3 +60,5 @@
 - Enforced the protocol dependency version policy on each active tree, including packaged consumers.
 - Counted numeric scalars consistently when applications unify Serde JSON features. Preserved all
   key and depth checks on real objects.
+- Resolved empty Link targets against the exact response URI. Kept blank Location fields invalid and
+  shared HTTP whitespace and token checks across the client.

@@ -33,6 +33,7 @@ pub(crate) use directory::directory;
 pub(crate) use fields::inspect;
 pub(crate) use problem::problem;
 pub(crate) use retry::retry;
+pub(crate) use syntax::{ows, tchar};
 
 /// Bounded, untrusted metadata. Never grants authority to fetch, sign or accept terms.
 #[derive(Clone)]

@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::protocol::{ows, tchar};
 use crate::{AdapterError, AdapterResult, Limits, Method};
 
 /// A single, unparsed date or delay within the aggregate field budget.
@@ -179,23 +180,10 @@ pub(super) enum Framing {
     Oversize,
 }
 
-// RFC 9110 §5.6.3 permits SP and HTAB as optional whitespace.
-fn ows(mut input: &[u8]) -> &[u8] {
-    while let [b' ' | b'\t', rest @ ..] = input {
-        input = rest;
-    }
-    while let [rest @ .., b' ' | b'\t'] = input {
-        input = rest;
-    }
-    input
-}
-
-// RFC 9110 `5.1, 5.5 and 5.6.2. The HTTP decoder is responsible for line syntax.
+// RFC 9110 §§5.1, 5.5 and 5.6.2. The HTTP decoder is responsible for line syntax.
 fn valid_field(name: &str, value: &[u8]) -> bool {
     !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        && name.bytes().all(tchar)
         && value
             .iter()
             .all(|b| *b == b'\t' || (*b >= b' ' && *b != 127))

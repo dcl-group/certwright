@@ -11,7 +11,7 @@ use std::{
 use hyper::{HeaderMap, Version, header};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::{AdapterError, AdapterResult, Limits};
+use crate::{AdapterError, AdapterResult, Limits, protocol::ows};
 
 pub(super) struct Input {
     pub(super) limits: Limits,
@@ -176,7 +176,7 @@ impl Input {
                 value
                     .as_bytes()
                     .split(|b| *b == b',')
-                    .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"upgrade"))
+                    .any(|token| ows(token).eq_ignore_ascii_case(b"upgrade"))
             })
         {
             state.interim_left = responses;

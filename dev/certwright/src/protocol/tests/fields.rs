@@ -339,3 +339,31 @@ fn large_quoted_values_and_expanded_relative_references_have_finite_limits() {
     assert_eq!(exact.location_status(), LocationStatus::Valid);
     assert_eq!(exact.link_status(), LinkStatus::Valid);
 }
+
+#[test]
+fn empty_link_targets_keep_the_effective_query_but_blank_locations_are_invalid() {
+    // RFC 8288 §3.1 and RFC 3986 §5.2.2. Preserve empty and repeated query components.
+    let caps = limits();
+    let policy = routing(&caps);
+    let links = b"<>; rel=alternate, <8>; rel=next, <>; rel=index, <>; rel=help";
+    let (fields, _) = ResponseFields::project(
+        [("Location", b" \t ".as_slice()), ("Link", links.as_slice())],
+        &caps,
+    )
+    .unwrap();
+    for suffix in ["", "?", "?x=%2b&x=%2B&"] {
+        let target = Target::parse(&format!("{BASE}{suffix}"), &caps).unwrap();
+        let head = inspect(&fields, &target, &policy, &caps, Purpose::NewOrder);
+        assert_eq!(head.location_status(), LocationStatus::Invalid);
+        assert_eq!(head.location(), None);
+        assert_eq!(head.link_status(), LinkStatus::Valid);
+        assert_eq!(head.index(), IndexStatus::Mismatch);
+        assert_eq!(head.links().len(), 2);
+        assert_eq!(head.links()[0].target(), target.as_str());
+        assert_eq!(
+            head.links()[1].target(),
+            "https://ca.example/certificates/8"
+        );
+        assert_eq!(head.help()[0].display_url(), Some(target.as_str()));
+    }
+}

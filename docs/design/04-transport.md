@@ -158,14 +158,20 @@ required slash in [origin-form](https://www.rfc-editor.org/rfc/rfc9112#section-3
 changing the JWS string. Verify this mapping before signing and the effective target after dispatch.
 No other transport rewrite is allowed.
 
-Resolve HTTP Location and Link only against the actual response URL. A single validated Location can
-produce a provisional order read reference on newOrder 201. For registration 200/201 or lookup 200
-it supplies provisional account evidence for original-key lookup only. Never sign a request to an
-unconfirmed account Location. A complete matching account response can establish a binding. A
-pagination next link is actionable only on a successful orders page. Certificate alternate relations
-are actionable only on a successful matching certificate resource. A challenge up link validates the
-existing parent. Other links, redirects and error locations never confer signing authority.
-Display-only references follow [section 6](06-directory-accounts.md).
+Resolve HTTP Location and Link only against the actual response URL. An
+[empty Link target](https://www.rfc-editor.org/rfc/rfc8288#section-3.1) inherits the path and query
+under [RFC 3986 §5.2.2](https://www.rfc-editor.org/rfc/rfc3986#section-5.2.2). Observe
+self-references and apply the [cycle checks](08-certificates.md#82-link-traversal) before any
+traversal. As a local restriction, reject an empty or whitespace-only Location. It provides no
+distinct resource reference and could bind a creation endpoint to itself.
+
+A single validated Location can produce a provisional order read reference on newOrder 201. For
+registration 200/201 or lookup 200 it supplies provisional account evidence for original-key lookup
+only. Never sign a request to an unconfirmed account Location. A complete matching account response
+can establish a binding. A pagination next link is actionable only on a successful orders page.
+Certificate alternate relations are actionable only on a successful matching certificate resource. A
+challenge up link validates the existing parent. Other links, redirects and error locations never
+confer signing authority. Display-only references follow [section 6](06-directory-accounts.md).
 
 ### Directory index links
 
