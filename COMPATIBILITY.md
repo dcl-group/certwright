@@ -20,8 +20,8 @@ with synthetic inputs. They establish no support for a CA or profile.
 ES256 is the sole account signing algorithm and HS256 is the sole EAB algorithm. The first leaf
 profile permits uncompressed named P-256/P-384 and pre-signed ML-DSA-44/65/87 requests. RSA,
 Ed25519, P-521 and compressed EC leaf requests are unsupported. This says nothing about issuer keys
-or CA acceptance. The proposed bundled transport is HTTP/1.1-only, without pooling. Extra providers,
-algorithms and formats require their own evidence.
+or CA acceptance. The bundled transport requires the server to select HTTP/1.1 via ALPN. Use a fresh
+connection for each request. Extra providers, algorithms and formats require their own evidence.
 
 An account lookup requires a
 [known dedicated account key](docs/design/05-crypto-jose.md#account-key-preflight). Importing an
@@ -72,7 +72,10 @@ remains a typed problem. Record actual behavior per build.
 
 The [mock tests](dev/mock/tests/transport.rs) use ephemeral test roots and independent request
 decoding. They cover TLS versions, request matching, raw response faults and process interruption.
-The mock implements no account, order or certificate authorization logic.
+The [client tests](dev/certwright/tests/https.rs) use real loopback sockets on both TLS versions.
+They verify refusal before resolution, exact request bytes, cancellation, input limits and holds
+across response loss. A [process test](dev/certwright/tests/recovery.rs) checks committed reads
+across abrupt exit. The mock implements no account, order or certificate authorization logic.
 
 ## Provider evidence
 

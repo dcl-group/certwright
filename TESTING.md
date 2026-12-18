@@ -74,6 +74,16 @@ preview. Require a clean checkout for release evidence. The metadata check runs 
 public reachability at the [publication gate](docs/design/17-open-points.md). No check publishes a
 package. Keep [external checks](live/README.md) separate and opt-in.
 
+## Loopback HTTPS and worker loss
+
+Run `cargo test -p certwright --features https --locked --test https --test recovery` from
+[dev](dev/Cargo.toml). The HTTPS suite uses an injected resolver, new roots, IPv4 loopback and an
+IPv6 control socket. It installs no trust roots and never consults DNS. The recovery test starts the
+same test binary as a worker under a separate temporary directory. It kills selected workers,
+reopens each test journal in a fresh process and checks the independent mock's counters. A
+synchronous test store can demonstrate a crash boundary. Deployments need an authenticated, fenced
+and nonblocking store.
+
 ## Parser fuzzing
 
 The [isolated harness](dev/fuzz/README.md) runs under AddressSanitizer. Follow its setup and run

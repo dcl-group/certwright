@@ -55,3 +55,5 @@
 - Exercised directory discovery through the independent TLS peer, including framing errors, lost
   connections, partial reads, failed handshakes and cancellation. Kept the mock dependency out of
   the client package.
+- Reopened a synchronized test journal after process termination and checked that a retained hold or
+  debit prevented a second request.
