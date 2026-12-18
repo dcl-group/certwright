@@ -34,6 +34,8 @@ pub enum Outcome {
     TlsFailed,
     /// A read or write failed, or the peer closed before completing its request.
     Disconnected,
+    /// A scripted wait saw the client end its TLS stream or disconnect its socket.
+    ClientClosed,
     /// The absolute connection deadline expired, possibly while paused.
     TimedOut,
     /// Controller shutdown interrupted the exchange.

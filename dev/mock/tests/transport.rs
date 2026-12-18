@@ -637,3 +637,45 @@ fn a_large_intermediate_uses_multiple_tls_records_with_explicit_trust() -> TestR
     }
     Ok(())
 }
+
+#[test]
+fn the_peer_observes_client_closure_separately_from_server_timeout() -> TestResult {
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version)?;
+        for finish in [None, Some(true), Some(false)] {
+            let id = peer.enqueue(ordinary()?.await_client_close())?;
+            let mut tls = send(&peer, GET)?;
+            let mut response = vec![0; OK.len() + 2];
+            tls.read_exact(&mut response)?;
+            assert!(response == [OK, b"{}"].concat());
+            assert_eq!(peer.journal().events[id - 1].outcome, Outcome::Active);
+            match finish {
+                None => drop(tls),
+                Some(true) => {
+                    tls.conn.send_close_notify();
+                    tls.flush()?;
+                }
+                Some(false) => {
+                    tls.write_all(b"X")?;
+                    tls.flush()?;
+                }
+            }
+            let expected = if finish == Some(false) {
+                Outcome::InvalidRequest
+            } else {
+                Outcome::ClientClosed
+            };
+            assert_eq!(peer.wait_done(id, WAIT)?.outcome, expected);
+        }
+
+        let id = peer.enqueue(
+            ordinary()?
+                .await_client_close()
+                .timeout(Duration::from_secs(1))?,
+        )?;
+        let _still_open = send(&peer, GET)?;
+        assert_eq!(peer.wait_done(id, WAIT)?.outcome, Outcome::TimedOut);
+        assert_eq!(peer.shutdown()?.requests, 4);
+    }
+    Ok(())
+}

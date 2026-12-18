@@ -364,7 +364,40 @@ async fn exchange(
     control.checkpoint(step, Barrier::BeforeEffect).await?;
     control.update(|e| e.effect = step.effect);
     control.checkpoint(step, Barrier::AfterEffect).await?;
-    respond(&mut tls, control, step).await
+    respond(&mut tls, control, step).await?;
+    match step.end {
+        step::End::Notify => {
+            // TLS close_notify for TLS 1.2 (RFC 5246 §7.2.1) or 1.3 (RFC 8446 §6.1).
+            tls.shutdown().await.map_err(|_| Outcome::Disconnected)
+        }
+        step::End::Abrupt => Err(Outcome::Abrupt),
+        step::End::AwaitClient => {
+            let result = tls.read(&mut [0]).await;
+            // A synthetic EOF from the input limiter is not evidence of peer closure.
+            if tls.get_ref().0.reader().limit() == 0 {
+                return Err(Outcome::ResourceLimit);
+            }
+            Err(client_end(result))
+        }
+    }
+}
+
+fn client_end(result: io::Result<usize>) -> Outcome {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+
+    match result {
+        Ok(0) => Outcome::ClientClosed,
+        Ok(_) => Outcome::InvalidRequest,
+        Err(e)
+            if matches!(
+                e.kind(),
+                UnexpectedEof | ConnectionAborted | ConnectionReset | BrokenPipe
+            ) =>
+        {
+            Outcome::ClientClosed
+        }
+        Err(_) => Outcome::Disconnected,
+    }
 }
 
 async fn respond(
@@ -395,11 +428,7 @@ async fn respond(
             control.checkpoint(step, at).await?;
         }
     }
-    if step.abrupt {
-        return Err(Outcome::Abrupt);
-    }
-    // Send close_notify for TLS 1.2 (RFC 5246 §7.2.1) or 1.3 (RFC 8446 §6.1).
-    tls.shutdown().await.map_err(|_| Outcome::Disconnected)
+    Ok(())
 }
 
 #[cfg(test)]

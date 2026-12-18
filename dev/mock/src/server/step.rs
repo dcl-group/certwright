@@ -54,6 +54,13 @@ fn token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum End {
+    Notify,
+    Abrupt,
+    AwaitClient,
+}
+
 /// One request expectation and a bounded raw reply. The script owns temporary
 /// zeroizing copies of synthetic input. Formatting never exposes those copies.
 ///
@@ -73,7 +80,7 @@ pub struct Step {
     pub(super) response: Bytes,
     pub(super) head_len: usize,
     pub(super) effect: bool,
-    pub(super) abrupt: bool,
+    pub(super) end: End,
     pub(super) purpose: u16,
     pub(super) status: Option<u16>,
     pub(super) timeout: Duration,
@@ -141,7 +148,7 @@ impl Step {
             response,
             head_len: head.len(),
             effect: false,
-            abrupt: false,
+            end: End::Notify,
             purpose: 0,
             status: None,
             timeout: DEFAULT_TIMEOUT,
@@ -232,7 +239,18 @@ impl Step {
 
     /// Drop the connection after flushing the reply, omitting TLS `close_notify`.
     pub fn abrupt(mut self) -> Self {
-        self.abrupt = true;
+        self.end = End::Abrupt;
+        self
+    }
+
+    /// Wait for the client to close after flushing the last scripted fragment.
+    ///
+    /// The reply may be incomplete. A TLS close or disconnected socket yields
+    /// [`Outcome::ClientClosed`](crate::Outcome::ClientClosed). Extra plaintext is
+    /// invalid. The connection deadline still applies. The last call to this method
+    /// or [`Self::abrupt`] selects the ending. A prior scripted cut takes precedence.
+    pub fn await_client_close(mut self) -> Self {
+        self.end = End::AwaitClient;
         self
     }
 
