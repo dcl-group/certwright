@@ -209,6 +209,16 @@ fn phase_deadlines_only_shorten_the_original_interval() {
     );
     time.clock().advance_to(Duration::from_secs(10));
     assert_eq!(time.cap(&end, TICK).unwrap_err(), DeadlineError::Expired);
+
+    time.clock()
+        .advance_to(Duration::MAX.checked_sub(Duration::from_secs(10)).unwrap());
+    let short = time.deadline_after(Duration::from_secs(5)).unwrap();
+    let phase = time.cap(&short, Duration::from_secs(20)).unwrap();
+    assert_eq!(time.remaining(&phase), Ok(Duration::from_secs(5)));
+    assert_eq!(
+        time.deadline_after(Duration::from_secs(20)).unwrap_err(),
+        DeadlineError::Overflow
+    );
 }
 
 #[test]

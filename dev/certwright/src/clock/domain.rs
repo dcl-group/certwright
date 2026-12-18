@@ -92,10 +92,10 @@ impl<C: Clock> Time<C> {
         if now >= deadline.at {
             return Err(DeadlineError::Expired);
         }
-        let phase = now.checked_add(timeout).ok_or(DeadlineError::Overflow)?;
+        // An unrepresentable phase end is necessarily later than the valid outer deadline.
         Ok(Deadline {
             domain: Arc::clone(&self.domain),
-            at: phase.min(deadline.at),
+            at: now.saturating_add(timeout).min(deadline.at),
         })
     }
 

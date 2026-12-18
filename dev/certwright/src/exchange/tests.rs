@@ -130,6 +130,8 @@ struct Script {
     fail: Option<Event>,
     stop: Option<Event>,
     timeout: Option<Duration>,
+    allocation_refusal: Option<AdapterError>,
+    expire_on_delivery: bool,
     pause_commits: bool,
 }
 
@@ -322,6 +324,9 @@ impl Observer for Store {
         assert_eq!(request.attempt_limit(), 1);
         assert_eq!(request.operation(), OperationId::new([3; 16]).unwrap());
         assert_eq!(self.0.count(Event::Before(Transaction::Allocate)), 1);
+        if let Some(reason) = self.0.script.allocation_refusal {
+            return Err(reason);
+        }
         let allocation = request.allocated(AttemptId::new([2; 16]).unwrap());
         self.0.commit(Transaction::Allocate).await?;
         Ok(allocation)
@@ -481,6 +486,9 @@ impl Transport for Peer {
         self.0.mark(Event::Body);
         async move {
             self.0.at(Event::Delivered).await?;
+            if self.0.script.expire_on_delivery {
+                self.0.advance_to(EXCHANGE);
+            }
             drop(driver);
             limits.finish(self.0.script.reply.bytes.to_vec())
         }

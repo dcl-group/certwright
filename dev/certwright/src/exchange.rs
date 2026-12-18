@@ -106,15 +106,24 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
                 client.observer.allocate(request).await
             })
             .await
-            .map_err(|_| FailureKind::Observer)?
-            .map_err(|error| match error {
+            .map_err(|_| FailureKind::Observer)?;
+        if client.observer.namespace() != journal {
+            return Err(FailureKind::Observer);
+        }
+        let allocation = allocation.map_err(|error| {
+            let reason = match error {
                 AdapterError::PolicyDenied => FailureKind::PolicyDenied,
                 AdapterError::BudgetExhausted => FailureKind::BudgetExhausted,
-                _ => FailureKind::Observer,
-            })?;
-        if !Weak::ptr_eq(&allocation.key, &Arc::downgrade(&key))
-            || client.observer.namespace() != journal
-        {
+                _ => return FailureKind::Observer,
+            };
+            // Only a conclusive refusal can yield to a stop racing this commit.
+            client
+                .time
+                .check(&op.deadline, op.cancellation)
+                .err()
+                .unwrap_or(reason)
+        })?;
+        if !Weak::ptr_eq(&allocation.key, &Arc::downgrade(&key)) {
             return Err(FailureKind::Observer);
         }
         let plan = Plan {
@@ -322,6 +331,23 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             .time
             .cap(self.plan.deadline(), client.limits.exchange_timeout())
             .map_err(|error| error.failure_kind())?;
+        let result = self.receive(&deadline, receipt, attempt, decode).await;
+        // An in-progress poll may finish at expiry. Keep its facts (including required
+        // observations) but never publish a successful result outside the exchange window.
+        if !matches!(result, Err(FailureKind::Observer)) {
+            client.time.check(&deadline, self.op.cancellation)?;
+        }
+        result
+    }
+
+    async fn receive<R>(
+        &self,
+        deadline: &Deadline,
+        receipt: DispatchReceipt,
+        attempt: &mut Attempt,
+        decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
+    ) -> Result<R, FailureKind> {
+        let client = self.client;
         let spec = RequestSpec {
             purpose: self.plan.purpose(),
             method: self.plan.method(),
@@ -329,15 +355,15 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             payload: self.payload,
             body_limit: receipt.body_limit(),
         };
-        let (request, key) = transport::prepare(client, self.op, &deadline, &spec, receipt);
+        let (request, key) = transport::prepare(client, self.op, deadline, &spec, receipt);
         let received = client
             .time
-            .wait(&deadline, self.op.cancellation, async {
+            .wait(deadline, self.op.cancellation, async {
                 client.check_transport()?;
                 if client.observer.namespace() != self.plan.journal() {
                     return Err(FailureKind::Observer);
                 }
-                client.time.check(&deadline, self.op.cancellation)?;
+                client.time.check(deadline, self.op.cancellation)?;
                 attempt.summary.stage = Stage::PossibleWrite;
                 client
                     .transport
@@ -375,7 +401,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             .ok_or(FailureKind::InvalidResponse)?;
         self.observe(kind, receipt, at).await?;
         attempt.summary.headers_recorded = true;
-        client.time.check(&deadline, self.op.cancellation)?;
+        client.time.check(deadline, self.op.cancellation)?;
         let Receipt::Headers(head) = receipt else {
             return Err(FailureKind::InvalidResponse);
         };
@@ -390,7 +416,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             return Err(FailureKind::InvalidResponse);
         }
         let (body, limits) = stream.ok_or(FailureKind::InvalidResponse)?;
-        let bytes = self.read(&deadline, body, limits).await?;
+        let bytes = self.read(deadline, body, limits).await?;
         attempt.summary.stage = Stage::BodyComplete;
         attempt.summary.body_bytes = Some(bytes.len());
         if status == 200 {

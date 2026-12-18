@@ -62,3 +62,5 @@
   key and depth checks on real objects.
 - Resolved empty Link targets against the exact response URI. Kept blank Location fields invalid and
   shared HTTP whitespace and token checks across the client.
+- Rechecked the exchange deadline at delivery. Preserved evidence and required holds when a stop
+  coincides with a completed response or an allocation decision.

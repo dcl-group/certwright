@@ -499,3 +499,125 @@ fn changed_transport_policy_cannot_resume_a_suspended_driver() {
     assert_eq!(f.control.count(Event::Body), 0);
     f.idle();
 }
+
+#[test]
+fn simultaneous_stop_precedes_only_a_conclusive_allocation_refusal() {
+    use crate::AdapterError;
+
+    for reason in [
+        AdapterError::PolicyDenied,
+        AdapterError::BudgetExhausted,
+        AdapterError::Failed,
+    ] {
+        for cancel in [false, true] {
+            let f = Fixture::new(Script {
+                pause: Some(Before(Allocate)),
+                timeout: Some(SECOND),
+                allocation_refusal: Some(reason),
+                ..Script::default()
+            });
+            let mut work = pin!(f.run(Method::Get));
+            assert!(poll(work.as_mut()).is_pending());
+            let stopped = if cancel {
+                f.control.cancel();
+                FailureKind::Cancelled
+            } else {
+                f.control.advance_to(SECOND);
+                FailureKind::Deadline
+            };
+            f.control.release();
+            let failure = drive(work).unwrap_err();
+            let expected = if reason == AdapterError::Failed {
+                FailureKind::Observer
+            } else {
+                stopped
+            };
+            assert_eq!(failure.kind, expected);
+            assert_eq!(failure.evidence.cancellation_requested, cancel);
+            assert_eq!(failure.stage, Stage::Local);
+            assert!(failure.evidence.attempts.is_empty());
+            assert_eq!(f.control.count(Event::Debit), 0);
+            assert_eq!(f.control.count(Event::Start), 0);
+            f.idle();
+        }
+    }
+}
+
+#[test]
+fn exchange_expiry_during_a_ready_body_preserves_decisive_facts() {
+    for reply in [Reply::OK, Reply::PROBLEM] {
+        for lose_ack in [false, true] {
+            let f = Fixture::new(Script {
+                reply,
+                expire_on_delivery: true,
+                fail: lose_ack.then_some(Committed(Settle)),
+                ..Script::default()
+            });
+            let failure = drive(f.run(Method::Post)).unwrap_err();
+            let expected = if lose_ack {
+                FailureKind::Observer
+            } else {
+                FailureKind::Deadline
+            };
+            assert_eq!(failure.kind, expected);
+            assert!(!failure.evidence.cancellation_requested);
+            let attempt = failure.evidence.decisive_attempt().unwrap();
+            assert!(attempt.headers_recorded);
+            assert_eq!(attempt.settled, !lose_ack);
+            assert_eq!(attempt.body_bytes, Some(reply.bytes.len()));
+            assert_eq!(attempt.body_limit_recorded, reply.status == 403);
+            assert_eq!(f.control.count(Before(Settle)), 1);
+            assert_eq!(f.control.count(Event::Debit), 1);
+            assert_eq!(f.control.count(Event::Body), 1);
+            assert_eq!(
+                f.control.count(Event::Hold),
+                usize::from(reply.status == 403)
+            );
+            if reply.status == 200 {
+                assert_eq!(attempt.effect, Certainty::Confirmed);
+            }
+            f.idle();
+        }
+    }
+}
+
+#[test]
+fn a_directory_delivered_at_exchange_expiry_is_not_published() {
+    use crate::{OperationContext, OperationId};
+
+    const DIRECTORY: &[u8] = br#"{"newNonce":"https://ca.example/n","newAccount":"https://ca.example/a","newOrder":"https://ca.example/o"}"#;
+    for late in [false, true] {
+        let f = Fixture::new(Script {
+            reply: Reply {
+                bytes: DIRECTORY,
+                ..Reply::OK
+            },
+            expire_on_delivery: late,
+            ..Script::default()
+        });
+        let op = OperationContext {
+            scope: f.client.scope(),
+            operation: OperationId::new([3; 16]).unwrap(),
+            correlation: &f.correlation,
+            deadline: f.client.deadline_after(super::OPERATION).unwrap(),
+            cancellation: f.control.as_ref(),
+            attempt_limit: 1,
+            commit_timeout: COMMIT,
+        };
+        let outcome = drive(f.client.directory(&op, op.scope.directory()));
+        assert_eq!(f.client.cached_directory().unwrap().is_none(), late);
+        if late {
+            let failure = outcome.unwrap_err();
+            assert_eq!(failure.kind, FailureKind::Deadline);
+            assert!(!failure.evidence.cancellation_requested);
+            assert_eq!(failure.stage, Stage::Validated);
+            assert!(failure.evidence.decisive_attempt().unwrap().settled);
+        } else {
+            assert_eq!(outcome.unwrap().value.endpoint_revision(), 1);
+        }
+        assert_eq!(f.control.count(Event::Body), 1);
+        assert_eq!(f.control.count(Event::Debit), 1);
+        assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        f.idle();
+    }
+}
