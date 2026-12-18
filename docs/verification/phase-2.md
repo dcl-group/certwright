@@ -116,10 +116,14 @@ saw no connection after a trust or hostname failure.
 - `handshake_and_record_fragmentation_spend_the_same_cumulative_credit` used a large intermediate
   and one-byte TLS records. A separate local experiment measured each random handshake flight and
   record overhead, then aligned the final needed plaintext byte with the last TLS record. On both
-  TLS versions a total one below and exactly at 393,216, 589,824, 655,360 and 2,621,440 encrypted
-  bytes passed at the corresponding stage. One byte over failed. An overrun before a head produced
-  no status. A later one preserved the head and no completed body. The last case used a private
-  synthetic POST. This exact record alignment experiment is outside the automated suite.
+  TLS versions, the pre-body limit was 393,216 encrypted bytes. Grants of 32,768, 65,536 and
+  1,048,576 application bytes gave encrypted limits of 589,824, 655,360 and 2,621,440 bytes,
+  respectively. The [counter tests](../../dev/certwright/tests/core_types.rs) also cover a one-byte
+  grant, which allows 524,290 encrypted bytes. The alignment experiment tested the pre-body limit
+  and the three larger grants at the limit and one byte on either side. Each limit and one byte
+  below passed. One byte over failed. An overrun before a head produced no status. A later one
+  preserved the head and no completed body. The last case used a private synthetic POST. This exact
+  record alignment experiment is outside the automated suite.
 - [Cancellation checks](../../dev/certwright/tests/https/cancellation.rs) kept the executor and
   server alive after interruption. The peer observed stream closure for partial heads and partial
   bodies, both on cooperative stop and hard drop, with no second dispatch. A slow 429 retained the

@@ -177,6 +177,7 @@ fn cumulative_plaintext_and_tls_credit_respect_the_grant() {
     for (grant, plaintext, tls) in [
         (None, 65_536, 393_216),
         (Some(1), 131_073, 524_290),
+        (Some(32_768), 163_840, 589_824),
         (Some(65_536), 196_608, 655_360),
         (Some(1_048_576), 1_179_648, 2_621_440),
     ] {

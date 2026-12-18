@@ -110,6 +110,7 @@ fn plaintext_and_ciphertext_preserve_every_byte_when_credit_grows() {
         for (debit, grant, total_plain, total_tls) in [
             (1, 1, 131_073_usize, 524_290_usize),
             (65_536, 16, 131_088, 524_320),
+            (65_536, 32_768, 163_840, 589_824),
             (65_536, 65_536, 196_608, 655_360),
             (1_048_576, 1_048_576, 1_179_648, 2_621_440),
         ] {
