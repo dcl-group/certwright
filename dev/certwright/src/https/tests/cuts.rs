@@ -51,10 +51,11 @@ fn one_failed_write_or_hard_drop_has_no_second_send() {
             let mut peer = Peer::new(format!("{HEAD}ok"));
             peer.fail_after = after;
             let trace = peer.trace();
-            assert!(
+            assert_eq!(
                 peer.send(Method::Post, b"opaque", &config, 2)
                     .await
-                    .is_err()
+                    .unwrap_err(),
+                AdapterError::Failed
             );
             assert_eq!(trace.lock().unwrap().request.len(), after);
             assert!(trace.lock().unwrap().dropped);
@@ -163,5 +164,56 @@ fn a_due_connect_timer_wins_before_the_next_resolver_or_socket_poll() {
         let result = crate::https::connect_before(deadline, work).await;
         assert_eq!(result, Err(AdapterError::Deadline));
         assert!(Instant::now() >= deadline);
+    });
+}
+
+#[test]
+fn ready_frames_cannot_start_a_second_body_turn_in_one_guarded_poll() {
+    use crate::{CancelSignal, FailureKind, TokioClock, clock::Time};
+    use std::{
+        sync::atomic::{AtomicBool, Ordering::SeqCst},
+        task::Poll,
+        time::Duration,
+    };
+
+    struct Stop(AtomicBool);
+    impl CancelSignal for Stop {
+        fn is_cancelled(&self) -> bool {
+            self.0.load(SeqCst)
+        }
+        fn poll_cancelled(&self, _: &mut Context<'_>) -> Poll<()> {
+            if self.is_cancelled() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    run(async {
+        let config = limits();
+        let head = "HTTP/1.1 200 OK\r\nContent-Length: 256\r\n\r\n";
+        let mut peer = Peer::new(format!("{head}{}", "x".repeat(256)));
+        peer.step = 1;
+        let trace = peer.trace();
+        let body = peer.get(&config, 256).await.unwrap();
+        trace.lock().unwrap().admitted = true;
+        let time = Time::new(TokioClock::new());
+        let end = time.deadline_after(Duration::from_secs(2)).unwrap();
+        let stop = Stop(AtomicBool::new(false));
+        let mut read = Box::pin(time.wait(&end, &stop, body.collect(256, Some(256))));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(read.as_mut().poll(&mut cx).is_pending());
+        let delivered = trace.lock().unwrap().delivered;
+        assert_eq!(delivered, head.len() + 1);
+        stop.0.store(true, SeqCst);
+        assert_eq!(
+            read.as_mut().poll(&mut cx),
+            Poll::Ready(Err(FailureKind::Cancelled))
+        );
+        drop(read);
+        let state = trace.lock().unwrap();
+        assert_eq!(state.delivered, delivered);
+        assert!(state.dropped);
     });
 }

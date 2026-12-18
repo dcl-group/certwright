@@ -64,3 +64,5 @@
   shared HTTP whitespace and token checks across the client.
 - Rechecked the exchange deadline at delivery. Preserved evidence and required holds when a stop
   coincides with a completed response or an allocation decision.
+- Checked for cancellation before each HTTPS body driver turn, preserved write failure
+  classifications and allowed transport byte counters to resume at a reduced grant.

@@ -4,7 +4,10 @@
 use std::{
     io,
     pin::Pin,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, ready},
 };
 
@@ -16,6 +19,7 @@ use crate::{AdapterError, AdapterResult, Limits, protocol::ows};
 pub(super) struct Input {
     pub(super) limits: Limits,
     grant: usize,
+    write_failed: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -33,7 +37,7 @@ struct State {
 enum Phase {
     Handshake,
     Head { read: bool },
-    Body,
+    Body { read: bool },
 }
 
 struct Counter {
@@ -73,10 +77,11 @@ impl State {
             }
             return Err(AdapterError::InvalidResponse);
         }
-        if let (Phase::Head { read }, Layer::Plaintext) = (&self.phase, layer) {
-            return Ok((!*read).then_some(left.min(per_read)));
+        match (&self.phase, layer) {
+            (Phase::Head { read }, Layer::Plaintext) => Ok((!*read).then_some(left.min(per_read))),
+            (Phase::Body { read: true }, Layer::Plaintext) => Ok(None),
+            _ => Ok(Some(left)),
         }
-        Ok(Some(left))
     }
 
     fn record(&mut self, layer: Layer, n: usize) -> AdapterResult<()> {
@@ -87,7 +92,7 @@ impl State {
             .filter(|&bytes| bytes <= counter.limit)
             .ok_or(AdapterError::InvalidResponse)?;
         if let Layer::Plaintext = layer {
-            if let Phase::Head { read } = &mut self.phase {
+            if let Phase::Head { read } | Phase::Body { read } = &mut self.phase {
                 *read = true;
             }
             // The input buffer is nonempty. rustls reports an unauthenticated EOF as an
@@ -121,6 +126,7 @@ impl Input {
         Ok(Arc::new(Self {
             limits: limits.clone(),
             grant,
+            write_failed: AtomicBool::new(false),
             state: Mutex::new(state),
         }))
     }
@@ -149,7 +155,7 @@ impl Input {
     /// actually needed more credit to complete the head.
     pub(super) fn turn(&self) -> AdapterResult<()> {
         let mut state = self.state()?;
-        if state.exhausted || state.refused || matches!(state.phase, Phase::Body) {
+        if state.exhausted || state.refused || matches!(state.phase, Phase::Body { .. }) {
             return Err(AdapterError::InvalidResponse);
         }
         state.phase = Phase::Head { read: false };
@@ -197,7 +203,11 @@ impl Input {
 
     pub(super) fn resume(&self, grant: usize) -> AdapterResult<()> {
         let mut state = self.state()?;
-        if self.grant != grant || !matches!(state.phase, Phase::Head { .. }) || state.refused {
+        if grant == 0
+            || grant > self.grant
+            || !matches!(state.phase, Phase::Head { .. })
+            || state.refused
+        {
             return Err(AdapterError::PolicyDenied);
         }
         // Design §4.3. Raise both ceilings exactly once. Preserve all handshake and read-ahead bytes.
@@ -209,8 +219,21 @@ impl Input {
             .limits
             .tls_bytes(Some(grant))
             .map_err(|_| AdapterError::PolicyDenied)?;
-        state.phase = Phase::Body;
+        state.phase = Phase::Body { read: false };
         Ok(())
+    }
+
+    pub(super) fn body_turn(&self) -> AdapterResult<()> {
+        let mut state = self.state()?;
+        let Phase::Body { read } = &mut state.phase else {
+            return Err(AdapterError::PolicyDenied);
+        };
+        *read = false;
+        Ok(())
+    }
+
+    pub(super) fn write_failed(&self) -> bool {
+        self.write_failed.load(Ordering::Relaxed)
     }
 
     pub(super) fn clean_eof(&self) -> AdapterResult<bool> {
@@ -266,11 +289,23 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Metered<S> {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.get_mut().io).poll_write(cx, bytes)
+        let this = self.get_mut();
+        let result = Pin::new(&mut this.io).poll_write(cx, bytes);
+        if matches!(result, Poll::Ready(Err(_)))
+            || (!bytes.is_empty() && matches!(result, Poll::Ready(Ok(0))))
+        {
+            this.input.write_failed.store(true, Ordering::Relaxed);
+        }
+        result
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+        let this = self.get_mut();
+        let result = Pin::new(&mut this.io).poll_flush(cx);
+        if matches!(result, Poll::Ready(Err(_))) {
+            this.input.write_failed.store(true, Ordering::Relaxed);
+        }
+        result
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

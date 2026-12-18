@@ -5,13 +5,13 @@ use std::{
     future::{Future, poll_fn},
     pin::{Pin, pin},
     sync::Arc,
-    task::Poll,
+    task::{Context, Poll, ready},
 };
 
-use http_body_util::{BodyExt as _, Full};
+use http_body_util::Full;
 use hyper::{
     Request, Response, Version,
-    body::{Bytes, Incoming},
+    body::{Body as _, Bytes, Incoming},
     client::conn::http1,
     ext, header,
     http::uri::PathAndQuery,
@@ -114,14 +114,29 @@ where
         heads.interim(reply.version(), reply.headers());
     });
     let mut driver: Option<Connection> = Some(Box::pin(connection));
-    let response = drive(&mut driver, sender.send_request(wire), || {
-        input.turn()?;
-        // Only polling the driver can write HTTP. Recheck before the first such poll and
-        // every later turn, including resumption after a partial or blocked write.
-        check()
-    })
-    .await?
-    .map_err(|_| AdapterError::InvalidResponse)?;
+    let response = {
+        let mut channel = pin!(sender.send_request(wire));
+        poll_fn(|cx| {
+            poll_channel(
+                cx,
+                &mut driver,
+                |cx| channel.as_mut().poll(cx),
+                || {
+                    input.turn()?;
+                    // Only the driver writes HTTP. Check every turn, including partial writes.
+                    check()?;
+                    Ok(true)
+                },
+            )
+        })
+        .await
+    };
+    let response = match response {
+        Ok(Ok(response)) => response,
+        Err(error) if error != AdapterError::InvalidResponse => return Err(error),
+        _ if input.write_failed() => return Err(AdapterError::Failed),
+        _ => return Err(AdapterError::InvalidResponse),
+    };
     // 101 is returned directly, never through on_informational (RFC 9110 §15.2.2).
     if !(200..=599).contains(&response.status().as_u16()) {
         return Err(AdapterError::InvalidResponse);
@@ -143,30 +158,30 @@ where
 // A completed driver can leave a response or frame waiting on its channel. Always check that
 // channel first and immediately after each turn. In particular, a head ending at H wins before
 // another turn can fail for exhausted credit.
-async fn drive<F: Future>(
+fn poll_channel<R>(
+    cx: &mut Context<'_>,
     driver: &mut Option<Connection>,
-    future: F,
-    before_turn: impl Fn() -> AdapterResult<()>,
-) -> AdapterResult<F::Output> {
-    let mut future = pin!(future);
-    poll_fn(|cx| {
-        if let Poll::Ready(value) = future.as_mut().poll(cx) {
-            return Poll::Ready(Ok(value));
-        }
-        let Some(connection) = driver else {
-            return Poll::Ready(Err(AdapterError::InvalidResponse));
-        };
-        before_turn()?;
-        if connection.as_mut().poll(cx).is_ready() {
-            *driver = None;
-        }
-        match future.as_mut().poll(cx) {
-            Poll::Ready(value) => Poll::Ready(Ok(value)),
-            Poll::Pending if driver.is_none() => Poll::Ready(Err(AdapterError::InvalidResponse)),
-            Poll::Pending => Poll::Pending,
-        }
-    })
-    .await
+    mut channel: impl FnMut(&mut Context<'_>) -> Poll<R>,
+    before_turn: impl FnOnce() -> AdapterResult<bool>,
+) -> Poll<AdapterResult<R>> {
+    if let Poll::Ready(value) = channel(cx) {
+        return Poll::Ready(Ok(value));
+    }
+    let Some(connection) = driver else {
+        return Poll::Ready(Err(AdapterError::InvalidResponse));
+    };
+    if !before_turn()? {
+        cx.waker().wake_by_ref();
+        return Poll::Pending;
+    }
+    if connection.as_mut().poll(cx).is_ready() {
+        *driver = None;
+    }
+    match channel(cx) {
+        Poll::Ready(value) => Poll::Ready(Ok(value)),
+        Poll::Pending if driver.is_none() => Poll::Ready(Err(AdapterError::InvalidResponse)),
+        Poll::Pending => Poll::Pending,
+    }
 }
 
 impl HttpsBody {
@@ -185,16 +200,38 @@ impl HttpsBody {
             .try_reserve_exact(expected)
             .map_err(|_| AdapterError::BudgetExhausted)?;
         // RFC 9112 §§6.3, 7.1.2 and 8. Require end of message, even after the expected bytes.
-        while let Some(frame) = drive(&mut self.driver, self.incoming.frame(), || Ok(())).await? {
-            let data = frame
-                .map_err(|_| AdapterError::InvalidResponse)?
-                .into_data()
-                .map_err(|_| AdapterError::InvalidResponse)?;
-            if data.len() > expected.saturating_sub(bytes.len()) {
-                return Err(AdapterError::InvalidResponse);
+        poll_fn(|cx| {
+            // Drain ready channel facts, but always return to the wrapper's stop and deadline
+            // checks before another connection turn. No detached driver or background reads.
+            let mut drove = false;
+            loop {
+                let frame = ready!(poll_channel(
+                    cx,
+                    &mut self.driver,
+                    |cx| Pin::new(&mut self.incoming).poll_frame(cx),
+                    || {
+                        if drove {
+                            return Ok(false);
+                        }
+                        self.input.body_turn()?;
+                        drove = true;
+                        Ok(true)
+                    },
+                ))?;
+                let Some(frame) = frame else {
+                    return Poll::Ready(Ok(()));
+                };
+                let data = frame
+                    .map_err(|_| AdapterError::InvalidResponse)?
+                    .into_data()
+                    .map_err(|_| AdapterError::InvalidResponse)?;
+                if data.len() > expected.saturating_sub(bytes.len()) {
+                    return Poll::Ready(Err(AdapterError::InvalidResponse));
+                }
+                bytes.extend_from_slice(&data);
             }
-            bytes.extend_from_slice(&data);
-        }
+        })
+        .await?;
         if self.close_delimited && !self.input.clean_eof()? {
             return Err(AdapterError::InvalidResponse);
         }

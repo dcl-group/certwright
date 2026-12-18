@@ -107,12 +107,13 @@ fn every_exposed_occurrence_counts_across_heads() {
 #[test]
 fn plaintext_and_ciphertext_preserve_every_byte_when_credit_grows() {
     run(async {
-        for (grant, total_plain, total_tls) in [
-            (1, 131_073_usize, 524_290_usize),
-            (65_536, 196_608, 655_360),
-            (1_048_576, 1_179_648, 2_621_440),
+        for (debit, grant, total_plain, total_tls) in [
+            (1, 1, 131_073_usize, 524_290_usize),
+            (65_536, 16, 131_088, 524_320),
+            (65_536, 65_536, 196_608, 655_360),
+            (1_048_576, 1_048_576, 1_179_648, 2_621_440),
         ] {
-            let input = Input::new(&limits(), grant).unwrap();
+            let input = Input::new(&limits(), debit).unwrap();
             let mut socket = input.socket(repeat(1));
             let mut plain = input.plaintext(repeat(2));
             let mut byte = [0];
@@ -131,6 +132,8 @@ fn plaintext_and_ciphertext_preserve_every_byte_when_credit_grows() {
             assert!(pin!(socket.read(&mut byte)).poll(&mut cx).is_pending());
             assert_eq!(input.turn(), Err(AdapterError::InvalidResponse));
             input.final_head(1).unwrap();
+            assert!(input.resume(0).is_err());
+            assert!(input.resume(debit + 1).is_err());
             input.resume(grant).unwrap();
             assert!(input.resume(grant).is_err());
             scratch.resize(total_plain.checked_sub(65_536).unwrap(), 0);

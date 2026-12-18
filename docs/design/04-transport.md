@@ -401,6 +401,12 @@ small caller caps, respect the library's minimum buffer size and lower the I/O a
    chunks, extensions and empty data. This policy specifies total bytes, without claiming exact
    chunk counts or exact overhead measurements from a decoded stream.
 
+The bundled connector drains ready channel events and polls the connection at most once per body
+poll. Permit one successful plaintext read per turn. Return to the client's cancellation and
+exchange deadline checks before another turn, even when frames are continuously available. If a
+request write or flush fails without a response, report a transport failure. Keep the possible-write
+stage. An I/O failure alone cannot prove that the request was unsent.
+
 ### Framing and recovery
 
 Apply [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3) to the message exposed by
