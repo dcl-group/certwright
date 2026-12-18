@@ -41,7 +41,8 @@ pub trait Transport: Send + Sync {
     /// # Errors
     ///
     /// Return a bounded error when no reliable final head is available. If a final status is
-    /// reliable, use [`Dispatched::respond`] or [`Dispatched::refuse`] instead.
+    /// reliable, use [`Dispatched::respond`], [`Dispatched::refuse_local`] or
+    /// [`Dispatched::refuse`] instead.
     fn start(
         &self,
         request: Dispatched<'_>,
@@ -217,7 +218,13 @@ impl Dispatched<'_> {
                 None
             }
             Ok(framing) => {
-                let cap = self.body_limit();
+                // The debit belongs to the request. A problem response can only narrow the
+                // application grant, including a fixed length known before any body read.
+                let cap = if status >= 400 {
+                    self.body_limit().min(self.limits.body_bytes())
+                } else {
+                    self.body_limit()
+                };
                 let stream = match framing {
                     Framing::Fixed(len) if len <= cap => {
                         Some((body, BodyLimits::new(cap, Some(len))))
@@ -236,9 +243,33 @@ impl Dispatched<'_> {
         })
     }
 
+    /// Rejects a complete head under an additional local rule and retains safe delay advice.
+    ///
+    /// Supply every field occurrence exposed by the decoder. Never deliver a body or link.
+    /// When the protocol requires a discard, use [`Self::refuse`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Fails for a changed policy, invalid status, invalid field syntax or excess input.
+    pub fn refuse_local<'f, B>(
+        self,
+        status: u16,
+        fields: impl IntoIterator<Item = (&'f str, &'f [u8])>,
+    ) -> AdapterResult<Received<B>> {
+        let method = self.method();
+        let limits = self.limits;
+        let mut rejected = self.refuse(status)?;
+        let (fields, retry) = ResponseFields::project(fields, limits)?;
+        // A stricter local rule must never override a mandatory discard (RFC 9112 §6.3).
+        if !matches!(fields.framing(method, status), Err(Refusal::DiscardFields)) {
+            rejected.retry = retry;
+        }
+        Ok(rejected)
+    }
+
     /// Reports a trustworthy final status when the decoder forbids using any fields. This
-    /// discards all field values. Use [`Self::respond`] for additional local framing restrictions
-    /// on a complete head, so independently valid delay advice survives.
+    /// discards all field values. Use [`Self::refuse_local`] for a stricter local restriction
+    /// on a complete head so independently valid delay advice survives.
     ///
     /// # Errors
     ///
@@ -306,6 +337,7 @@ impl BodyLimits {
     }
 
     /// Maximum application data in bytes. Enforce it on each frame before storage.
+    /// This can be lower than the original dispatch allowance for an error response.
     #[must_use]
     pub fn max_bytes(&self) -> usize {
         self.cap
@@ -427,8 +459,15 @@ impl ResponseKey {
         };
         let target = &self.0.target;
         let info = protocol::inspect(&head.fields, target, routing, limits, self.0.purpose);
-        let metadata =
-            ReceiptMetadata::new(framing, status, observed_at, advice, target.clone(), info);
+        let metadata = ReceiptMetadata::new(
+            framing,
+            status,
+            observed_at,
+            advice,
+            routing.scope().clone(),
+            target.clone(),
+            info,
+        );
         Ok(Opened::Head(metadata, head.stream))
     }
 }

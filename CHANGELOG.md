@@ -66,3 +66,5 @@
   coincides with a completed response or an allocation decision.
 - Checked for cancellation before each HTTPS body driver turn, preserved write failure
   classifications and allowed transport byte counters to resume at a reduced grant.
+- Applied problem limits before body admission, retained the provider scope on accepted heads and
+  preserved delay advice on local HTTP refusals. Documented the problem type requirement.

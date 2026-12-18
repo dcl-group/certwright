@@ -295,9 +295,12 @@ allowance. The [signed retry limit](05-crypto-jose.md#52-replay-protection) also
 [restored limits](10-recovery.md#restoring-budgets) before any new work.
 
 H is the effective cumulative head limit and B is the smaller of the applicable response limit and
-the dispatch grant. The 256 KiB TLS allowance covers negotiation and fixed overhead. The factor of
-two allows for record framing, padding and moderate fragmentation. This is a local resource policy.
-Highly fragmented streams or large handshakes can fail even when each
+the dispatch grant. For an error representation also cap B at `body_bytes`, even on a directory
+request. Reject a larger declared length before the first body poll. Apply the same B to storage,
+plaintext and TLS credit when streaming. Settlement preserves the original granted allowance. The
+256 KiB TLS allowance covers negotiation and fixed overhead. The factor of two allows for record
+framing, padding and moderate fragmentation. This is a local resource policy. Highly fragmented
+streams or large handshakes can fail even when each
 [TLS record](https://www.rfc-editor.org/rfc/rfc8446#section-5.2) is legal. With the default H,
 pre-acknowledgment and bodyless traffic is limited to 384 KiB of inbound TLS data. A maximum body
 grant raises that ceiling to 2,560 KiB only after acknowledgment. Reject overflow before a socket
@@ -453,12 +456,17 @@ commit the [429 or 503 hold](#44-time-and-retries) and settle usage before retur
 InvalidResponse. Preserve uncertainty of any possible mutation. A failed commit returns Observer and
 blocks progress until recovery.
 
-For example, repeated identical Content-Length fields can reach the client but violate local policy.
-Honor independently valid Retry-After on such a refusal. If the decoder requires the response to be
-discarded under [RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3), never use its
-field values. With a reliably exposed final 429 or 503 apply only local fallback or blocking. An
-adapter error without a reliable final head carries no status or advice. Never reconstruct either
-from raw bytes, debug text or a second HTTP parser.
+Use `Dispatched::refuse_local` for a complete head rejected by a stricter adapter rule and
+`Dispatched::refuse` for mandatory field discard. For example, repeated identical Content-Length
+fields can reach the client but violate local policy. An
+[HTTP/1.0 final response](https://www.rfc-editor.org/rfc/rfc9112#section-2.3) also violates local
+policy. Honor independently valid Retry-After on either refusal. Discard fields for
+[HTTP/1.0 with Transfer-Encoding](https://www.rfc-editor.org/rfc/rfc9112#section-6.1), which
+indicates faulty framing. If the decoder requires the response to be discarded under
+[RFC 9112 §6.3](https://www.rfc-editor.org/rfc/rfc9112#section-6.3), never use its field values.
+With a reliably exposed final 429 or 503 apply only local fallback or blocking. An adapter error
+without a reliable final head carries no status or advice. Never reconstruct either from raw bytes,
+debug text or a second HTTP parser.
 
 Hyper
 [removes Content-Length](https://github.com/hyperium/hyper/blob/v1.13.1/src/proto/h1/role.rs#L1176-L1181)

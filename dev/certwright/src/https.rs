@@ -224,13 +224,20 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
         let response = driver::send(stream, input, wire, || request.check()).await?;
         let (head, body) = response.into_parts();
         let status = head.status.as_u16();
-        if head.version != hyper::Version::HTTP_11 {
-            return request.refuse(status);
-        }
         // Preserve each occurrence the decoder actually exposes. Only the common projection
         // decides which field evidence survives refusal and whether a body can be granted.
         let fields = head.headers.iter().map(|(k, v)| (k.as_str(), v.as_bytes()));
-        request.respond(&target, status, fields, body)
+        match head.version {
+            hyper::Version::HTTP_11 => request.respond(&target, status, fields, body),
+            // RFC 9112 §2.3 permits a downgrade, which fails our local profile. Under
+            // §6.1, HTTP/1.0 with Transfer-Encoding has faulty framing. Discard its fields.
+            hyper::Version::HTTP_10
+                if !head.headers.contains_key(hyper::header::TRANSFER_ENCODING) =>
+            {
+                request.refuse_local(status, fields)
+            }
+            _ => request.refuse(status),
+        }
     }
 
     async fn read(&self, body: Self::Body, limits: BodyLimits) -> AdapterResult<BodyBytes> {

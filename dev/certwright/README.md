@@ -36,6 +36,12 @@ the instance. A service that must survive restart needs a durable `Observer`. Pe
 head and applicable hold before acknowledging the corresponding callback. Never replay a request
 because a future was dropped.
 
+A failed body can leave a committed hold even when the primary failure is `InvalidResponse` or
+`Deadline`. On the decisive attempt, inspect `status`, `metadata` and its retry advice,
+`headers_recorded` and `body_limit_recorded`. Reconcile them with the journal before scheduling more
+work. An accepted head provides its original provider binding through `ReceiptMetadata::scope`. Keep
+the directory and resource addresses out of ordinary logs.
+
 ## Address policy
 
 Construct a `DirectoryUrl` with the active `Limits` and bind it to a provider ID and generation with

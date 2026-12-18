@@ -335,3 +335,87 @@ fn the_committed_grant_bounds_read_and_settlement_independently_of_the_plan_cap(
         f.idle();
     }
 }
+
+#[test]
+fn narrow_problem_reads_before_delivery_without_changing_the_debit() {
+    // Design §4.3. Apply the smaller of the original grant and the error representation cap.
+    const MEDIA: (&str, &[u8]) = ("content-type", b"application/problem+json");
+    const FIXED: &[(&str, &[u8])] = &[MEDIA, ("content-length", b"16")];
+    const EXCESS: &[(&str, &[u8])] = &[MEDIA, ("content-length", b"17")];
+    const STREAM: &[(&str, &[u8])] = &[MEDIA];
+    const EXACT: &[u8] = br#"{"type":"urn:x"}"#;
+    const LONG: &[u8] = br#"{"type":"urn:x"} "#;
+    for status in [403, 429, 503] {
+        for (fields, bytes, reads, complete) in [
+            (FIXED, EXACT, 1, true),
+            (EXCESS, LONG, 0, false),
+            (STREAM, EXACT, 1, true),
+            (STREAM, LONG, 1, false),
+        ] {
+            let f = Fixture::new(Script {
+                reply: Reply {
+                    status,
+                    fields,
+                    bytes,
+                    refuse: false,
+                },
+                error_limit: Some(16),
+                ..Script::default()
+            });
+            let failure = drive(f.run(Method::Get)).unwrap_err();
+            let attempt = failure.evidence.decisive_attempt().unwrap();
+            assert!(attempt.headers_recorded && attempt.settled);
+            assert_eq!(attempt.body_bytes, complete.then_some(16));
+            assert_eq!(failure.problem.is_some(), complete);
+            assert_eq!(f.control.count(Event::Body), reads);
+            assert_eq!(f.control.count(Event::Hold), usize::from(status != 403));
+            assert_eq!(f.control.grant.load(SeqCst), 65_536);
+            assert_eq!(f.control.count(Event::Debit), 1);
+            f.idle();
+        }
+    }
+    let f = Fixture::new(Script {
+        error_limit: Some(1),
+        ..Script::default()
+    });
+    drive(f.run(Method::Get)).unwrap();
+    f.idle();
+}
+
+#[test]
+fn a_stricter_connector_can_keep_delay_evidence_but_never_override_a_discard() {
+    // RFC 9112 §6.3 and design §4.5.
+    const DELAY: (&str, &[u8]) = ("Retry-After", b"19");
+    const VALID: &[(&str, &[u8])] = &[DELAY, ("Location", b"/private-marker")];
+    const CONFLICT: &[(&str, &[u8])] = &[DELAY, ("Content-Length", b"2"), ("Content-Length", b"3")];
+    for (fields, status) in [
+        (VALID, RetryStatus::Valid),
+        (CONFLICT, RetryStatus::Unavailable),
+    ] {
+        let f = Fixture::new(Script {
+            reply: Reply {
+                status: 429,
+                fields,
+                ..Reply::PROBLEM
+            },
+            stricter_adapter: true,
+            ..Script::default()
+        });
+        let failure = drive(f.run(Method::Get)).unwrap_err();
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        let Some(Receipt::FramingRefused(head)) = &attempt.metadata else {
+            panic!("expected a local refusal");
+        };
+        assert_eq!(failure.kind, FailureKind::InvalidResponse);
+        assert!(attempt.headers_recorded && attempt.settled);
+        assert_eq!(head.advice().status(), status);
+        assert_eq!(
+            head.advice().delay(),
+            (status == RetryStatus::Valid).then_some(Duration::from_secs(19))
+        );
+        assert_eq!(f.control.count(Event::Hold), 1);
+        assert_eq!(f.control.count(Event::Body), 0);
+        assert!(!format!("{failure:#?}").contains(SECRET));
+        f.idle();
+    }
+}

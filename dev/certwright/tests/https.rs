@@ -655,3 +655,33 @@ fn ninety_nine_percent_of_a_problem_still_requires_a_header_hold() {
         assert_eq!(receipt.advice().delay(), Some(Duration::from_secs(30)));
     }
 }
+
+#[test]
+fn http10_status_keeps_independent_advice_only_with_usable_framing() {
+    // RFC 9112 §2.3 permits a version downgrade. Section 6.1 makes HTTP/1.0 TE faulty.
+    let peer = MockServer::start().unwrap();
+    for status in [429, 503] {
+        let start = format!("HTTP/1.0 {status} Busy\r\nRetry-After: 17\r\nLocation: /private\r\n");
+        let fields = format!("{start}Content-Length: 42\r\n\r\n");
+        let failure = exchange(&peer, script(&peer, fields.as_bytes(), b""), limits()).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::InvalidResponse);
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert!(attempt.headers_recorded && attempt.settled && attempt.body_bytes.is_none());
+        let Some(Receipt::FramingRefused(receipt)) = &attempt.metadata else {
+            panic!("expected a version refusal");
+        };
+        assert_eq!(receipt.status(), status);
+        assert_eq!(receipt.advice().delay(), Some(Duration::from_secs(17)));
+        assert!(!format!("{receipt:?}").contains("/private"));
+
+        let fields = format!("{start}Transfer-Encoding: chunked\r\n\r\n");
+        let failure = exchange(&peer, script(&peer, fields.as_bytes(), b""), limits()).unwrap_err();
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert!(attempt.body_bytes.is_none());
+        // A decoder may discard the entire response before returning a head.
+        if let Some(head) = &attempt.metadata {
+            assert!(matches!(head, Receipt::FramingRefused(_)));
+            assert_eq!(head.advice().status(), RetryStatus::Unavailable);
+        }
+    }
+}

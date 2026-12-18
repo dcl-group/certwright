@@ -2,7 +2,7 @@
 
 use std::{fmt, time::SystemTime};
 
-use crate::{FramingPolicy, ResponseInfo, RetryAdvice, Target};
+use crate::{FramingPolicy, ResponseInfo, RetryAdvice, Scope, Target};
 
 #[derive(Clone)]
 struct Facts {
@@ -55,6 +55,7 @@ macro_rules! common_evidence {
 #[derive(Clone)]
 pub struct ReceiptMetadata {
     facts: Facts,
+    scope: Scope,
     target: Target,
     info: Box<ResponseInfo>,
 }
@@ -65,6 +66,7 @@ impl ReceiptMetadata {
         status: u16,
         observed_at: SystemTime,
         advice: RetryAdvice,
+        scope: Scope,
         target: Target,
         info: ResponseInfo,
     ) -> Self {
@@ -75,6 +77,7 @@ impl ReceiptMetadata {
                 observed_at,
                 advice,
             },
+            scope,
             target,
             info: Box::new(info),
         }
@@ -82,6 +85,13 @@ impl ReceiptMetadata {
 
     fn facts(&self) -> &Facts {
         &self.facts
+    }
+
+    /// Exact provider, generation and directory at receipt, including on later body failure.
+    /// Keep this sensitive binding with its operation and attempt identifiers.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        &self.scope
     }
 
     /// The checked effective URL. Keep it out of ordinary logs.

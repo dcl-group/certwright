@@ -130,8 +130,10 @@ struct Script {
     fail: Option<Event>,
     stop: Option<Event>,
     timeout: Option<Duration>,
+    error_limit: Option<usize>,
     allocation_refusal: Option<AdapterError>,
     expire_on_delivery: bool,
+    stricter_adapter: bool,
     pause_commits: bool,
 }
 
@@ -464,7 +466,10 @@ impl Transport for Peer {
         self.0.at(Event::Write).await?;
         let target = request.target().clone();
         let reply = self.0.script.reply;
-        let head = if reply.refuse {
+        let head = if self.0.script.stricter_adapter {
+            drop(driver);
+            request.refuse_local(reply.status, reply.fields.iter().copied())?
+        } else if reply.refuse {
             drop(driver);
             request.refuse(reply.status)?
         } else {
@@ -482,7 +487,16 @@ impl Transport for Peer {
         // Count invocation, even if a buggy wrapper were to construct an unpolled read future.
         assert_eq!(self.0.count(Event::Acknowledged(Transaction::Headers)), 1);
         assert_eq!(self.0.count(Event::Body), 0);
-        assert_eq!(limits.max_bytes(), self.0.grant.load(SeqCst));
+        let granted = self.0.grant.load(SeqCst);
+        let expected = if self.0.script.reply.status >= 400 {
+            self.0
+                .script
+                .error_limit
+                .map_or(granted, |cap| cap.min(granted))
+        } else {
+            granted
+        };
+        assert_eq!(limits.max_bytes(), expected);
         self.0.mark(Event::Body);
         async move {
             self.0.at(Event::Delivered).await?;
@@ -511,6 +525,10 @@ impl Fixture {
             .unwrap()
             .with_concurrency(1)
             .unwrap();
+        let limits = match control.script.error_limit {
+            Some(cap) => limits.with_body_bytes(cap).unwrap(),
+            None => limits,
+        };
         let url = DirectoryUrl::new(TARGET, &limits).unwrap();
         let scope = Scope::new(ProviderId::new([4; 16]).unwrap(), 7, url);
         let client = Client::new(

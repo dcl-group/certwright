@@ -39,8 +39,11 @@ received, observer results, definitive rejections and the final decision. Preser
 even when a child is dispatched before its parent. A local refusal has no fabricated HTTP status.
 For accepted heads, metadata includes observed time, purpose, scope reference, operation, attempt,
 status, media type, safe validated links and location, retry advice and bounded diagnostics. Access
-to sensitive fields must be explicit. A [framing refusal](04-transport.md#framing-and-recovery)
-exposes only bounded status and hold evidence with local attempt metadata.
+to sensitive fields must be explicit. In the implemented API, `ReceiptMetadata::scope` preserves the
+provider, generation and directory through body failures. Keep it together with the purpose and
+attempt ID in `AttemptSummary` and the operation ID in `Evidence`. A
+[framing refusal](04-transport.md#framing-and-recovery) exposes only bounded status and hold
+evidence with local attempt metadata.
 
 Report the error category, last observed stage and certainty of the mutation independently. A nonce
 fetch can have an HTTP response while the intended order was never sent. A complete 201 whose
@@ -130,9 +133,15 @@ unknown type cannot trigger replay, prove account absence or establish terminal 
 [revocation status policy](09-renewal-revocation.md#93-revocation) in their respective contexts. A
 missing optional problem status is valid. A present status must agree with the HTTP status to drive
 an action. Header holds remain effective independently. Allow a single bounded subproblems array
-with per-item identifiers. Require a URI reference for a supplied problem type. Reject explicit
-nulls for typed optional members, a top-level identifier and, as a local complexity limit, nested
-subproblems. Redact even unknown types and expose only a sanitized error source.
+with per-item identifiers.
+
+Require an explicit, nonempty URI reference as `type` on the top-level problem and every
+[subproblem](https://www.rfc-editor.org/rfc/rfc8555#section-6.7.1). This local profile is stricter
+than the [about:blank default](https://www.rfc-editor.org/rfc/rfc7807#section-3.1). A missing or
+empty type invalidates the complete problem for decisions, including a body-only hold. A status hold
+remains mandatory. Reject explicit nulls for typed optional members, a top-level identifier and, as
+a local complexity limit, nested subproblems. Redact even unknown types and expose only a sanitized
+error source.
 
 ## 3.3 Capability order
 

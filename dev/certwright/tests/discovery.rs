@@ -18,7 +18,8 @@ use certwright::{
     AdapterError, AdapterResult, BodyBytes, BodyLimits, Certainty, Client, Clock, CorrelationToken,
     DirectorySnapshot, DirectoryUrl, Dispatched, FailureKind, FramingPolicy, JournalId, Limits,
     Method, NeverCancel, OperationContext, OperationId, Outcome, ProductVersion, ProviderId,
-    Purpose, Received, RoutingPolicy, Scope, Stage, Transport, TransportIdentity, VolatileObserver,
+    Purpose, Receipt, Received, RoutingPolicy, Scope, Stage, Transport, TransportIdentity,
+    VolatileObserver,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -180,9 +181,17 @@ struct Fixture {
 
 impl Fixture {
     fn new(framing: FramingPolicy) -> Self {
+        Self::with_scope(framing, 1, 1)
+    }
+
+    fn with_scope(framing: FramingPolicy, provider: u8, generation: u64) -> Self {
         let limits = Limits::new(SECOND, SECOND).unwrap();
         let directory = DirectoryUrl::new(URL, &limits).unwrap();
-        let scope = Scope::new(ProviderId::new([1; 16]).unwrap(), 1, directory);
+        let scope = Scope::new(
+            ProviderId::new([provider; 16]).unwrap(),
+            generation,
+            directory,
+        );
         let routing = RoutingPolicy::new(scope.clone()).with_required_framing(framing);
         let script = Arc::new(Script::default());
         let client = Client::new(
@@ -495,6 +504,34 @@ fn matching_scope_and_ledger_numbers_cannot_authorize_foreign_reply_objects() {
             assert_eq!(attempt.headers_recorded, !swap_head);
             assert!(attempt.settled && attempt.body_bytes.is_none());
             assert!(client.cached_directory().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn failed_bodies_keep_accepted_heads_attributable_at_a_shared_url() {
+    let mut heads = Vec::new();
+    for (provider, generation) in [(1, 1), (2, 1), (1, 2)] {
+        let f = Fixture::with_scope(FramingPolicy::NormalizedHttp1, provider, generation);
+        f.script.push(Message {
+            body: b"{}".to_vec(),
+            ..Message::directory("order")
+        });
+        let failure = drive(f.fetch(1)).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::InvalidResponse);
+        assert_eq!(failure.stage, Stage::BodyComplete);
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        let Some(Receipt::Headers(head)) = &attempt.metadata else {
+            panic!("expected an accepted head");
+        };
+        assert_eq!(head.target().as_str(), URL);
+        assert_eq!(head.scope(), f.client.scope());
+        assert!(!format!("{failure:#?} {head:?} {:?}", head.scope()).contains(MARKER));
+        heads.push(head.clone());
+    }
+    for (i, head) in heads.iter().enumerate() {
+        for other in heads.iter().skip(i + 1) {
+            assert_ne!(other.scope(), head.scope());
         }
     }
 }
