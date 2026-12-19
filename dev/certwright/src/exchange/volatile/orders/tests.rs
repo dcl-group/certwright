@@ -57,8 +57,12 @@ fn only_a_proven_unsent_or_definitive_bad_nonce_preserves_the_ready_permission()
 }
 
 #[test]
-fn a_racing_ready_read_is_too_early_for_both_refusal_classes() {
-    for reason in [Rejection::BadCsr, Rejection::OrderNotReady] {
+fn a_racing_ready_read_is_too_early_for_any_refusal_requiring_refresh() {
+    for reason in [
+        Rejection::BadCsr,
+        Rejection::OrderNotReady,
+        Rejection::UserActionRequired,
+    ] {
         let mut fence = owned(true);
         fence.settle(attempt(4), true, Some(reason), keys(1), 8);
         for id in [2, 5, 8] {

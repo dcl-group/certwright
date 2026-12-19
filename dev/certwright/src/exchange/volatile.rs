@@ -37,7 +37,9 @@ const MAX_ATTEMPTS: usize = 1_024;
 ///
 /// This observer accepts orders created under this journal only. It serializes submission
 /// by the bound order, including across distinct operation IDs, and retains an uncertain
-/// finalization until the end of its lifetime. Reuse never extends outside this isolated process.
+/// finalization until the end of its lifetime. After a definitive terms refusal, a new submission
+/// needs operator confirmation, a fresh ready read and the identical checked CSR. Reuse never
+/// extends outside this isolated process.
 ///
 /// Valid holds use the client's monotonic clock. Missing or unusable advice, unresolved
 /// dispatches and stops that can hide a body-only hold block the scope until operator review.

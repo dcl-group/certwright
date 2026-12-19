@@ -250,6 +250,9 @@
   original representation on restore.
 - Aligned the error reported for a usable badNonce replacement without enough HTTP credit. Keep
   definitive rejection evidence and never allocate an unfunded retry.
+- Allow an explicit finalization after a definitive terms refusal, complete operator confirmation
+  and a fresh ready observation. Preserve the same CSR and key. Never repeat an uncertain
+  submission.
 - Added TLS workflow tests, supervised worker interruptions, concurrent finalization checks,
   extracted consumers and offline order and chain parser campaigns.
 - Exercised local ordinary, wildcard and combined issuance under Pebble v2.10.3 with isolated DNS, a

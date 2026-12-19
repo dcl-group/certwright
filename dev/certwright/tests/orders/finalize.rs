@@ -509,3 +509,119 @@ fn a_conflicting_finalize_header_suspends_the_order_and_preserves_the_submission
         fenced(p, account, &fresh.value.ready().unwrap(), &der);
     });
 }
+
+// RFC 8555 §7.3.3 and design §§6.3, 7.4 and 10.1. A confirmed refusal is independent
+// of the new consent receipt. Both consent and a later ready read are required.
+#[test]
+fn operator_confirmation_does_not_replace_a_fresh_ready_read_or_change_the_csr() {
+    both(11, &[3, 5, 11], |p, account| {
+        let order = p.created(account, "ready");
+        let original = order.ready().unwrap();
+        let der = signed(&leaf(), NAMES);
+        let other = signed(&leaf(), NAMES);
+        let body = format!(
+            r#"{{"type":"urn:ietf:params:acme:error:userActionRequired","status":403,"instance":"{}"}}"#,
+            p.url("/review")
+        );
+        let rejected =
+            Reply::problem(403, &body).field("Link", r#"</terms>; rel="terms-of-service""#);
+        p.nonce("BA");
+        p.queue(p.kid(FINALIZE, "BA", &payload(&der), &rejected));
+        let submit =
+            |ready: &ReadyOrder| p.run(p.client.finalize_csr(&p.op(), account, ready, &der));
+        let refused = submit(&original).unwrap_err();
+        let row = post(
+            &refused.evidence,
+            Purpose::Finalize,
+            403,
+            Certainty::Rejected,
+        );
+        assert!(row.rejection.unwrap().acknowledged);
+        assert_eq!(row.rejection.unwrap().reason, Rejection::UserActionRequired);
+        assert_eq!(
+            row.pin.as_ref().unwrap().released,
+            Some(ReleaseKind::Settled)
+        );
+        let action = refused.evidence.operator_action().unwrap();
+        assert!(action.is_complete());
+
+        local(
+            &submit(&original).unwrap_err(),
+            FailureKind::PolicyDenied,
+            Certainty::Unsent,
+        );
+        let terms = p.url("/terms");
+        let directory = p.discover(&format!(r#""termsOfService":"{terms}""#));
+        let consent = certwright::TermsConsent::approve(&directory, &terms, Some("next")).unwrap();
+        local(
+            &submit(&original).unwrap_err(),
+            FailureKind::PolicyDenied,
+            Certainty::Unsent,
+        );
+        p.client.confirm_operator_action(&action, &consent).unwrap();
+        fenced(p, account, &original, &der);
+
+        let body = p.order("ready", "");
+        p.nonce("BQ");
+        p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &body).nonce("Bg")));
+        let read = p
+            .run(p.client.read_order(&p.op(), account, order.reference()))
+            .unwrap();
+        p.check_order(&read, OrderOrigin::Read);
+        let ready = read.value.ready().unwrap();
+        fenced(p, account, &ready, &other);
+        let issued = p.order("valid", "");
+        p.queue(
+            p.kid(FINALIZE, "Bg", &payload(&der), &Reply::json(200, &issued))
+                .effect(),
+        );
+        let next = submit(&ready).unwrap();
+        p.check_order(&next, OrderOrigin::Finalized);
+        assert_ne!(next.evidence.operation, refused.evidence.operation);
+        assert_eq!(next.evidence.attempts.len(), 1);
+    });
+}
+
+// RFC 8555 §7.3.3. A receipt cannot replace the missing operator action reference.
+#[test]
+fn an_incomplete_operator_challenge_still_blocks_submission_after_a_ready_read() {
+    both(10, &[3, 5], |p, account| {
+        let order = p.created(account, "ready");
+        let der = signed(&leaf(), NAMES);
+        p.nonce("BA");
+        let rejected = Reply::problem(
+            403,
+            r#"{"type":"urn:ietf:params:acme:error:userActionRequired","status":403}"#,
+        )
+        .field("Link", r#"</terms>; rel="terms-of-service""#);
+        p.queue(p.kid(FINALIZE, "BA", &payload(&der), &rejected));
+        let result = p.run(
+            p.client
+                .finalize_csr(&p.op(), account, &order.ready().unwrap(), &der),
+        );
+        let failure = result.unwrap_err();
+        let action = failure.evidence.operator_action().unwrap();
+        assert!(!action.is_complete());
+        let terms = p.url("/terms");
+        let directory = p.discover(&format!(r#""termsOfService":"{terms}""#));
+        let consent = certwright::TermsConsent::approve(&directory, &terms, Some("next")).unwrap();
+        assert_eq!(
+            p.client.confirm_operator_action(&action, &consent),
+            Err(FailureKind::PolicyDenied)
+        );
+
+        p.nonce("BQ");
+        let body = p.order("ready", "");
+        p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &body).nonce("Bg")));
+        let read = p
+            .run(p.client.read_order(&p.op(), account, order.reference()))
+            .unwrap();
+        let ready = read.value.ready().unwrap();
+        let before = p.identities();
+        let blocked = p
+            .run(p.client.finalize_csr(&p.op(), account, &ready, &der))
+            .unwrap_err();
+        local(&blocked, FailureKind::PolicyDenied, Certainty::Unsent);
+        assert_eq!(p.identities(), before);
+    });
+}

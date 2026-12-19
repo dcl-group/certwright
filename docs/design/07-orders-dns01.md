@@ -219,6 +219,12 @@ Apply the following rules to a settled refusal or an uncertain result.
 
 - For 403 `orderNotReady` reread the saved order. After a fresh ready observation the caller may
   approve a separately admitted submission of the same checked CSR.
+- For a verified
+  [403 `userActionRequired`](06-directory-accounts.md#63-consent-and-external-binding) the server
+  refused the request pending an operator decision. Keep mutations suspended. Require both
+  resolution of the original challenge and a fresh ready read after the refusal. Only then may the
+  caller approve a new submission of the identical CSR. A directory refresh alone, an incomplete
+  challenge or a read allocated before the refusal cannot grant this authority.
 - For a definitive `badCSR` refusal, recognize HTTP 400 as local policy. The RFC recommends leaving
   the order ready. Reread it. An amended CSR requires a new caller decision and full validation,
   including a new exclusion witness, on a ready order. Keep the original reservation history.

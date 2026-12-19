@@ -98,7 +98,10 @@ impl Fence {
         }
         match rejection {
             Some(Rejection::BadNonce) => {}
-            Some(Rejection::OrderNotReady) => {
+            // RFC 8555 §§7.3.3, 7.4 and design §10.1. Both are definite refusals.
+            // Consent is a separate scope-wide check. Neither the old ready revision
+            // nor another CSR becomes eligible when the operator confirms the change.
+            Some(Rejection::OrderNotReady | Rejection::UserActionRequired) => {
                 self.read_after = Some(allocated);
                 self.required = Some(keys);
             }
