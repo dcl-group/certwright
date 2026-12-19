@@ -1,0 +1,275 @@
+//! Creation coordinates survive a failed delivery. No issuer supplies local attempt identity.
+
+use std::sync::Arc;
+
+use crate::{
+    AccountReference, AttemptId, Certainty, DnsNames, Failure, FailureKind, JournalId, Limits,
+    OperationId, ProfileSelection, Purpose, RoutingPolicy, Target, protocol::valid_profile_name,
+};
+
+/// An attempt in its original journal. Preserve both fields across restarts.
+#[derive(Clone, Copy, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub struct ObservationId {
+    journal: JournalId,
+    attempt: AttemptId,
+}
+
+redacted!(ObservationId);
+
+impl ObservationId {
+    /// Pairs independently checked identifiers. The caller authenticates their association.
+    #[must_use]
+    pub const fn new(journal: JournalId, attempt: AttemptId) -> Self {
+        Self { journal, attempt }
+    }
+
+    /// The stable observer namespace.
+    #[must_use]
+    pub const fn journal(self) -> JournalId {
+        self.journal
+    }
+
+    /// The individual attempt within that namespace.
+    #[must_use]
+    pub const fn attempt(self) -> AttemptId {
+        self.attempt
+    }
+}
+
+/// A proposed new order for a validated DNS set (RFC 8555 §7.4).
+/// The caller approves each new intent and supplies a fresh operation ID.
+pub struct OrderInput {
+    names: DnsNames,
+    profile: Option<ProfileSelection>,
+}
+
+redacted!(OrderInput);
+
+impl OrderInput {
+    /// Leaves the profile to the issuer. No replacement or validity period is requested.
+    #[must_use]
+    pub const fn new(names: DnsNames) -> Self {
+        Self {
+            names,
+            profile: None,
+        }
+    }
+
+    /// Requests the exact name from one directory publication (ACME Profiles draft 03 §4).
+    #[must_use]
+    pub fn with_profile(mut self, selection: ProfileSelection) -> Self {
+        self.profile = Some(selection);
+        self
+    }
+
+    /// The original normalized request set in the caller's order.
+    #[must_use]
+    pub const fn names(&self) -> &DnsNames {
+        &self.names
+    }
+
+    /// The explicit profile selection, if any.
+    #[must_use]
+    pub const fn profile(&self) -> Option<&ProfileSelection> {
+        self.profile.as_ref()
+    }
+}
+
+/// Independently authenticated original intent and the attempt that may have created an order.
+///
+/// This record contains no current permission. Keep the original account, requested set, profile
+/// and exact creation attempt even when a different attempt supplies a later observation.
+#[derive(Clone)]
+pub struct OrderIntent(Arc<Intent>);
+
+struct Intent {
+    account: AccountReference,
+    operation: OperationId,
+    creation: ObservationId,
+    names: DnsNames,
+    profile: Option<String>,
+}
+
+redacted!(OrderIntent);
+
+impl OrderIntent {
+    /// Reconstructs an intent from the caller's protected request and attempt rows (design §10).
+    ///
+    /// The caller checks their authenticity, freshness, association and absence of quarantine.
+    /// A listing hit, matching names or a successful account lookup alone cannot supply this proof.
+    ///
+    /// # Errors
+    ///
+    /// Rejects overlapping journal and registry identities, an invalid requested profile or a
+    /// set above the active limit.
+    pub fn from_trusted(
+        account: &AccountReference,
+        operation: OperationId,
+        creation: ObservationId,
+        names: DnsNames,
+        requested_profile: Option<&str>,
+        limits: &Limits,
+    ) -> Result<Self, FailureKind> {
+        if creation.journal().as_bytes() == account.claim().registry().as_bytes() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        if names.len() > limits.identifiers()
+            || requested_profile.is_some_and(|p| !valid_profile_name(p, limits))
+        {
+            return Err(FailureKind::InvalidInput);
+        }
+        Ok(Self(Arc::new(Intent {
+            account: account.clone(),
+            operation,
+            creation,
+            names,
+            profile: requested_profile.map(str::to_owned),
+        })))
+    }
+
+    /// Original local account and exact account URL.
+    #[must_use]
+    pub fn account(&self) -> &AccountReference {
+        &self.0.account
+    }
+
+    /// The logical creation operation. It may have had several allocated attempts.
+    #[must_use]
+    pub fn operation(&self) -> OperationId {
+        self.0.operation
+    }
+
+    /// The exact originating POST, even when a later read observes a conflict.
+    #[must_use]
+    pub fn creation(&self) -> ObservationId {
+        self.0.creation
+    }
+
+    /// DNS identifiers the caller originally requested.
+    #[must_use]
+    pub fn names(&self) -> &DnsNames {
+        &self.0.names
+    }
+
+    /// Original explicit profile, separate from a server-selected default.
+    #[must_use]
+    pub fn requested_profile(&self) -> Option<&str> {
+        self.0.profile.as_deref()
+    }
+}
+
+/// A located order. Permits at most an authenticated reconciliation read after fresh preflight.
+/// Never synthesize a location from an identifier or from the finalization endpoint.
+#[derive(Clone)]
+pub struct OrderReference {
+    intent: OrderIntent,
+    url: Target,
+}
+
+redacted!(OrderReference);
+
+impl OrderReference {
+    /// Binds a caller-authenticated 201 Location or separately approved adoption to an intent.
+    ///
+    /// This constructor is for a provisional reference without a committed order body.
+    /// Verify the original journal, account, dispatch and exact approved Location externally.
+    /// A quarantined intent cannot be restored. Keep any previously observed stable fields
+    /// with the complete order record.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a different provider generation, a disabled route or a reduced input limit.
+    pub fn from_trusted(
+        intent: OrderIntent,
+        url: &Target,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+    ) -> Result<Self, FailureKind> {
+        let account = intent.account();
+        if account.scope() != routing.scope() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        if intent.names().len() > limits.identifiers()
+            || intent
+                .requested_profile()
+                .is_some_and(|p| !valid_profile_name(p, limits))
+        {
+            return Err(FailureKind::InvalidInput);
+        }
+        for (purpose, target) in [
+            (Purpose::Directory, account.scope().directory().target()),
+            (Purpose::ReadAccount, account.url()),
+            (Purpose::ReadOrder, url),
+        ] {
+            routing
+                .authorize(purpose, target, limits)
+                .map_err(|_| FailureKind::PolicyDenied)?;
+        }
+        Ok(Self {
+            intent,
+            url: url.clone(),
+        })
+    }
+
+    /// The authenticated comparison coordinates.
+    #[must_use]
+    pub const fn intent(&self) -> &OrderIntent {
+        &self.intent
+    }
+
+    /// The exact order URL. Access only for comparison or protected persistence.
+    #[must_use]
+    pub const fn url(&self) -> &Target {
+        &self.url
+    }
+}
+
+/// Strength of a resource discrepancy, separate from the certainty of the requested effect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum BindingConflict {
+    /// Missing or inconsistent echo. Retain the checked Location for reconciliation.
+    Provisional,
+    /// Positive evidence such as a complete, different DNS set. Quarantine the creation.
+    Confirmed,
+}
+
+/// Conservative handling of a failed order creation (design §§3.2 and 10.3).
+/// No branch permits automatic creation or retry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum CreationAction {
+    /// Revoke the original reference even if the server provided a Location.
+    Quarantine,
+    /// Preserve the reference and seek approval for a separate authenticated read.
+    ReconcileLocation,
+    /// Investigate the original intent without inferring an order URL or retry authority.
+    InvestigateMissingLocation,
+    /// Stop for policy, caller or journal reconciliation.
+    Stop,
+}
+
+impl Failure {
+    /// Classifies evidence after a failed order creation. Always persist the complete failure.
+    /// A failed observation blocks progression even after a provisional reference was captured.
+    #[must_use]
+    pub fn creation_action(&self) -> CreationAction {
+        if self.evidence.binding_conflict == Some(BindingConflict::Confirmed) {
+            CreationAction::Quarantine
+        } else if self.kind == FailureKind::Observer
+            || self.effect != Certainty::Unknown
+            || (self.kind == FailureKind::BindingMismatch
+                && self.evidence.binding_conflict.is_none())
+            || self
+                .evidence
+                .decisive_attempt()
+                .is_none_or(|a| a.purpose != Purpose::NewOrder)
+        {
+            CreationAction::Stop
+        } else if self.evidence.provisional_order.is_some() {
+            CreationAction::ReconcileLocation
+        } else {
+            CreationAction::InvestigateMissingLocation
+        }
+    }
+}

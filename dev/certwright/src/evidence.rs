@@ -263,6 +263,11 @@ pub struct Evidence {
     /// Comparison-only Location if an account result could not be delivered. A nonce
     /// child, redirect, error response or refused head can never supply this evidence.
     pub provisional_account: Option<ProvisionalAccountLocation>,
+    /// Original order Location for a separate, approved read. A confirmed conflict
+    /// revokes this authority even if a copy of the receipt still names the target.
+    pub provisional_order: Option<crate::OrderReference>,
+    /// Preserve a conflict independently of any later observer, registry or stop error.
+    pub binding_conflict: Option<crate::BindingConflict>,
     /// Attempts in allocation order. An empty list means no allocation was acknowledged.
     pub attempts: Vec<AttemptSummary>,
 }
@@ -276,6 +281,8 @@ impl Evidence {
             cancellation_requested: op.cancellation.is_cancelled(),
             decisive: None,
             provisional_account: None,
+            provisional_order: None,
+            binding_conflict: None,
             attempts: Vec::new(),
         }
     }
