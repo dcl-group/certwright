@@ -4,12 +4,11 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import tomllib
-
+from pathlib import Path
 
 DEV = Path(__file__).resolve().parents[1]
 # RFC 5480 §2, RFC 9881 sections 2–4 and design §5.4. The EC options select named curves.
@@ -31,11 +30,17 @@ CASES = {
 def openssl(*args, data=b""):
     """Keep test material and lower-level diagnostics out of routine output."""
     process = subprocess.run(
-        ["openssl", *args], input=data, capture_output=True, timeout=30, check=False,
+        ["openssl", *args],
+        input=data,
+        capture_output=True,
+        timeout=30,
+        check=False,
         env=dict(os.environ, OPENSSL_CONF=os.devnull, LC_ALL="C"),
     )
     if process.returncode:
-        raise SystemExit(f"OpenSSL {args[0]} failed. Check support for the five required profiles.")
+        raise SystemExit(
+            f"OpenSSL {args[0]} failed. Check support for the five required profiles."
+        )
     return process.stdout, process.stderr
 
 
@@ -47,9 +52,22 @@ def inputs(root):
             san = ",".join("DNS:" + name for name in names)
             # All keys are ephemeral. Send the unused private-key output to the null device.
             request, _ = openssl(
-                "req", "-config", os.devnull, "-new", "-newkey", *options,
-                "-batch", "-noenc", "-keyout", os.devnull, "-outform", "DER",
-                "-subj", "/O=Local Fixture/CN=" + names[0], "-addext", "subjectAltName=" + san,
+                "req",
+                "-config",
+                os.devnull,
+                "-new",
+                "-newkey",
+                *options,
+                "-batch",
+                "-noenc",
+                "-keyout",
+                os.devnull,
+                "-outform",
+                "DER",
+                "-subj",
+                "/O=Local Fixture/CN=" + names[0],
+                "-addext",
+                "subjectAltName=" + san,
             )
             parse = ("req", "-config", os.devnull, "-inform", "DER", "-noout")
             out, diagnostic = openssl(*parse, "-verify", data=request)
@@ -64,7 +82,10 @@ def inputs(root):
                 "key": hashlib.sha256(spki).digest(),
             }.items():
                 (cases / f"{profile}-{case}.{suffix}").write_bytes(value)
-    print(f"OpenSSL verified {len(CASES) * len(ALGORITHMS)} fresh CSR signatures", flush=True)
+    print(
+        f"OpenSSL verified {len(CASES) * len(ALGORITHMS)} fresh CSR signatures",
+        flush=True,
+    )
 
 
 def main():
@@ -91,7 +112,9 @@ def main():
         shutil.copyfile(DEV / "Cargo.lock", root / "Cargo.lock")
         environment = dict(os.environ, CARGO_NET_OFFLINE="true")
         build = Path(environment.get("CARGO_TARGET_DIR", root / "target")).resolve()
-        environment.update(CARGO_TARGET_DIR=str(build), CARGO_BUILD_BUILD_DIR=str(build / "build"))
+        environment.update(
+            CARGO_TARGET_DIR=str(build), CARGO_BUILD_BUILD_DIR=str(build / "build")
+        )
 
         def run(*command):
             subprocess.run(command, cwd=root, env=environment, check=True)
@@ -99,18 +122,37 @@ def main():
         run(*cargo, "check", "--offline", "--tests")
         packages_used = packages(root)
         if not packages_used or not packages_used <= packages(DEV):
-            raise SystemExit("CSR consumer dependency versions differ from the workspace")
-        if any(name in {"tokio", "rustls", "hyper", "rcgen"} for name, _, _ in packages_used):
+            raise SystemExit(
+                "CSR consumer dependency versions differ from the workspace"
+            )
+        if any(
+            name in {"tokio", "rustls", "hyper", "rcgen"}
+            for name, _, _ in packages_used
+        ):
             raise SystemExit("Unexpected transport dependency in the CSR consumer")
         if args.lint:
             run("rustfmt", f"+{args.toolchain}", "--edition=2024", "--check", consumer)
-            run(*cargo, "clippy", "--frozen", "--tests", "--", "-D", "warnings", "-D", "clippy::pedantic")
+            run(
+                *cargo,
+                "clippy",
+                "--frozen",
+                "--tests",
+                "--",
+                "-D",
+                "warnings",
+                "-D",
+                "clippy::pedantic",
+            )
         run(*cargo, "test", "--frozen", "--test", "csr")
 
 
 def packages(root):
     lock = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))
-    return {(p["name"], p["version"], p["checksum"]) for p in lock["package"] if "source" in p}
+    return {
+        (p["name"], p["version"], p["checksum"])
+        for p in lock["package"]
+        if "source" in p
+    }
 
 
 if __name__ == "__main__":

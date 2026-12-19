@@ -2,11 +2,10 @@
 
 import argparse
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
-
+from pathlib import Path
 
 DEV = Path(__file__).resolve().parents[1]
 TARGET = "exchange::tests::signing::loopback::"
@@ -28,7 +27,9 @@ def prepare(dest):
     # copytree preserves permissions from read-only source archives.
     (tests / "signing").chmod(0o700)
     (tests / "signing.rs").chmod(0o600)
-    shutil.copyfile(DEV / "certwright/tests/support/signed_peer.rs", tests / "signing/loopback.rs")
+    shutil.copyfile(
+        DEV / "certwright/tests/support/signed_peer.rs", tests / "signing/loopback.rs"
+    )
     with (tests / "signing.rs").open("a", encoding="utf-8") as file:
         file.write('\n#[cfg(feature = "https")]\nmod loopback;\n')
 
@@ -43,7 +44,8 @@ def main():
         prepare(dest)
         # A pinned offline toolchain may provide Cargo and rustc directly without rustup.
         native = args.toolchain != "stable" and all(
-            subprocess.check_output([program, "-V"], text=True).split()[1] == args.toolchain
+            subprocess.check_output([program, "-V"], text=True).split()[1]
+            == args.toolchain
             for program in ("rustc", "cargo")
         )
         cargo = ["cargo"] if native else ["cargo", f"+{args.toolchain}"]
@@ -55,28 +57,46 @@ def main():
         environment["CARGO_BUILD_BUILD_DIR"] = str(directory / "build")
         if args.lint:
             subprocess.run(
-                ["rustfmt", *cargo[1:], "--check", "--edition", "2024",
-                 DEV / "certwright/tests/support/signed_peer.rs"],
-                cwd=DEV, env=environment, check=True,
+                [
+                    "rustfmt",
+                    *cargo[1:],
+                    "--check",
+                    "--edition",
+                    "2024",
+                    DEV / "certwright/tests/support/signed_peer.rs",
+                ],
+                cwd=DEV,
+                env=environment,
+                check=True,
             )
             subprocess.run(
                 [*cargo, "clippy", *flags, "--tests", "--", "-D", "warnings"],
-                cwd=dest, env=environment, check=True,
+                cwd=dest,
+                env=environment,
+                check=True,
             )
         # Cargo accepts a filter that matched no tests. Verify the exact test inventory first.
         inventory = subprocess.check_output(
             [*cargo, "test", *flags, "--lib", TARGET, "--", "--list"],
-            cwd=dest, env=environment, text=True,
+            cwd=dest,
+            env=environment,
+            text=True,
         )
-        expected = {TARGET + name + ": test" for name in (
-            "rejection_and_eab_over_both_tls_versions",
-            "volatile_rejection_and_lost_delivery_stop",
-        )}
-        if set(line for line in inventory.splitlines() if line.endswith(": test")) != expected:
+        expected = {
+            TARGET + name + ": test"
+            for name in (
+                "rejection_and_eab_over_both_tls_versions",
+                "volatile_rejection_and_lost_delivery_stop",
+            )
+        }
+        names = [line for line in inventory.splitlines() if line.endswith(": test")]
+        if len(names) != len(expected) or set(names) != expected:
             raise SystemExit("Unexpected signed peer test inventory")
         subprocess.run(
             [*cargo, "test", *flags, "--lib", TARGET],
-            cwd=dest, env=environment, check=True,
+            cwd=dest,
+            env=environment,
+            check=True,
         )
 
 
