@@ -279,7 +279,15 @@ fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
             assert_eq!(pin.target(), ready.details().finalize());
             assert_eq!(pin.target(), plan.target());
             assert_eq!(pin.revision(), ready.revision());
-            assert_eq!(plan.expires_at(), ready.details().expires());
+            assert_eq!(
+                plan.expires_at(),
+                ready
+                    .details()
+                    .expires()
+                    .into_iter()
+                    .chain(sibling_expiry)
+                    .min()
+            );
             assert!(pin.retry_of().is_none());
             assert_ne!(pin.leaf_fingerprint(), intent.claim().fingerprint());
             assert!(

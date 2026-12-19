@@ -250,6 +250,19 @@ fn early_processing_or_valid_requires_reconciliation_before_certificate_access()
             let created = p.created(account, status);
             assert!(created.observation().requires_reconciliation());
             assert!(created.certificate().is_none() && created.ready().is_none());
+            let before = p.identities();
+            assert_eq!(created.authorizations().len(), 2);
+            for member in created.authorizations() {
+                let denied = p
+                    .run(p.client.read_authorization(&p.op(), account, member))
+                    .unwrap_err();
+                local(
+                    &denied,
+                    FailureKind::BindingMismatch,
+                    Certainty::NotApplicable,
+                );
+            }
+            assert_eq!(p.identities(), before);
 
             p.nonce("BA");
             let body = p.order("valid", "");

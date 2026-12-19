@@ -85,11 +85,22 @@ Apply the same starting comparison to finalization. If concurrent first reads di
 [default profile](06-directory-accounts.md#61-discovery), suspend the ready view until a separate
 read confirms the recorded selection.
 
-An order can begin ready. Do not assume one authorization per name. Retain the original
-authorization URL set, each expiry and the wildcard flag. An authorization for a wildcard contains
-the base name with `wildcard: true`. For a non-wildcard accept an absent member or `wildcard: false`
-under [verified erratum 6364](https://www.rfc-editor.org/errata/eid6364). Reject non-booleans and
-any wildcard prefix in an authorization identifier. Compare the resulting pair against the order.
+An order can begin ready. Under
+[RFC 8555 §7.1.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) and
+[§7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4), the issuer can already have enough
+authorization evidence. A current ready observation permits the
+[finalization checks](#order-finalization-fence) without fetching an authorization that the account
+has never observed. This also applies when only some members have been read. Check every known
+member, including those shared with earlier orders. Once a refresh begins, require a successful
+valid observation with time remaining before submitting. An interrupted refresh, unknown status or
+missing local journal cannot establish that a member was never observed. See the
+[readiness decision](16-decisions.md#1621-ready-orders-and-unread-authorizations).
+
+Do not assume one authorization per name. Retain the original authorization URL set, each expiry and
+the wildcard flag. An authorization for a wildcard contains the base name with `wildcard: true`. For
+a non-wildcard accept an absent member or `wildcard: false` under
+[verified erratum 6364](https://www.rfc-editor.org/errata/eid6364). Reject non-booleans and any
+wildcard prefix in an authorization identifier. Compare the resulting pair against the order.
 
 Apply [RFC 8555 §7.1.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.6) to authorizations on
 an active order. An expired order or terminal failed authorization blocks progression immediately,

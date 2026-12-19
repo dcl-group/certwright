@@ -5,13 +5,118 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use certwright::{Certainty, ChallengeStatus, FailureKind, Purpose, Stage};
+use certwright::{
+    AuthorizationStatus, Certainty, ChallengeStatus, FailureKind, OrderStatus, Purpose, Stage,
+};
 
 use super::{APEX, ORDINARY, OWNER, Reply, STAR, both, local, post};
 use crate::{
-    Bound, Peer,
+    Bound, CREATE, FINALIZE, NEW_ORDER, Peer, WILDCARD,
     peer::{NOW, cold},
+    pki::{NAMES, leaf, payload, signed},
 };
+
+// Only the first order lists this failed member. The replacement order has a different
+// wildcard authorization, so it remains eligible under design §7.2.
+fn failed_wildcard(p: &Peer, account: &Bound<'_>, first: &certwright::OrderSnapshot) {
+    let challenge = STAR.challenge_body(p, "invalid");
+    let body = STAR.authorization_body(p, "invalid", &challenge);
+    p.queue(p.kid(WILDCARD, "BQ", "", &Reply::json(200, &body).nonce("Bw")));
+    let failed = p
+        .run(
+            p.client
+                .read_authorization(&p.op(), account, STAR.member(p, first)),
+        )
+        .unwrap();
+    assert_eq!(failed.value.status(), &AuthorizationStatus::Invalid);
+}
+
+// RFC 8555 §§7.1.3–4 and 7.4, erratum 6364. The issuer reuses one valid authorization.
+// The other has never been read. Only the former contributes an authorization deadline.
+#[test]
+fn a_ready_order_honors_a_reused_authorization_expiry_with_an_unread_sibling() {
+    const END: u64 = NOW + 2;
+    const NEXT: &str = "/order/next";
+    const SUBMIT: &str = "/issue/next";
+    for (now, requests, effects) in [(END - 1, 9, &[3, 5, 8, 9][..]), (END, 8, &[3, 5, 8][..])] {
+        both(requests, effects, |p, account| {
+            let first = p.profiled_order(account, "pending");
+            let body = ORDINARY
+                .authorization_body(p, "valid", &ORDINARY.challenge_body(p, "valid"))
+                .replace(r#","wildcard":false"#, "")
+                .replace("2030-01-03T00:00:00Z", "2030-01-01T00:00:02Z");
+            assert!(!body.contains("wildcard"));
+            p.queue(p.kid(APEX, "BA", "", &Reply::json(200, &body).nonce("BQ")));
+            let observed = p
+                .run(
+                    p.client
+                        .read_authorization(&p.op(), account, ORDINARY.member(p, &first)),
+                )
+                .unwrap();
+            let facts = observed.value.observation();
+            let cutoff = UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap();
+            assert_eq!(facts.status(), &AuthorizationStatus::Valid);
+            assert!(!facts.name().is_wildcard());
+            assert_eq!(facts.expires(), Some(cutoff));
+            failed_wildcard(p, account, &first);
+
+            let second = |status| {
+                p.order(status, "")
+                    .replace(FINALIZE, SUBMIT)
+                    .replace(WILDCARD, "/authz/next")
+            };
+            let ready = second("ready");
+            let reply = Reply::json(201, &ready).field("Location", NEXT).nonce("Bg");
+            p.queue(p.kid(NEW_ORDER, "Bw", CREATE, &reply).effect());
+            let created = p
+                .run(p.client.new_order(&p.op(), account, p.input()))
+                .unwrap();
+            post(
+                &created.evidence,
+                Purpose::NewOrder,
+                201,
+                Certainty::Confirmed,
+            );
+            let order = &created.value;
+            assert_ne!(order.reference().intent().creation(), facts.creation());
+            assert!(order.reference().url().as_str().eq(&p.url(NEXT)));
+            assert_eq!(order.authorizations().len(), 2);
+            assert_eq!(ORDINARY.member(p, order).url(), facts.url());
+            let current = order.ready().unwrap();
+            let der = signed(&leaf(), NAMES);
+            p.utc.store(now, Relaxed);
+            if now == END {
+                let before = p.identities();
+                let denied = p
+                    .run(p.client.finalize_csr(&p.op(), account, &current, &der))
+                    .unwrap_err();
+                local(&denied, FailureKind::Deadline, Certainty::Unsent);
+                assert_eq!(p.identities(), before);
+            } else {
+                p.expect_sibling_expiry(cutoff);
+                let body = second("processing");
+                p.queue(
+                    p.kid(SUBMIT, "Bg", &payload(&der), &Reply::json(200, &body))
+                        .effect(),
+                );
+                let accepted = p
+                    .run(p.client.finalize_csr(&p.op(), account, &current, &der))
+                    .unwrap();
+                post(
+                    &accepted.evidence,
+                    Purpose::Finalize,
+                    200,
+                    Certainty::Confirmed,
+                );
+                assert_eq!(accepted.value.status(), &OrderStatus::Processing);
+                assert_eq!(
+                    accepted.value.reference().intent().creation(),
+                    order.reference().intent().creation()
+                );
+            }
+        });
+    }
+}
 
 // RFC 8555 §§6.3, 6.5 and 7.2. The preceding observation supplied no nonce.
 // Reconcile with a separately admitted HEAD and a signed read.

@@ -47,6 +47,12 @@ locally. [Order tests](dev/certwright/tests/orders/creation.rs) compare the actu
 requested identifier set. An incorrect profile alone needs reconciliation. A confirmed set conflict
 requires quarantine even on HTTP 201.
 
+On a [ready order](docs/design/07-orders-dns01.md#72-state-transitions) the client can submit a
+checked CSR without fetching every listed authorization.
+[TLS checks](dev/certwright/tests/orders/dns/eligibility.rs) cover an authorization reused by two
+orders, a different unread sibling and refusal at the shared member's exact expiry. A previously
+observed failure blocks only orders that require that member.
+
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.
 It checks five independently generated P-256 requests and chains. Ordinary `Formats::PemChain`

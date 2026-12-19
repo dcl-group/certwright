@@ -35,8 +35,8 @@ fn fenced(p: &Peer, account: &Bound<'_>, ready: &ReadyOrder, der: &[u8]) {
     assert!(pin.id.is_some() && pin.released == Some(ReleaseKind::Fenced));
 }
 
-// RFC 8555 §7.4. The peer matches the unpadded DER payload after verifying the account
-// signature. Processing requires a caller-owned read. Immediate issuance needs none.
+// RFC 8555 §§7.1.3 and 7.4. The order arrives ready with two unread authorizations.
+// The peer expects the nonce and original CSR next, without either authorization read.
 #[test]
 fn the_original_signed_csr_can_yield_processing_or_immediate_issuance() {
     for status in ["processing", "valid"] {
@@ -45,6 +45,7 @@ fn the_original_signed_csr_can_yield_processing_or_immediate_issuance() {
             &[3, 5, 7],
             |p, account| {
                 let created = p.created(account, "ready");
+                assert_eq!(created.authorizations().len(), 2);
                 let ready = created.ready().unwrap();
                 let key = leaf();
                 let der = signed(&key, NAMES);

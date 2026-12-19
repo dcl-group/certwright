@@ -492,3 +492,18 @@ marker uses constant space per member. It can conservatively withdraw a shorter 
 another order shares the member. Recompute the material, confirm propagation and decide again if
 time remains. Never repeat an uncertain trigger. Observers across processes must compare the current
 set, terminal facts and stored deadlines at admission and dispatch. No marker is serialized.
+
+## 16.21 Ready orders and unread authorizations
+
+Follow the issuer's [order status](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) when an
+order arrives ready. A listed authorization may have been satisfied on an earlier order or by the
+issuer's external account policy. The client can proceed to
+[CSR preflight](07-orders-dns01.md#order-finalization-fence) without a separate POST-as-GET for each
+unread member. This creates no authorization observation, expiry or DNS permission. A caller that
+needs individual observations can explicitly fetch the resources before submission.
+
+Always requiring those reads would spend additional nonces, signatures and HTTP credits. Always
+trusting a ready response over known facts would hide pending work or a failed or expired member.
+Use the earliest known deadline and recheck all known members at admission and dispatch. An
+authoritative observer must retain the facts across clients and restarts. A lost history requires
+reconciliation. This clarifies the existing flow without changing the API or stored record format.

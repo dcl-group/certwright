@@ -481,11 +481,12 @@ fn a_different_token_or_up_relation_withdraws_prepared_approval() {
 }
 
 // RFC 8555 §7.1.6 and design §§7.2 and 7.4. A ready order cannot override the known
-// pending, terminal or locally expired state of a listed authorization.
+// pending, unknown, terminal or locally expired state of a listed authorization.
 #[test]
 fn an_ineligible_authorization_prevents_submission_even_after_a_ready_read() {
     for (status, kind) in [
         ("pending", FailureKind::PolicyDenied),
+        ("other", FailureKind::PolicyDenied),
         ("invalid", FailureKind::BindingMismatch),
         ("valid", FailureKind::Deadline),
     ] {

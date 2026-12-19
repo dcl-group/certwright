@@ -154,12 +154,15 @@ authoritative observer and registry for the workflow. Use a fresh `OperationCont
 call. Poll only after checking time, cancellation, retry advice, provider holds and remaining
 credit. A custom observer must implement `supports_issuance` and coordinate the actions in
 `Plan::issuance`. The default refuses issuance. `VolatileObserver::for_account` can serve one
-isolated process.
+isolated process. For order searches and downloads implement `Observer::check_budget` as well. Its
+default denies these operations. The client can cancel this read before a nonce exchange or
+signature. Recheck the remaining grant and all outstanding reservations atomically at dispatch.
 
 1. Prepare `OrderInput::new(names)`. Optionally add an explicit `with_profile` selection from the
    current directory. Call `client.new_order(&op, &account, input).await`. Retain the successful
    `OrderSnapshot` and its exact `reference()`. Inspect `observation().requires_reconciliation()`
-   before acting on an unexpected early processing or valid status.
+   before acting on an unexpected early processing or valid status. If the order arrives `Ready`, go
+   to step 4. The issuer may already have the required authorizations.
 2. On `Pending`, call `read_authorization` for the listed references. Reuse an unexpired valid
    authorization. For a pending selection call `client.dns01(&op, key, &order, &auth)` with the
    public account key from `Signer::public`. This local calculation returns an observed
@@ -168,11 +171,18 @@ isolated process.
    single-use approval to `acknowledge`. The base name and wildcard can require two values at one
    owner. Preserve each sibling during cleanup. `read_challenge` and `read_authorization` never
    trigger a validation. A processing challenge can include a diagnostic while validation continues.
-4. Call `read_order` on the original reference. Only `ready()` supplies a current `ReadyOrder`.
-   Submit the exact checked request through `finalize_csr` after verifying the CSR signature
-   yourself. The observer checks the current order revision and serializes submission. A later ready
-   read cannot release an unresolved attempt. On `Processing` schedule another read. Stop on invalid
-   or unknown states.
+   Stop on a failed authorization or selected DNS-01 challenge, even when a direct route is
+   unavailable. Reconcile unknown states. If a sibling shortens the validation window, obtain fresh
+   material and confirm propagation again before acting.
+4. If the order was pending, call `read_order` on the original reference. Only `ready()` supplies a
+   current `ReadyOrder`. You may skip unread authorizations on a ready order. Every known member
+   must be valid and unexpired, including any shared with another order. Reconcile interrupted reads
+   before submitting. Submit the exact checked request through `finalize_csr` after verifying the
+   CSR signature yourself. The observer checks the current order revision and serializes submission.
+   A later ready read cannot release an unresolved attempt. On `Processing` schedule another read.
+   Stop on invalid or unknown states. Keep an earlier expiry when a ready response omits it. A
+   competing profile selection can withdraw an earlier ready view until a separate read confirms the
+   selection.
 5. On a reconciled valid order use `certificate()`, `Formats::PemChain` and a finite
    `CollectionBudget` with `download`. The result is one **unverified** `Primary`. Inspect `pem()`,
    `certificates()` and `metadata()` explicitly. Independently check the leaf key, all names, path,
@@ -198,6 +208,12 @@ Authenticate the original intent, current revision, caller records and ledger se
 restart, revalidate the directory and account and reread the saved order before taking action.
 Obtain fresh authorization and propagation evidence. A restored `CollectionRecord` compares
 independent dispatch and debit rows and reparses the protected primary without granting trust.
+
+Use `CollectionRecord::new` and `decode` when all operations share the same certificate revision and
+nonce endpoint. If either changed, use `new_with_history` and `decode_with_history`. Supply one
+authenticated `CollectionOperation` for each operation that reached dispatch, including one that
+only fetched a nonce. Sort by operation ID. The caller retains the original grants, endpoint history
+and any earlier order deadline outside the portable v1 record.
 
 The first profile targets [ACME](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and
 HS256 external account binding. Leaf requests are limited to uncompressed P-256/P-384 and

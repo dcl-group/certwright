@@ -80,6 +80,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     ///
     /// The caller must independently verify the CSR signature, own the reserved leaf key, and
     /// approve the subject and SANs. The client additionally checks the DNS set and key roles.
+    /// An order may arrive ready before any authorization read (RFC 8555 §7.1.3). Every known
+    /// member must still be valid and unexpired, including those shared with earlier orders.
     /// The observer must serialize admission and dispatch by account and order across workers.
     ///
     /// # Cancellation

@@ -179,10 +179,12 @@ that intent as a new script invocation.
    with `acknowledge`. Read the authorization and order within a deadline. Keep the TXT value during
    validation retries and remove only that value when validation ends. Stop on failure or unknown
    status.
-5. For a ready order, sign a certificate signing request (CSR) with the separate leaf key. Check its
-   signature, names and key ownership before calling [`finalize_csr`](05-crypto-jose.md) with the
-   result of `OrderSnapshot::ready`. Read a processing order within the remaining budget. A fresh
-   ready view cannot remove an unresolved [submission fence](10-recovery.md#finalization-record).
+5. For a ready order, check [known authorization facts](07-orders-dns01.md#72-state-transitions).
+   Unread members need no extra request. Sign a certificate signing request (CSR) with the separate
+   leaf key. Check its signature, names and key ownership before calling
+   [`finalize_csr`](05-crypto-jose.md) with the result of `OrderSnapshot::ready`. Read a processing
+   order within the remaining budget. A fresh ready view cannot remove an unresolved
+   [submission fence](10-recovery.md#finalization-record).
 6. [Download](08-certificates.md) the unverified chain and independently check identity, key,
    validity, usage and trust before deployment.
 
