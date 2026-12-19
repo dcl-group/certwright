@@ -84,6 +84,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         let conditions = Conditions {
             origin: AttemptOrigin::NonceFor(parent.plan.attempt()),
             directory: Some(directory.clone()),
+            account_guard: self.request.account_guard.cloned(),
             nonce_for_registration: matches!(self.request.access, super::Access::Register { .. }),
             ..Conditions::default()
         };

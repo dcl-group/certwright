@@ -16,6 +16,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         let client = self.client;
         let r = &self.request;
         client.check_context(self.op)?;
+        if r.account_guard.is_some_and(|guard| !guard.live()) {
+            return Err(FailureKind::BindingMismatch);
+        }
         // Even a capability probe can consult key material. Validate the entire claim,
         // registry and journal before exposing the credential to the provider.
         self.stores()?;
@@ -121,6 +124,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 _ => None,
             },
             registration: matches!(r.access, Access::Register { .. }),
+            account_guard: r.account_guard.cloned(),
             consent: r.consent.cloned(),
             external: matches!(
                 r.access,

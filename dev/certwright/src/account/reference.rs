@@ -211,6 +211,10 @@ impl ProvisionalAccountLocation {
         self.url.as_str()
     }
 
+    pub(super) const fn target(&self) -> &Target {
+        &self.url
+    }
+
     /// The provider configuration at observation.
     #[must_use]
     pub const fn scope(&self) -> &Scope {

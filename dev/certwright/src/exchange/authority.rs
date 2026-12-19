@@ -11,7 +11,7 @@ use crate::{
     AccountClaim, AdapterError, AdapterResult, AttemptId, AttemptSummary, CancelSignal, Clock,
     CorrelationToken, Deadline, DeadlineError, Deferral, ExclusionWitness, FailureKind, JournalId,
     Method, OperationContext, OperationId, PinBinding, PinIntent, Purpose, Receipt, Rejection,
-    Scope, Target, client::DirectoryGuard, clock::Time,
+    Scope, Target, TermsConsent, client::DirectoryGuard, clock::Time, nonce::Freshness,
 };
 
 // Never format a callback's target, correlation token, identity or scheduling policy.
@@ -238,7 +238,7 @@ pub struct Plan {
     pub(super) directory: Option<DirectoryGuard>,
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_url: Option<Target>,
-    pub(super) consent: Option<crate::TermsConsent>,
+    pub(super) consent: Option<TermsConsent>,
     pub(super) external: bool,
     pub(super) binding: Option<PinBinding>,
     pub(super) operation: OperationId,
@@ -307,7 +307,7 @@ impl Plan {
     /// authoritative revision and current operator decision in the dispatch transaction.
     /// No approval is implied by an absent receipt.
     #[must_use]
-    pub fn terms_consent(&self) -> Option<&crate::TermsConsent> {
+    pub fn terms_consent(&self) -> Option<&TermsConsent> {
         self.consent.as_ref()
     }
 
@@ -495,7 +495,7 @@ pub struct DispatchRequest<'a> {
     pub(super) stop: &'a dyn CancelSignal,
     pub(super) live: &'a Arc<()>,
     pub(super) witness: Option<&'a ExclusionWitness>,
-    pub(super) input_nonce: Option<crate::nonce::Freshness>,
+    pub(super) input_nonce: Option<Freshness>,
 }
 
 redacted!(DispatchRequest<'_>);

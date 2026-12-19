@@ -5,7 +5,8 @@ use zeroize::Zeroizing;
 use crate::{
     AccountClaim, AccountKey, AttemptOrigin, Certainty, Client, Clock, Crypto, DirectorySnapshot,
     Durability, EabHandle, FailureKind, JournalId, Method, Observer, OperationContext, Outcome,
-    Purpose, ReceiptMetadata, Registry, Signer, Stage, Target, Transport,
+    Purpose, ReceiptMetadata, Registry, Signer, Stage, Target, TermsConsent, Transport,
+    account::AccountGuard,
     nonce::{Partition, Session},
     transport::RequestSpec,
 };
@@ -15,13 +16,7 @@ use super::{Attempt, Decoded, Exchange, Permit};
 
 // These references exist only for validation of the current POST. In particular the
 // original EAB stays inside wiping storage, even if the request has to be signed again.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "typed account methods will read this private projection"
-    )
-)]
+#[derive(Clone, Copy)]
 pub(crate) struct Representation<'a> {
     pub(crate) head: &'a ReceiptMetadata,
     pub(crate) body: &'a [u8],
@@ -40,13 +35,6 @@ type Body = Zeroizing<Vec<u8>>;
 type Registration<'a> = dyn Fn(Option<&[u8]>) -> Result<Body, FailureKind> + Send + Sync + 'a;
 
 /// Selected by a typed operation only. No raw POST or signing service is public.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "typed account methods will construct these private variants"
-    )
-)]
 pub(crate) enum Access<'a> {
     Lookup {
         payload: &'a [u8],
@@ -67,7 +55,8 @@ pub(crate) struct Request<'a, S, G> {
     pub(crate) signer: &'a S,
     pub(crate) registry: &'a G,
     pub(crate) access: Access<'a>,
-    pub(crate) consent: Option<&'a crate::TermsConsent>,
+    pub(crate) consent: Option<&'a TermsConsent>,
+    pub(crate) account_guard: Option<&'a AccountGuard>,
     pub(crate) target: &'a Target,
     pub(crate) purpose: Purpose,
     pub(crate) effect: Certainty,
@@ -91,11 +80,7 @@ struct State<'a> {
     origin: AttemptOrigin,
 }
 
-// Keep the executor private until the typed account operations own these entry points.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "typed account operations are the next consumer")
-)]
+// Only crate-owned operations may construct these typed inputs.
 pub(crate) async fn execute<
     T: Transport,
     O: Observer,

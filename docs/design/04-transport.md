@@ -296,6 +296,10 @@ usable time blocks the affected scope. Configured connect, exchange and commit i
 deferrals must be positive and no longer than `u32::MAX` seconds. This does not truncate server
 advice. Reject local action when a delay cannot be represented.
 
+Keep at most 1,024 [account claims](16-decisions.md#1612-account-confirmation-lifetime) per client.
+This process-local capacity is independent of the operation ledger. Release an empty entry at
+capacity only when it has no bound URL, quarantine or outstanding observer, call or permission.
+
 | Item                                                                                    | Maximum                                                            |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
 | Directory URL / decoded directory body                                                  | 512 bytes / 64 KiB                                                 |

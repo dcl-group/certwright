@@ -9,8 +9,10 @@ use std::{
 use crate::{
     AdapterError, AdapterResult, AttemptSummary, BodyLimits, Certainty, Client, Clock,
     ContentCoding, Deadline, DirectoryData, Evidence, ExclusionWitness, FailureKind, Method,
-    Observed, OperationContext, Outcome, PinBinding, Purpose, Receipt, ReceiptMetadata, Rejection,
-    RejectionEvidence, ReleaseProof, Stage, Transport, protocol,
+    Observed, OperationContext, OperatorAction, Outcome, PinBinding, Purpose, Receipt,
+    ReceiptMetadata, Rejection, RejectionEvidence, ReleaseProof, Stage, Transport,
+    nonce::{Freshness, Nonce, Session},
+    protocol,
     transport::{self, Opened, RequestSpec},
 };
 
@@ -70,8 +72,8 @@ struct Attempt {
     summary: AttemptSummary,
     witness: Option<ExclusionWitness>,
     release: Option<ReleaseProof>,
-    nonce: Option<(crate::nonce::Nonce, Duration)>,
-    input_nonce: Option<crate::nonce::Freshness>,
+    nonce: Option<(Nonce, Duration)>,
+    input_nonce: Option<Freshness>,
     replacement_reserved: bool,
     body_read_started: bool,
     fence_failed: bool,
@@ -95,7 +97,7 @@ impl Attempt {
     // replacement quality. Keep an eligible nonce exclusive across settlement and cleanup.
     fn reserve_replacement(
         &mut self,
-        session: &mut crate::nonce::Session<'_>,
+        session: &mut Session<'_>,
         now: Duration,
     ) -> Result<(), FailureKind> {
         if self
@@ -169,7 +171,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         client: &'a Client<T, O, C, K>,
         op: &'a OperationContext<'a>,
         spec: &RequestSpec<'_>,
-        conditions: Conditions,
+        mut conditions: Conditions,
     ) -> Result<Self, FailureKind> {
         client.time.check(&op.deadline, op.cancellation)?;
         let directory = if let Some(selected) = &conditions.directory {
@@ -178,7 +180,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             if strict && (!current.same_observation(selected) || !current.guard(true).live()) {
                 return Err(FailureKind::BindingMismatch);
             }
-            Some(selected.guard(strict))
+            let mut guard = selected.guard(strict);
+            guard.account = conditions.account_guard.take();
+            if !guard.live() {
+                return Err(FailureKind::BindingMismatch);
+            }
+            Some(guard)
         } else {
             None
         };
@@ -447,7 +454,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt: &mut Attempt,
         payload: &[u8],
         decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
-        retry: Option<&mut crate::nonce::Session<'_>>,
+        retry: Option<&mut Session<'_>>,
     ) -> Result<R, FailureKind> {
         // Drop this marker before the slot. A woken waiter must already see any abandoned
         // volatile dispatch, even if its waker immediately polls on this thread.
@@ -568,6 +575,20 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt.summary.stage = Stage::Headers;
         attempt.summary.status = Some(status);
         attempt.summary.metadata = Some(head);
+        // Keep the exact Location across a dropped observer future. A local conflict
+        // still owes the journal its head and cannot replace a failed acknowledgment.
+        let comparison = if self
+            .plan
+            .directory
+            .as_ref()
+            .is_some_and(|guard| guard.account.is_some())
+            && let Some((_, target)) = attempt.summary.account_location()
+            && let Some(claim) = self.plan.claim()
+        {
+            client.accounts.remember(claim, target)
+        } else {
+            Ok(())
+        };
         let receipt = attempt
             .summary
             .metadata
@@ -575,6 +596,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             .ok_or(FailureKind::InvalidResponse)?;
         self.observe(kind, receipt, at).await?;
         attempt.summary.headers_recorded = true;
+        comparison?;
         client.time.check(deadline, self.op.cancellation)?;
         self.decode_response(deadline, attempt, stream, at, decode)
             .await
@@ -682,7 +704,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             Some(Rejection::BadNonce)
         } else if let Receipt::Headers(head) = receipt
             && self.plan.method() == Method::Post
-            && let Some(action) = crate::OperatorAction::from_problem(head, &problem)
+            && let Some(action) = OperatorAction::from_problem(head, &problem)
         {
             attempt.summary.operator_action = Some(action);
             Some(Rejection::UserActionRequired)

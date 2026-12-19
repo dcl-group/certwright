@@ -324,6 +324,7 @@ impl<O: crate::Observer> Scenario<O> {
             signer: &self.key,
             registry: &self.registry,
             consent,
+            account_guard: None,
             access,
             target,
             purpose,

@@ -7,10 +7,14 @@ use std::{
 };
 
 use crate::{
-    Clock, Crypto, Deadline, DeadlineError, DirectoryData, DirectoryUrl, Evidence, FailureKind,
-    FramingPolicy, Limits, Observed, Observer, OperationContext, Outcome, Purpose, Receipt,
-    RoutingPolicy, Scope, Transport, TransportIdentity, clock::Time, core_types::MAX_INTERVAL,
+    AdapterError, Clock, Crypto, Deadline, DeadlineError, DirectoryData, DirectoryUrl, Evidence,
+    FailureKind, FramingPolicy, Limits, Observed, Observer, OperationContext, OperatorAction,
+    Outcome, Purpose, Receipt, RoutingPolicy, Scope, TermsConsent, Transport, TransportIdentity,
+    account::{AccountBook, AccountGuard},
+    clock::Time,
+    core_types::MAX_INTERVAL,
     exchange,
+    nonce::Pool,
 };
 
 /// An ACME client for one provider, policy generation and exact directory URL.
@@ -27,8 +31,9 @@ pub struct Client<T: Transport, O: Observer, C: Clock, K = ()> {
     pub(crate) routing: RoutingPolicy,
     pub(crate) identity: TransportIdentity,
     pub(crate) slots: exchange::Slots,
-    pub(crate) nonces: crate::nonce::Pool,
+    pub(crate) nonces: Pool,
     pub(crate) framing: FramingPolicy,
+    pub(crate) accounts: AccountBook,
     publication: Mutex<Publication>,
 }
 
@@ -61,10 +66,11 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             observer,
             time: Time::new(clock),
             slots: exchange::Slots::new(limits.concurrency()),
-            nonces: crate::nonce::Pool::new(&limits),
+            nonces: Pool::new(&limits),
             limits,
             routing,
             identity,
+            accounts: AccountBook::default(),
             publication: Mutex::default(),
         }
     }
@@ -87,6 +93,7 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             slots: self.slots,
             nonces: self.nonces,
             framing: self.framing,
+            accounts: self.accounts,
             publication: self.publication,
         }
     }
@@ -194,7 +201,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         }
         self.transport
             .preflight()
-            .map_err(crate::AdapterError::transport_kind)
+            .map_err(AdapterError::transport_kind)
     }
 
     pub(crate) fn check_context(&self, op: &OperationContext<'_>) -> Result<(), FailureKind> {
@@ -296,7 +303,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
 
     // RFC 8555 §7.3.3. In-flight discovery may still return the old terms. Exclude its
     // publication without changing the map revision or disrupting original-key recovery.
-    pub(crate) fn withdraw_terms(&self, action: &crate::OperatorAction) -> Result<(), FailureKind> {
+    pub(crate) fn withdraw_terms(&self, action: &OperatorAction) -> Result<(), FailureKind> {
         let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
         state.operator = Some(action.clone());
         state.observation = Arc::new(());
@@ -318,8 +325,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     /// independent operator resolution and a new approved configuration or a complete challenge.
     pub fn confirm_operator_action(
         &self,
-        action: &crate::OperatorAction,
-        consent: &crate::TermsConsent,
+        action: &OperatorAction,
+        consent: &TermsConsent,
     ) -> Result<(), FailureKind> {
         let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
         if consent.is_local_fixture()
@@ -339,7 +346,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     pub(crate) fn check_enrollment(
         &self,
         directory: &DirectorySnapshot,
-        consent: Option<&crate::TermsConsent>,
+        consent: Option<&TermsConsent>,
     ) -> Result<(), FailureKind> {
         let state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
         if state.operator.is_some() {
@@ -384,7 +391,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
 
 #[derive(Default)]
 struct Publication {
-    operator: Option<crate::OperatorAction>,
+    operator: Option<OperatorAction>,
     observation: Arc<()>,
     endpoints: Arc<()>,
     issued: u64,
@@ -407,11 +414,12 @@ struct Snapshot {
 pub(crate) struct DirectoryGuard {
     pub(crate) revision: u64,
     current: Weak<()>,
+    pub(crate) account: Option<AccountGuard>,
 }
 
 impl DirectoryGuard {
     pub(crate) fn live(&self) -> bool {
-        self.current.strong_count() != 0
+        self.current.strong_count() != 0 && self.account.as_ref().is_none_or(AccountGuard::live)
     }
 }
 
@@ -427,6 +435,7 @@ impl DirectorySnapshot {
     pub(crate) fn guard(&self, require_metadata: bool) -> DirectoryGuard {
         DirectoryGuard {
             revision: self.endpoint_revision(),
+            account: None,
             current: if require_metadata {
                 self.0.observation.clone()
             } else {

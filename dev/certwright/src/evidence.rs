@@ -4,8 +4,8 @@ use std::{error::Error, fmt, sync::Arc, time::Duration};
 
 use crate::{
     AttemptId, AttemptOrigin, CancelSignal, Certainty, CorrelationToken, Deadline, FailureKind,
-    JournalId, Method, OperationId, PinId, Plan, Problem, Purpose, Receipt, RegistryId,
-    ReleaseKind, Scope, Stage,
+    JournalId, Method, OperationId, OperatorAction, PinId, Plan, Problem,
+    ProvisionalAccountLocation, Purpose, Receipt, RegistryId, ReleaseKind, Scope, Stage, Target,
 };
 
 /// Caller-owned intent and scheduling policy, checked before each operation.
@@ -27,6 +27,14 @@ pub struct OperationContext<'a> {
     pub attempt_limit: u32,
     /// Independent, positive timeout for each observer commit, at most `u32::MAX` seconds.
     pub commit_timeout: Duration,
+}
+
+impl OperationContext<'_> {
+    pub(crate) fn local_failure(&self, kind: FailureKind, effect: Certainty) -> Failure {
+        let mut failure = Evidence::local(self).failure(kind);
+        failure.effect = effect;
+        failure
+    }
 }
 
 impl fmt::Debug for OperationContext<'_> {
@@ -101,7 +109,7 @@ pub struct AttemptSummary {
     /// A definitive refusal, including on loss of its journal acknowledgment.
     pub rejection: Option<RejectionEvidence>,
     /// Verified operator request from this signed attempt, including an incomplete challenge.
-    pub operator_action: Option<crate::OperatorAction>,
+    pub operator_action: Option<OperatorAction>,
     /// The observer acknowledged the accepted or refused head.
     pub headers_recorded: bool,
     /// The observer acknowledged a top-level rate limit discovered in the body.
@@ -127,6 +135,23 @@ impl AttemptSummary {
             self.stage,
             Stage::PossibleWrite | Stage::Headers | Stage::BodyComplete | Stage::Validated
         )
+    }
+
+    // RFC 8555 §§7.3 and 7.3.1. A lookup requires 200. Only a pinned registration
+    // can also contribute a 201. This is comparison evidence before any body read.
+    pub(crate) fn account_location(&self) -> Option<(&Scope, &Target)> {
+        let Some(Receipt::Headers(head)) = &self.metadata else {
+            return None;
+        };
+        if self.parent.is_none()
+            && self.purpose == Purpose::NewAccount
+            && self.method == Method::Post
+            && (head.status() == 200 || (head.status() == 201 && self.pin.is_some()))
+        {
+            Some((head.scope(), head.info().location_target()?))
+        } else {
+            None
+        }
     }
 
     pub(crate) fn allocated(plan: &Plan, effect: Certainty) -> Self {
@@ -178,7 +203,7 @@ pub struct Evidence {
     pub decisive: Option<AttemptId>,
     /// Comparison-only Location if an account result could not be delivered. A nonce
     /// child, redirect, error response or refused head can never supply this evidence.
-    pub provisional_account: Option<crate::ProvisionalAccountLocation>,
+    pub provisional_account: Option<ProvisionalAccountLocation>,
     /// Attempts in allocation order. An empty list means no allocation was acknowledged.
     pub attempts: Vec<AttemptSummary>,
 }
@@ -210,7 +235,7 @@ impl Evidence {
     /// Returns the decisive signed attempt's operator challenge. It grants no consent.
     /// Keep a complete challenge for explicit resolution on the client that observed it.
     #[must_use]
-    pub fn operator_action(&self) -> Option<crate::OperatorAction> {
+    pub fn operator_action(&self) -> Option<OperatorAction> {
         self.decisive_attempt()?.operator_action.clone()
     }
 

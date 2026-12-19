@@ -19,17 +19,21 @@ macro_rules! redacted {
     };
 }
 
-#[cfg(test)]
 mod book;
+mod input;
+mod operations;
 mod reference;
-#[cfg(test)]
+mod response;
+mod state;
 mod status;
-#[cfg(test)]
 mod wire;
 
-#[cfg(test)]
-pub use status::AccountStatus;
-
+pub(crate) use book::{AccountBook, AccountGuard};
+pub use input::{Account, AccountIdentity, PendingAccount, Registration};
 pub use reference::{
     AccountReference, ExternalAssociation, ProvisionalAccountLocation, Unconfirmed,
 };
+pub use state::{
+    AccountLookup, AccountOrigin, AccountSnapshot, Confirmed, ContactDiscrepancy, ListingCapability,
+};
+pub use status::AccountStatus;

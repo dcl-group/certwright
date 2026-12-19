@@ -205,3 +205,6 @@
   exception.
 - Add provisional account records with independent revision checks, exact UTC round trips and active
   route validation. Saved status and listing data grant no signing rights.
+- Added original-key lookup, explicit account registration, authenticated refresh and contact
+  updates. A missing or different update echo preserves the observed account and leaves the effect
+  unknown. A conflicting location or disabled account withdraws earlier views.

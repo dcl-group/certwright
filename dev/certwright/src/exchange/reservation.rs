@@ -1,8 +1,9 @@
 //! Construct one immutable pin intention from the admitted account and request.
 
 use crate::{
-    AccountClaim, AttemptOrigin, Digest, FailureKind, Finalization, KeyFingerprint, Method,
-    OperationContext, PinIntent, Purpose, Target, transport::RequestSpec,
+    AccountClaim, AttemptOrigin, Digest, DirectorySnapshot, FailureKind, Finalization,
+    KeyFingerprint, Method, OperationContext, PinIntent, Purpose, Target, TermsConsent,
+    account::AccountGuard, transport::RequestSpec,
 };
 
 /// Attributes selected by the operation before allocation. The signed parent carries
@@ -10,11 +11,12 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Conditions {
     pub(super) origin: AttemptOrigin,
-    pub(super) directory: Option<crate::DirectorySnapshot>,
+    pub(super) directory: Option<DirectorySnapshot>,
     pub(super) claim: Option<AccountClaim>,
+    pub(super) account_guard: Option<AccountGuard>,
     pub(super) account_url: Option<Target>,
     pub(super) registration: bool,
-    pub(super) consent: Option<crate::TermsConsent>,
+    pub(super) consent: Option<TermsConsent>,
     pub(super) external: bool,
     // A nonce child can depend on current metadata without inheriting a pin.
     pub(super) nonce_for_registration: bool,

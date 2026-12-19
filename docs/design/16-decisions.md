@@ -274,3 +274,28 @@ current policy before dispatch. The built-in in-memory observer is for isolated 
 The inline test exception also requires explicit loopback address pins on the directory, nonce and
 registration endpoints. Reviewing the pinned fixture alone cannot bind a future socket to the
 intended test environment.
+
+## 16.12 Account confirmation lifetime
+
+A successful lookup, registration or read can establish local
+[account eligibility](06-directory-accounts.md#62-account-outcomes). The current operator policy and
+key inventory also have to agree. Check the original account claim, scope, exact URL and active role
+on every use. The application must commit the current status, association requirement and policy in
+the shared store. An optional association requirement belongs to the application. Carry it into
+every worker and every identity used for the operation.
+
+An immutable snapshot alone could keep authorizing work after another call observes deactivation.
+Give each client a bounded table of claims with a separate liveness marker per claim. Confirmations
+and outstanding attempts have weak references. A status that stops use invalidates the marker even
+if the result cannot be delivered. A previously started successful response cannot revive it. A
+terminal status arriving late also blocks fresh views. When authority changes while a request waits
+for a slot, recheck it before debit, at handoff and in the transport. If the debit already
+committed, keep the charge. Preserve possible writes after handoff.
+
+Retain the first checked URL, including a provisional Location, for comparison. Never authorize a
+read from this cache. Preserve quarantines for the client's lifetime. Only entries without an
+observed URL, outstanding calls or a quarantine can be reclaimed. This limits local memory without
+evicting a conflict. An application handling more than 1,024 concurrent or observed accounts can
+partition its clients while sharing one authoritative ledger and inventory. Across restarts or
+processes, recover protected observations and recheck all permissions in the host. A client-local
+marker cannot arbitrate independent workers.

@@ -21,9 +21,12 @@ own package README and licenses so extracted archives stand alone.
 
 The [client root](../../dev/certwright/src/lib.rs) exports the public interface. The `client` module
 owns configuration and publication order. `exchange` drives the journal and concurrency slots.
-`transport` binds each head and body to its dispatch. `protocol` interprets fields and complete
-documents. `routing` handles URI syntax and peer authorization. A checked clock domain is shared
-only within the owning client. The private modules can evolve without exporting their layout.
+`transport` binds each head and body to its dispatch. `protocol` interprets HTTP fields, directory
+and problem documents and provides the shared JSON boundary. Keep each resource's wire grammar
+beside its typed operations, as in the [account codec](../../dev/certwright/src/account/wire.rs).
+The [record codec](../../dev/certwright/src/resume.rs) shares structural checks and UTC arithmetic.
+`routing` handles URI syntax and peer authorization. A checked clock domain is shared only within
+the owning client. The private modules can evolve without exporting their layout.
 
 Expose a small client facade and crate-owned domain types. Keep JSON wire DTOs and conversions
 private. Separate validation and normalization from I/O. Group operations by directory, account,

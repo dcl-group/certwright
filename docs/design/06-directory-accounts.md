@@ -108,7 +108,21 @@ revocation access while the CA account remains valid.
 [RFC 8555 §7.1.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.2) requires the orders URL. For
 interoperability, expose an omitted field as unavailable listing and retain the authenticated
 account for known-order reads. Report a malformed field separately and never follow it. See
-[discovery and inspection](10-recovery.md#104-missing-order-location).
+[discovery and inspection](10-recovery.md#104-missing-order-location). The status must fit the same
+1–256 UTF-8 bytes as a v1 text field, without Unicode controls. An unknown value remains visible as
+inert text.
+
+Within a client, remember the first eligible Location for comparison before waiting on a header
+acknowledgment, including when a caller drops the future. A later conflict quarantines that claim.
+If a surviving process has no such observation, supply the provisionally stored location with
+`AccountIdentity::with_provisional`. This restricts the identity to lookup in the same journal and
+requires an exact match. An observation can never substitute for the independently confirmed URL in
+an inventory.
+
+A newly observed inactive account withdraws earlier views. An unknown status requires fresh
+confirmation. A deactivated or revoked account and a binding conflict block further use on this
+client. [Decision 16.12](16-decisions.md#1612-account-confirmation-lifetime) covers concurrent work,
+capacity and the shared checks that remain necessary.
 
 For registration, omit `contact` when the caller provides no list or an empty list. A nonempty list
 uses the validated contact array. Never serialize an empty registration array or null. This local
@@ -127,6 +141,18 @@ controls. Validate escapes and delimiters before signing. See
 [RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3). Treat contacts as sensitive,
 never follow them and apply [field limits](04-transport.md#43-bounds). Preserve other
 server-supplied schemes as inert metadata.
+
+The mailto profile splits literal delimiters before decoding escapes once
+([RFC 3986 §2.4](https://www.rfc-editor.org/rfc/rfc3986#section-2.4),
+[RFC 6068 §2](https://www.rfc-editor.org/rfc/rfc6068#section-2)). It accepts
+[UTF-8 local parts](https://www.rfc-editor.org/rfc/rfc6532#section-3.2) with the URI escaping still
+required. An address inside a quoted local part must escape data delimiters. Require a nonempty
+escaped domain literal or a DNS domain accepted under
+[UTS #46 §4.2](https://www.unicode.org/reports/tr46/#ToASCII) with STD3, hyphen and DNS length
+checks. Validate the name without substituting the converted spelling. This deliberately narrows
+[RFC 5322 §3.4.1](https://www.rfc-editor.org/rfc/rfc5322#section-3.4.1). For example, an underscore
+in a mail domain rejects the entire observation. The same mailto rules apply to incoming and
+outgoing contacts. An accepted URI carries no guarantee of delivery.
 
 ### Contact update results
 
