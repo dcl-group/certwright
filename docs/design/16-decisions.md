@@ -156,3 +156,17 @@ parser already has enough data for a complete object. A 1 MiB response passed wi
 One-byte TLS records exhausted the configured ciphertext budgets during either headers or body. This
 study supports the resource policy. [Connector qualification](17-open-points.md) still requires the
 actual adapter, operating-system sockets, resolver, observer, cancellation and accounting paths.
+
+## 16.4 Attaching a cryptography provider
+
+Keep the six-argument discovery constructor. `Client<T, O, C>` uses the default provider type `()`.
+The consuming `with_crypto` method moves the transport, journal, directory, limits and clock domain
+into `Client<T, O, C, K>`. A single client owns the state before and after the move. An outstanding
+borrow prevents attachment. Attach the provider before sharing the client across workers.
+
+A required seventh argument would force discovery-only callers to supply an unused adapter. Separate
+independently constructed clients would split budgets, publication order and deadline domains. A
+borrowing view would require additional lifetime parameters in stored clients. The consuming design
+preserves discovery call sites. Consumers of the original signature proposal must move the adapter
+argument to `with_crypto`. Provider replacement requires a fresh client and the usual scope and
+restoration checks.

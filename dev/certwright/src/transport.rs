@@ -84,7 +84,7 @@ trait ExchangeCheck: Sync {
     fn check_policy(&self) -> AdapterResult<()>;
 }
 
-impl<T: Transport, O: Observer, C: Clock> ExchangeCheck for Client<T, O, C> {
+impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> ExchangeCheck for Client<T, O, C, K> {
     fn check(&self, deadline: &Deadline, cancel: &dyn CancelSignal) -> Result<(), FailureKind> {
         self.check_transport()?;
         self.time.check(deadline, cancel)
@@ -424,8 +424,8 @@ pub(crate) struct RequestSpec<'a> {
 
 pub(crate) struct ResponseKey(Arc<Binding>);
 
-pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock>(
-    client: &'a Client<T, O, C>,
+pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
+    client: &'a Client<T, O, C, K>,
     op: &'a OperationContext<'_>,
     deadline: &'a Deadline,
     spec: &RequestSpec<'a>,

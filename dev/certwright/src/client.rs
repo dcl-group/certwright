@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    Clock, Deadline, DeadlineError, DirectoryData, DirectoryUrl, Evidence, FailureKind,
+    Clock, Crypto, Deadline, DeadlineError, DirectoryData, DirectoryUrl, Evidence, FailureKind,
     FramingPolicy, Limits, Observed, Observer, OperationContext, Outcome, Purpose, Receipt,
     RoutingPolicy, Scope, Transport, TransportIdentity, clock::Time, core_types::MAX_INTERVAL,
     exchange,
@@ -18,7 +18,8 @@ use crate::{
 /// Share the client across calls to share its clock, publication order and exchange slots.
 /// To change a trust root, routing rule or directory, fence old work in the observer and
 /// create a new client with a new generation.
-pub struct Client<T: Transport, O: Observer, C: Clock> {
+pub struct Client<T: Transport, O: Observer, C: Clock, K = ()> {
+    crypto: K,
     pub(crate) transport: T,
     pub(crate) observer: O,
     pub(crate) time: Time<C>,
@@ -30,7 +31,7 @@ pub struct Client<T: Transport, O: Observer, C: Clock> {
     publication: Mutex<Publication>,
 }
 
-impl<T: Transport, O: Observer, C: Clock> fmt::Debug for Client<T, O, C> {
+impl<T: Transport, O: Observer, C: Clock, K> fmt::Debug for Client<T, O, C, K> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("Client")
             .field("framing", &self.framing)
@@ -53,6 +54,7 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
         identity: TransportIdentity,
     ) -> Self {
         Self {
+            crypto: (),
             framing: transport.framing_policy(),
             transport,
             observer,
@@ -63,6 +65,43 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             identity,
             publication: Mutex::default(),
         }
+    }
+
+    /// Attaches one cryptography provider without I/O or a new clock domain.
+    ///
+    /// The same observer, budget, directory state, routing policy and deadlines remain in
+    /// force. Attaching a provider never creates an account or grants permission to sign.
+    /// A client with a provider cannot replace it in place.
+    #[must_use]
+    pub fn with_crypto<K: Crypto>(self, crypto: K) -> Client<T, O, C, K> {
+        Client {
+            crypto,
+            transport: self.transport,
+            observer: self.observer,
+            time: self.time,
+            limits: self.limits,
+            routing: self.routing,
+            identity: self.identity,
+            slots: self.slots,
+            framing: self.framing,
+            publication: self.publication,
+        }
+    }
+}
+
+impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
+    /// Borrows the attached provider for local checks on caller-supplied keys.
+    #[must_use]
+    pub fn crypto(&self) -> &K {
+        &self.crypto
+    }
+}
+
+impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
+    /// The immutable limits used for local validation and transport.
+    #[must_use]
+    pub fn limits(&self) -> &Limits {
+        &self.limits
     }
 
     /// The provider, generation and directory bound at construction.

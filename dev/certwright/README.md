@@ -74,6 +74,20 @@ with ALPN. No proxies, redirects, pooling, early data or hidden retry. Hyper exp
 framing and can remove a conflicting Content-Length. Require `FramingPolicy::RawHttp1` and an
 appropriate custom adapter when you need proof about the original fields.
 
+## Local cryptography
+
+The default build accepts a caller's `Crypto` implementation. Enable `aws-lc-rs` for `AwsLcCrypto`
+and `AwsLcSigner` without the HTTP connector. Attach the provider once with
+`let client = client.with_crypto(AwsLcCrypto);`. Existing deadlines, accounting and cached
+observations still belong to this client.
+
+Use `AccountKey::from_jwk` for a public P-256 JWK or `AccountKey::from_spki_der` for the DER public
+key. Validate using the attached provider. The JWK thumbprint used for DNS-01 and the versioned SPKI
+fingerprint used for key separation have distinct types. Supply an already provisioned, dedicated
+ES256 key to the signer. An `EabHandle` binds an external account ID and opaque MAC key reference to
+one registration target, scope and pending key. The provisioner must check the original decoded
+secret length before constructing the handle.
+
 ## Planned use
 
 Choose an account key, configure trusted HTTPS roots and provide a signer. The client will expose
@@ -88,9 +102,8 @@ requests, other challenge solvers and automatic terms acceptance are outside thi
 
 ## Build status
 
-Rust 2024, MSRV 1.99.0. The optional HTTPS connector uses AWS-LC for TLS and requires native build
-tools. Account signing, tracing and Merkle Tree Certificate parsing are planned separately. No
-public CA has been qualified.
+Rust 2024, MSRV 1.99.0. The `https` feature includes `aws-lc-rs`. Both require native build tools.
+Tracing and Merkle Tree Certificate parsing are planned separately. No public CA has been qualified.
 
 Version 0.1.0 is unpublished and carries no API compatibility promise. The default client requires
 no bundled runtime or TLS stack. See `docs/design/README.md` at the repository root for proposed

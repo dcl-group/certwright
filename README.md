@@ -27,6 +27,10 @@ explicit roots, bounded name resolution and a caller-owned Tokio runtime. The
 [loopback integration tests](dev/certwright/tests/https.rs) show both successful discovery and
 injected faults with the independent peer.
 
+The [local cryptography API](dev/certwright/README.md#local-cryptography) checks public keys and
+distinguishes JWK thumbprints from SPKI fingerprints. Use your own provider or enable `aws-lc-rs`
+for ES256 signing and verification, SHA-256 and provisioned HS256 keys.
+
 ## Planned certificate workflow
 
 The design targets applications that need to resume a certificate order after a restart. A scheduler

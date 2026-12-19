@@ -224,7 +224,10 @@ fn volatile(script: &Script, slots: usize) -> TestClient<'_, VolatileObserver> {
     client(script, VolatileObserver::new(journal(), scope()), slots)
 }
 
-async fn fetch<O: Observer>(client: &TestClient<'_, O>, id: u128) -> Outcome<DirectorySnapshot> {
+async fn fetch<O: Observer, K: Send + Sync>(
+    client: &Client<Wire<'_>, O, Frozen<'_>, K>,
+    id: u128,
+) -> Outcome<DirectorySnapshot> {
     let op = OperationContext {
         scope: client.scope(),
         operation: OperationId::new(id.to_be_bytes()).unwrap(),
@@ -246,6 +249,30 @@ fn drive<F: Future + Send>(future: F) -> F::Output {
         panic!("unexpected wait");
     };
     result
+}
+
+#[test]
+#[cfg(feature = "aws-lc-rs")]
+fn attaching_a_provider_preserves_deadlines_directory_and_debits() {
+    use certwright::{AwsLcCrypto, Crypto as _};
+
+    let script = Script::default();
+    let client = volatile(&script, 1);
+    let deadline = client.deadline_after(SECOND).unwrap();
+    script.push(Reply::OK);
+    let first = drive(fetch(&client, 1)).unwrap().value;
+    let client = client.with_crypto(AwsLcCrypto);
+    assert_eq!(client.remaining(&deadline).unwrap(), SECOND);
+    assert_eq!(client.limits().concurrency(), 1);
+    assert!(client.crypto().sha256(b"local").is_ok());
+    let saved = client.cached_directory().unwrap().unwrap();
+    assert_eq!(saved.endpoint_revision(), first.endpoint_revision());
+    assert_eq!(saved.scope(), first.scope());
+    let duplicate = drive(fetch(&client, 1)).unwrap_err();
+    assert_eq!(duplicate.kind, FailureKind::PolicyDenied);
+    script.push(Reply::OK);
+    assert!(drive(fetch(&client, 2)).is_ok());
+    assert_eq!(script.starts.load(SeqCst), 2);
 }
 
 #[test]

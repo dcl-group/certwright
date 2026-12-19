@@ -22,14 +22,18 @@ length match. The client exposes no raw request interface.
 
 ## 2.1 Construction
 
-A `Client<T, O, C, K>` owns a transport, an observer, a clock and a cryptography adapter. Pass these
-four values, validated `Limits`, an explicit `RoutingPolicy` and a
+Pass a transport, observer, clock, validated `Limits`, explicit `RoutingPolicy` and a
 [checked connector identity](04-transport.md#42-routing-and-tls) to `Client::new`. Construction does
-no I/O. The [compile-checked appendix](api-contract.rs) specifies required arguments, ownership,
-adapter boundaries and return paths. Its opaque types stand for validated values. The Operations
-trait groups proposed inherent methods for type checking. Consumers will not implement that trait.
-The appendix is outside the crate. Public extensible enums are non-exhaustive. Fallible operations
-use Result. Forbid unsafe code and panicking library paths.
+no I/O. To enable cryptography, consume this client once with `client.with_crypto(provider)`. The
+resulting `Client<T, O, C, K>` keeps the same configuration, budget, directory state and clock
+domain. Borrow the attached adapter with `client.crypto()` for local checks and the active ceilings
+with `client.limits()`. Attaching a provider conveys no account authority.
+
+The [compile-checked appendix](api-contract.rs) specifies required arguments, ownership, adapter
+boundaries and return paths. Its opaque types stand for validated values. The Operations trait
+groups proposed inherent methods for type checking. Consumers will not implement that trait. The
+appendix is outside the crate. Public extensible enums are non-exhaustive. Fallible operations use
+Result. Forbid unsafe code and panicking library paths.
 
 Use a checked limits builder with the [ceilings in section 4.3](04-transport.md#43-bounds) and
 explicit finite connect and exchange timeouts. Reject inconsistent, overflowing or excessive
@@ -198,14 +202,14 @@ does not set that flag. Dropping the operation future returns nothing. Use the d
 recover. Prefer static dispatch. An enum adapter can host heterogeneous signers without forcing
 boxing on all callers. Do not retain client-wide locks across awaits.
 
-With no default features, pass the caller's Crypto implementation at construction. For registration
-only, pass an optional scoped EAB handle carrying a provisioned MAC key reference and the
-[checked external key ID](05-crypto-jose.md#51-signing-contract). The client constructs the exact
-inner signing input. The Crypto implementation computes the fallible HS256 MAC with that handle and
-returns the fixed-width result. The application can keep the key in a separate secret service. A
-missing required capability fails before any ACME traffic. Never invoke this operation on lookup.
-Keep JOSE encoding, nonce state, header validation and budget arithmetic private. Exercise the same
-interfaces in the minimal consumer before adding any further public traits.
+With no default features, attach the caller's Crypto implementation with `with_crypto`. For
+registration only, pass an optional scoped EAB handle carrying a provisioned MAC key reference and
+the [checked external key ID](05-crypto-jose.md#51-signing-contract). The client constructs the
+exact inner signing input. The Crypto implementation computes the fallible HS256 MAC with that
+handle and returns the fixed-width result. The application can keep the key in a separate secret
+service. A missing required capability fails before any ACME traffic. Never invoke this operation on
+lookup. Keep JOSE encoding, nonce state, header validation and budget arithmetic private. Exercise
+the same interfaces in the minimal consumer before adding any further public traits.
 
 ## 2.5 Time, cancellation and adapter coordination
 

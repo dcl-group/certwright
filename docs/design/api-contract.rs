@@ -683,7 +683,7 @@ pub struct TransportIdentity {
 }
 
 /// Field names illustrate construction. Implementations keep state private.
-pub struct Client<T: Transport, O: Observer, C: Clock, K: Crypto> {
+pub struct Client<T: Transport, O: Observer, C: Clock, K = ()> {
     pub transport: T,
     pub observer: O,
     clock: C,
@@ -694,13 +694,12 @@ pub struct Client<T: Transport, O: Observer, C: Clock, K: Crypto> {
     pub routing: RoutingPolicy,
 }
 
-impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
+impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
     /// Each policy input has already passed its checked constructor.
     pub fn new(
         transport: T,
         observer: O,
         clock: C,
-        crypto: K,
         limits: Limits,
         routing: RoutingPolicy,
         identity: TransportIdentity,
@@ -711,12 +710,28 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             clock,
             clock_domain: Arc::new(()),
             identity,
-            crypto,
+            crypto: (),
             limits,
             routing,
         }
     }
 
+    /// One consuming attachment retains the original clock and journal.
+    pub fn with_crypto<K: Crypto>(self, crypto: K) -> Client<T, O, C, K> {
+        Client {
+            transport: self.transport,
+            observer: self.observer,
+            clock: self.clock,
+            clock_domain: self.clock_domain,
+            identity: self.identity,
+            crypto,
+            limits: self.limits,
+            routing: self.routing,
+        }
+    }
+}
+
+impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     /// Reject a zero interval or arithmetic overflow. The clock cannot be replaced in place.
     pub fn deadline_after(&self, timeout: Duration) -> Result<Deadline, DeadlineError> {
         if timeout.is_zero() {

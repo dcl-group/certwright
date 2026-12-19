@@ -23,8 +23,8 @@ pub use volatile::VolatileObserver;
 
 use self::slots::Slot;
 
-pub(crate) async fn directory<T: Transport, O: Observer, C: Clock>(
-    client: &Client<T, O, C>,
+pub(crate) async fn directory<T: Transport, O: Observer, C: Clock, K: Send + Sync>(
+    client: &Client<T, O, C, K>,
     op: &OperationContext<'_>,
 ) -> Outcome<DirectoryData> {
     // RFC 8555 §§6.3 and 7.1.1. Discovery is a single unsigned GET with no payload.
@@ -41,8 +41,8 @@ pub(crate) async fn directory<T: Transport, O: Observer, C: Clock>(
     .await
 }
 
-struct Exchange<'a, T: Transport, O: Observer, C: Clock> {
-    client: &'a Client<T, O, C>,
+struct Exchange<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> {
+    client: &'a Client<T, O, C, K>,
     op: &'a OperationContext<'a>,
     plan: Plan,
 }
@@ -52,8 +52,8 @@ struct Attempt {
     problem: Option<Problem>,
 }
 
-async fn execute<T: Transport, O: Observer, C: Clock, R: Send>(
-    client: &Client<T, O, C>,
+async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
+    client: &Client<T, O, C, K>,
     op: &OperationContext<'_>,
     spec: RequestSpec<'_>,
     effect: Certainty,
@@ -85,9 +85,9 @@ async fn execute<T: Transport, O: Observer, C: Clock, R: Send>(
     }
 }
 
-impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
+impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O, C, K> {
     async fn allocate(
-        client: &'a Client<T, O, C>,
+        client: &'a Client<T, O, C, K>,
         op: &'a OperationContext<'a>,
         spec: &RequestSpec<'_>,
     ) -> Result<Self, FailureKind> {

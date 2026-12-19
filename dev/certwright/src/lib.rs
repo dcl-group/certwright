@@ -11,7 +11,7 @@
 //! Enable the `https` feature for a bundled single-use HTTP/1.1 transport. Supply a bounded
 //! resolver and explicit DER roots. Poll on a Tokio runtime with time and I/O enabled.
 //!
-//! Implement [`Crypto`] in the caller or opt in to `aws-lc-rs`. The optional provider
+//! Attach a [`Crypto`] adapter once with [`Client::with_crypto`]. The optional `aws-lc-rs`
 //! feature supplies local account signing, public key validation, SHA-256 and scoped HS256.
 //! The caller owns key custody and all provisioning. No provider is installed globally.
 //!
