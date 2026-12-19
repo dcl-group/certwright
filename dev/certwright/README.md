@@ -2,8 +2,9 @@
 
 An asynchronous Rust ACME client for DNS identifiers. Discover issuer capabilities, manage an
 account, order certificates, handle DNS-01 challenges, submit a signed request and retrieve one
-ordinary certificate chain. Account keys, DNS, storage and certificate verification belong to your
-application.
+ordinary certificate chain. Request renewal information, specify an explicit predecessor and revoke
+with the issuing account. Account keys, DNS, scheduling, storage and certificate verification belong
+to your application.
 
 ## Read a directory
 
@@ -34,11 +35,11 @@ Read the last published value with `client.cached_directory()?`. A missing snaps
 `Ok(None)` without I/O. Both `FailureKind` from this getter and `Failure` from a request implement
 `std::error::Error`. Only the request failure carries exchange evidence.
 
-`VolatileObserver::new` permits discovery only. To link one fresh account inventory, create an
-`Arc<IsolatedRegistry>` and call `VolatileObserver::for_account(Arc::clone(&inventory))?` once.
-Retain that same inventory for every worker. The journal and registry check the current key role and
-any parent pin together when committing a debit. The inventory cannot be linked again after dropping
-the journal.
+`VolatileObserver::new` permits discovery and unsigned renewal checks. To link one fresh account
+inventory, create an `Arc<IsolatedRegistry>` and call
+`VolatileObserver::for_account(Arc::clone(&inventory))?` once. Retain that same inventory for every
+worker. The journal and registry check the current key role and any parent pin together when
+committing a debit. The inventory cannot be linked again after dropping the journal.
 
 The limit of 1,024 attempts counts each nonce request separately. No debit is evicted. This journal
 cannot recover after exit or authorize an automatic retry. Missing delay evidence on a required
@@ -215,11 +216,47 @@ authenticated `CollectionOperation` for each operation that reached dispatch, in
 only fetched a nonce. Sort by operation ID. The caller retains the original grants, endpoint history
 and any earlier order deadline outside the portable v1 record.
 
+## Check renewal eligibility
+
+Authenticate the original accepted leaf, its canonical DNS names, issuer, expiration and issuance ID
+in your inventory. Use `IssuanceRecord::from_trusted_classic` with the original account and leaf DER
+digest. Keep that digest separate from the digest of the complete PEM representation.
+`Predecessor::from_trusted` checks the digest and certificate expiration. It returns `Ok(None)` when
+the certificate has no authority key identifier for
+[ARI](https://www.rfc-editor.org/rfc/rfc9773#section-4.1).
+
+Call `approve` after checking that the certificate still needs renewal. A client with no signer can
+use that approval and a current directory for one `renewal_info` GET. A missing endpoint yields
+`Unsupported`. Select a randomized instant between `start()` and `end()` using your own scheduler.
+Inspect the decisive receipt's retry advice separately. A usable window survives missing or invalid
+advice. Back off polling and still act on urgent renewal, subject to holds. Keep the explanation URL
+inert. At replacement persist the decision and call `withdraw` on the shared predecessor. Recheck
+that decision across workers and after restart.
+
+To request a replacement, pass `OrderInput::new(names).replacing(&approved)` to `new_order`. Use the
+same account and at least one identical identifier, including its wildcard marker. Preserve the
+expected echo with the original intent on all later reads. A definite refusal requires a separate
+decision and budget before trying an ordinary order. An uncertain reply requires reconciliation.
+
+## Revoke an issued certificate
+
+Authorize the exact issuance and optional `RevocationReason`. Narrow an active account with
+`as_revocation_only()`. For a locally retired account, separately authorize
+`read_account_for_revocation` using an unconfirmed binding and the approved issuance. Only a
+matching, CA-valid issuer grants a view for that issuance. No ordinary operations accept it. An
+application observer must opt in with `supports_revocation`, implement `check_revocation` and
+recheck the protected decision atomically at every dispatch, including nonce acquisitions.
+
+Use the original primary leaf DER with `revoke`. Distinguish `Revoked` from `AlreadyRevoked`. The
+latter requires a complete, acknowledged HTTP 400 problem. On uncertain delivery, preserve the debit
+and the attempt and stop for reconciliation. The local deployment decision is separate.
+
+## Scope
+
 The first profile targets [ACME](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and
 HS256 external account binding. Leaf requests are limited to uncompressed P-256/P-384 and
 ML-DSA-44/65/87. RSA, Ed25519 and P-521 leaf requests, other challenge solvers and automatic terms
-acceptance are outside this scope. Alternate chains, [ARI](https://www.rfc-editor.org/rfc/rfc9773),
-replacement orders and revocation remain planned.
+acceptance are outside this scope. Alternate chains remain planned.
 
 ## Build status
 

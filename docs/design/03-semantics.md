@@ -182,6 +182,7 @@ unknown type cannot trigger replay, prove account absence or establish terminal 
 400 for badNonce on a signed exchange and for accountDoesNotExist on lookup only. Apply
 [403 userActionRequired](06-directory-accounts.md#63-consent-and-external-binding),
 [403 orderNotReady and 400 badCSR](07-orders-dns01.md#74-finalization),
+[409 alreadyReplaced and 400 malformed](09-renewal-revocation.md#92-replacing-a-predecessor),
 [rateLimited on 4xx or 5xx](04-transport.md#44-time-and-retries) and the
 [revocation status policy](09-renewal-revocation.md#93-revocation) in their respective contexts. A
 missing optional problem status is valid. A present status must agree with the HTTP status to drive

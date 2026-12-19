@@ -165,7 +165,11 @@ The notation `field: type` describes flat fields. An order request binding consi
 `creation_journal: id`, `creation_attempt: id`, `url: url`, nonempty `expected_names: name[]`,
 `requested_profile?: profile_name` and `replaces?: text`. The attempt record preserves the exact
 request target and any predecessor identity. A successful account lookup alone cannot authenticate
-an arbitrary saved order.
+an arbitrary saved order. For a replacement, store the canonical
+[ARI identifier](09-renewal-revocation.md#91-renewal-information) in `replaces` and retain the
+authenticated predecessor, digest, names and expiry outside the document. Bind that original history
+with `OrderIntent::with_replacement` before decoding either order form. Expiry and withdrawal stop
+new checks and replacement attempts. They do not erase the expected echo.
 
 | Kind                | Parent        | Fields in addition to the common fields                                                                                                                                                                                                                                                 |
 | ------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -74,10 +74,15 @@ inventory. Commit each dispatch before sending and record the received headers b
 body. A lost response cannot justify repeating a creation, trigger or submission. The
 [interruption tests](dev/certwright/tests/order_recovery.rs) keep the journal alive in a supervisor.
 
+After verifying a leaf, use its protected issuance history for a separate unsigned
+[renewal check](dev/certwright/README.md#check-renewal-eligibility). The application decides when to
+request a replacement and when to stop polling. A separate
+[revocation decision](dev/certwright/README.md#revoke-an-issued-certificate) requires the original
+issuing account and exact leaf.
+
 The current profile uses ES256 accounts and HS256 external binding. Leaf requests are limited to
 uncompressed P-256/P-384 and ML-DSA-44/65/87. See [compatibility](COMPATIBILITY.md) for what has
-been exercised with a CA. Alternate chains, ARI, replacement orders, revocation and Merkle Tree
-Certificates remain planned.
+been exercised with a CA. Alternate chains and Merkle Tree Certificates remain planned.
 
 ## Explore the project
 

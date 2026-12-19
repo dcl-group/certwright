@@ -17,8 +17,11 @@ expose lookup, explicit registration, refresh and contact changes through the pr
 reads and submission of a caller-signed CSR. The same client exposes
 [DNS-01](../../dev/certwright/src/validation/operations.rs),
 [read-only listing](../../dev/certwright/src/listing/operations.rs) and
-[ordinary primary download](../../dev/certwright/src/certificate.rs). Local operations include
-`resume_account`, `dns01` and the [account and issuance projections](10-recovery.md#resume-v1).
+[ordinary primary download](../../dev/certwright/src/certificate.rs),
+[renewal information](../../dev/certwright/src/renewal.rs) and
+[issuing-account revocation](../../dev/certwright/src/account/revocation/operations.rs). Local
+operations include `resume_account`, `dns01` and the
+[account and issuance projections](10-recovery.md#resume-v1).
 
 For the current contracts, see the [observer](../../dev/certwright/src/exchange/authority.rs) and
 [transport](../../dev/certwright/src/transport.rs). The observer issues one allocation per request.
@@ -75,10 +78,10 @@ change requires explicit restore.
 
 ## 2.2 Operations
 
-The table includes planned `read_account_for_revocation`, `download_alternate`,
-`AriIdentifier::from_leaf_der`, `renewal_info` and `revoke`. The current `new_order` accepts DNS
-names and an optional selected profile. Replacement linkage belongs to a later stage. The current
-`download` yields an unverified primary. It never follows a link.
+Use `OrderInput` to select DNS names, an optional advertised profile and an optional
+[eligible predecessor](09-renewal-revocation.md#92-replacing-a-predecessor) for `new_order`. The
+current `download` yields an unverified primary. It never follows a link. The table also includes
+the proposed `download_alternate` operation.
 
 Every ACME operation returns an owned [observed result or failure](03-semantics.md). The common
 context is omitted below. The standalone `AriIdentifier::from_leaf_der` constructor is pure. Its

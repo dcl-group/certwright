@@ -525,3 +525,44 @@ trusting a ready response over known facts would hide pending work or a failed o
 Use the earliest known deadline and recheck all known members at admission and dispatch. An
 authoritative observer must retain the facts across clients and restarts. A lost history requires
 reconciliation. This clarifies the existing flow without changing the API or stored record format.
+
+## 16.22 Predecessor history and renewal approval
+
+Keep the original certificate identity on a replacement order, including after the application
+considers the old certificate replaced. Separate authorization to start a new operation from
+evidence used for reconciliation.
+[RFC 9773 §4.3](https://www.rfc-editor.org/rfc/rfc9773#section-4.3) stops polling at replacement or
+expiry. [Section 5](https://www.rfc-editor.org/rfc/rfc9773#section-5) still requires the original
+echo on a later order read. Discarding the identity would lose the comparison. Treating the
+identifier alone as approval would bypass the inventory decision.
+
+Order creation uses the original advertisement and a shared local withdrawal marker. This can
+require fresh caller approval after a directory refresh, even if the endpoints did not change.
+Unsigned renewal checks can use a still-current endpoint revision. Other processes must consult the
+same durable inventory in their admission and dispatch transactions. A local marker cannot
+coordinate competing hosts or survive process loss.
+
+Distinguish a definitive replacement refusal from delivery uncertainty. The local 400 restriction
+for [malformed](https://www.rfc-editor.org/rfc/rfc8555#section-6.7) keeps other statuses available
+for diagnosis without admitting a new creation on ambiguous evidence. A broader policy would need
+separate evidence that the issuer rejected the entire request. Never automatically retry without the
+hint. The application preserves the identity and the precise original payload in its protected
+intent. Existing classic v1 orders without a predecessor retain their encoding. Older readers reject
+records containing the new field. Migrate those readers before saving replacements.
+
+## 16.23 Issuing-account revocation
+
+Require a complete HTTP 200 with an empty body or a complete, matching HTTP 400 alreadyRevoked
+problem for the two terminal results.
+[RFC 8555 §7.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.6) specifies the success status.
+Its examples show the empty response and the 400 status on prior revocation. The local profile
+requires both example shapes in their respective contexts. This can leave a successful write
+unresolved with an issuer that returns additional content. Preserve the original attempt and require
+independent issuer evidence before expanding either rule.
+
+Restrict the signer to the original issuing account even when the server could accept another
+authorized account or the certificate key. This requires authenticated issuance history. A retired
+account needs its own valid refresh for the selected issuance. Account-only observers deny both
+operations until the application implements current approval and dispatch checks. Switching from
+active to retired access costs a separate account read and fresh authorization. No new wire fields
+or credentials are necessary.

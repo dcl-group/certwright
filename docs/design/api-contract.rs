@@ -81,9 +81,12 @@ opaque!(
     Primary,
     Alternate,
     AriIdentifier,
+    Predecessor,
     EligiblePredecessor,
     RenewalInfo,
     IssuanceRecord,
+    RevocationIntent,
+    RevocationAccess,
     RevocationReason,
     RevocationOutcome,
     KeyFingerprint,
@@ -212,6 +215,7 @@ pub enum Purpose {
     NewNonce,
     NewAccount,
     ReadAccount,
+    ReadAccountForRevocation,
     UpdateContacts,
     ListOrders,
     NewOrder,
@@ -234,6 +238,10 @@ pub enum Rejection {
     UserActionRequired,
     OrderNotReady,
     BadCsr,
+    AlreadyRevoked,
+    BadRevocationReason,
+    AlreadyReplaced,
+    MalformedOrder,
 }
 
 #[non_exhaustive]
@@ -695,6 +703,14 @@ pub trait Observer: Send + Sync {
     fn supports_issuance(&self) -> bool {
         false
     }
+    /// Opt in with authenticated history and authorization at every debit, including children.
+    fn supports_revocation(&self) -> bool {
+        false
+    }
+    /// Check the current decision before nonce acquisition, signing and dispatch.
+    fn check_revocation(&self, _plan: &Plan) -> impl Future<Output = AdapterResult<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
     /// Cancellable inquiry for an admitted shared grant. Dispatch alone can spend credit.
     fn check_budget(
         &self,
@@ -928,7 +944,7 @@ pub enum AriInputError {
     InvalidSerial,
 }
 
-/// Signature of the proposed pure AriIdentifier::from_leaf_der constructor.
+/// Signature of the pure AriIdentifier::from_leaf_der constructor.
 /// This function type is only a notation for the design appendix.
 pub type FromLeafDer = fn(leaf_der: &[u8]) -> Result<Option<AriIdentifier>, AriInputError>;
 
@@ -968,7 +984,7 @@ pub trait Operations {
         op: &OperationContext<'_>,
         account: &Account<'_, impl Signer, impl Registry, Unconfirmed>,
     ) -> impl Future<Output = Outcome<AccountSnapshot>> + Send;
-    /// Planned revocation-only refresh for a retired issuing account. No general confirmation.
+    /// Revocation-only refresh for a retired issuing account. No general confirmation.
     fn read_account_for_revocation(
         &self,
         op: &OperationContext<'_>,
@@ -1057,14 +1073,14 @@ pub trait Operations {
         formats: &Formats,
         budget: &CollectionBudget,
     ) -> impl Future<Output = Outcome<Alternate>> + Send;
-    /// Planned renewal scheduling input.
+    /// One unsigned check. The application schedules future checks and renewal.
     fn renewal_info(
         &self,
         op: &OperationContext<'_>,
         directory: &DirectorySnapshot,
         predecessor: &EligiblePredecessor,
     ) -> impl Future<Output = Outcome<RenewalInfo>> + Send;
-    /// Planned certificate revocation.
+    /// Revoke the original leaf using its issuing account.
     fn revoke(
         &self,
         op: &OperationContext<'_>,

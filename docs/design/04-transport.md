@@ -68,6 +68,13 @@
    uncertain commit blocks automatic progress. The caller commits the final snapshot and next work.
    Release the slot on all exits, before any subsequent attempt.
 
+Check a [renewal approval](09-renewal-revocation.md#91-renewal-information) against the protected
+predecessor at admission and dispatch. A signed replacement's nonce attempts keep the same cutoff
+and link to their parent. For [revocation](09-renewal-revocation.md#93-revocation) and retired
+account refresh, require explicit observer support. Compare `Plan::revocation` with the authorized
+purpose, role, target, reason and original issuance on the parent and each child. A successful
+`check_revocation` inquiry spends no credit. Check again in the debit transaction.
+
 All network operations, including renewalInfo, pages and additional paths, follow this sequence. The
 transport never replays on disconnect, redirect, timeout, protocol upgrade or a stale connection. No
 request has an automatic retry, including GET and POST-as-GET, except for

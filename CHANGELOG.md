@@ -293,3 +293,8 @@
   for the fixture's extra charset. Keep the ordinary media check strict.
 - Added an absence check for HTTP request fields in the independent mock. An empty field still
   counts as present. Positive and negative expectations share one bounded inventory.
+- Added issuing-account revocation with a narrowed active view and an issuance-specific retired
+  refresh. Check the original leaf, optional reason, current approval and account role. Preserve
+  uncertain writes and distinguish a prior revocation from a successful POST.
+- Added bounded ARI identification, one unsigned renewal GET, separate retry advice and explicit
+  replacement orders. Preserve the original echo through reconciliation and v1 recovery.
