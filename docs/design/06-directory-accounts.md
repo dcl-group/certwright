@@ -117,7 +117,11 @@ acknowledgment, including when a caller drops the future. Compare against any ac
 and any authenticated provisional location, even on the first lookup after restart. A checked 200
 Location on a read or contact update must also match its KID. A conflict at the head quarantines the
 claim immediately and still requires header acknowledgment. No body is needed to establish that
-conflict. An error's Location provides no account evidence.
+conflict. For reads and updates, an absent, invalid, denied or ambiguous Location supplies no
+reference. Preserve its diagnostic and validate the representation against the authenticated KID
+under [RFC 8555 §6.3](https://www.rfc-editor.org/rfc/rfc8555#section-6.3) and
+[§7.3.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.2). Registration and lookup still
+require a unique usable Location. An error's Location provides no account evidence.
 
 Supply a provisionally stored location with `AccountIdentity::with_provisional`. This restricts the
 identity to lookup in the same journal and requires an exact match. A retained observation can never

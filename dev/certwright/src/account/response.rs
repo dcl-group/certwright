@@ -1,8 +1,8 @@
 //! RFC 8555 §§7.1.2 and 7.3. Bind a complete representation to its own attempt.
 
 use crate::{
-    Client, Clock, Contacts, Crypto, Failure, FailureKind, LocationStatus, Method, Observer,
-    Purpose, Target, Transport,
+    Client, Clock, Contacts, Crypto, Failure, FailureKind, Method, Observer, Purpose, Target,
+    Transport,
     exchange::{Decoded, signed::Representation},
 };
 
@@ -134,14 +134,15 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 if reply.original != Some(bound.url()) || reply.head.target() != bound.url() {
                     return Err(conflict());
                 }
-                match info.location_status() {
-                    LocationStatus::Missing => Ok(bound.url()),
-                    LocationStatus::Valid if info.location_target() == Some(bound.url()) => {
-                        Ok(bound.url())
-                    }
-                    LocationStatus::Valid => Err(conflict()),
-                    _ => Err(FailureKind::InvalidResponse),
+                // RFC 8555 `6.3 and 7.3.2. Location is optional on the bound
+                // resource. An unusable field supplies no reference (design §4.5).
+                if info
+                    .location_target()
+                    .is_some_and(|target| target != bound.url())
+                {
+                    return Err(conflict());
                 }
+                Ok(bound.url())
             }
             _ => Err(FailureKind::InvalidResponse),
         }

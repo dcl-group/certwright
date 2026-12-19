@@ -470,3 +470,62 @@ fn an_error_location_does_not_replace_or_withdraw_a_known_account() {
         assert_eq!(p.role().active_target().unwrap(), present.url());
     });
 }
+
+// RFC 8555 `6.3 and 7.3.2 and design §4.5. A KID already identifies this resource.
+// An unusable optional header contributes diagnostics but cannot replace that binding.
+#[test]
+fn an_unusable_optional_location_preserves_the_bound_account_and_contact_echo() {
+    use super::peer::head;
+    use certwright::LocationStatus::{Ambiguous, Denied, Invalid};
+
+    for (fields, expected) in [
+        (&[""][..], Invalid),
+        (&["http://ca.example/account"], Invalid),
+        (&["https://other.example/account"], Denied),
+        (&[ACCOUNT, "/different"], Ambiguous),
+        (&["/other", "/other"], Ambiguous),
+    ] {
+        both(6, &[3, 6], |p| {
+            let directory = p.discover("");
+            let created = p.create(&directory);
+            let binding = created.reference();
+            let url = binding.reference().url();
+            let identity = p.identity(&directory);
+            let read = Account::new(&identity, binding);
+            let reply = |body| {
+                fields
+                    .iter()
+                    .fold(Reply::json(200, body), |r, v| r.field("Location", v))
+            };
+            p.nonce("Ag");
+            p.queue(p.kid("Ag", "", &reply(VALID).nonce("Aw")));
+            let refreshed = p.run(p.client.read_account(&p.op(), &read)).unwrap();
+            let active = Account::new(&identity, refreshed.value.usable().unwrap());
+            p.queue(
+                p.kid("Aw", CLEAR, &reply(r#"{"status":"valid","contact":[]}"#))
+                    .effect(),
+            );
+            let changed = p
+                .run(p.client.update_contacts(
+                    &p.op(),
+                    &active,
+                    ContactUpdate::clear(p.client.scope()),
+                ))
+                .unwrap();
+            assert!(matches!(changed.value.origin(), AccountOrigin::Updated));
+            assert_eq!(changed.value.contacts().unwrap().as_slice().len(), 0);
+            for (observation, purpose, effect) in [
+                (&refreshed, Purpose::ReadAccount, Certainty::NotApplicable),
+                (&changed, Purpose::UpdateContacts, Certainty::Confirmed),
+            ] {
+                let row = post(&observation.evidence, purpose, 200, effect);
+                assert_eq!(row.stage, Stage::Validated);
+                assert_eq!(head(row).info().location_status(), expected);
+                assert!(head(row).info().location().is_none());
+                assert_eq!(observation.value.reference().reference().url(), url);
+                assert!(observation.value.usable().is_some());
+            }
+            assert!(created.usable().is_some());
+        });
+    }
+}
