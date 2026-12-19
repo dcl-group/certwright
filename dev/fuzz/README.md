@@ -56,11 +56,15 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   remaining NUL-delimited occurrence starts with a selector for Content-Length (`L`),
   Transfer-Encoding (`T`), Content-Encoding (`C`), Connection (`A`), Upgrade (`U`), Trailer (`R`),
   Retry-After (`W`), Date (`D`) or Replay-Nonce (`N`). The nonce check covers whitespace removal,
-  order and multiplicity through field transfer. Other selectors supply an ignored field. For
-  example, `H503\0W17\0L2\0L02` describes a local refusal with 17 seconds of advice. Changing the
-  last field to `L3` requires discarding the advice. The selected method reaches the framing parser.
-  The public exchange remains a GET at the selected status and checks the actual receipt and body
-  reads. The harness sees only decoded fields. Raw socket cases require the loopback tests.
+  order and multiplicity through field transfer. A separate alphabet and pad-bit check compares each
+  accepted receipt with the rules in
+  [RFC 4648 §3.5](https://www.rfc-editor.org/rfc/rfc4648#section-3.5) and
+  [the nonce policy](../../docs/design/05-crypto-jose.md#52-replay-protection). Other selectors
+  supply an ignored field. For example, `H503\0W17\0L2\0L02` describes a local refusal with 17
+  seconds of advice. Changing the last field to `L3` requires discarding the advice. The selected
+  method reaches the framing parser. The public exchange remains a GET at the selected status and
+  checks the actual receipt and body reads. The harness sees only decoded fields. Raw socket cases
+  require the loopback tests.
 
 The [runner](run.py) derives seeds from [wire fixtures](../../docs/vectors/README.md) and synthetic
 boundaries. It prints compiler and tool versions, seed and the SHA-256 digest of each initial

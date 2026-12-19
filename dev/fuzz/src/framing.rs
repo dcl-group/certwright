@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use certwright::{Clock, DateStatus, Method, Receipt, RetryAdvice, RetryStatus};
+use certwright::{Clock, DateStatus, Method, NonceStatus, Receipt, RetryAdvice, RetryStatus};
 
 use crate::{
     DIRECTORY, Field, Frozen, limits, measured, parts, protocol, sample,
@@ -137,6 +137,39 @@ fn check_frame(fields: &[Field<'_>], method: Method, status: u16, frame: Frame) 
     }
 }
 
+// RFC 8555 §6.5.1, RFC 4648 sections 3.5 and 5, design §5.2. Check the URL-safe alphabet
+// and zero pad bits directly, independently of the client's decoder and round trip.
+fn nonce_status(fields: &[Field<'_>]) -> NonceStatus {
+    let mut values = fields.iter().filter(|(name, _)| *name == "Replay-Nonce");
+    let Some((_, raw)) = values.next() else {
+        return NonceStatus::Missing;
+    };
+    if values.next().is_some() {
+        return NonceStatus::Multiple;
+    }
+    // Called after field validation. Only SP and HTAB can remain as ASCII whitespace.
+    let value = raw.trim_ascii();
+    let Some(last) = value.last() else {
+        return NonceStatus::Invalid;
+    };
+    let allowed_tail = match value.len() % 4 {
+        0 => true,
+        2 => b"AQgw".contains(last),
+        3 => b"AEIMQUYcgkosw048".contains(last),
+        _ => false,
+    };
+    if value.len() <= 512
+        && allowed_tail
+        && value
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        NonceStatus::Valid
+    } else {
+        NonceStatus::Invalid
+    }
+}
+
 fn exercise(input: &[u8]) -> Option<(Frame, RetryStatus, Option<Duration>)> {
     let (method, status, input) = context(input);
     let mut fields: Vec<_> = parts(input).filter_map(field).collect();
@@ -179,6 +212,9 @@ fn exercise(input: &[u8]) -> Option<(Frame, RetryStatus, Option<Duration>)> {
     check_frame(&fields, method, status, frame);
     let receipt = response.receipt().unwrap();
     assert_eq!(receipt.status(), status);
+    if let Receipt::Headers(head) = receipt {
+        assert_eq!(head.nonce_status(), nonce_status(&fields));
+    }
     let refused = matches!(frame, Frame::Local | Frame::Discard);
     assert_eq!(matches!(receipt, Receipt::FramingRefused(_)), refused);
     if refused
@@ -204,7 +240,7 @@ fn exercise(input: &[u8]) -> Option<(Frame, RetryStatus, Option<Duration>)> {
 ///
 /// # Panics
 ///
-/// Reports inconsistent framing, lost or retained advice contrary to policy, or a forbidden read.
+/// Reports inconsistent framing, retry or nonce semantics, or a forbidden read.
 pub fn framing(input: &[u8]) {
     exercise(input);
 }
@@ -214,6 +250,29 @@ mod tests {
     use std::time::Duration;
 
     use super::{Frame::*, Method, RetryStatus, context, exercise};
+
+    #[test]
+    fn canonical_nonce_tails_and_occurrences_match_the_public_receipt() {
+        // RFC 4648 §5, design §5.2. Vary every permitted field octet after each group length.
+        for len in [0, 1, 2, 3, 510, 511, 512] {
+            for last in (0x21..=0x7e).chain(0x80..=0xff) {
+                let mut input = vec![b'N'];
+                input.resize(len + 1, b'A');
+                input.push(last);
+                assert!(exercise(&input).is_some());
+            }
+        }
+        for input in [
+            b"N".as_slice(),
+            b"N\t AA \t",
+            b"NAQ\0NAQ",
+            b"N\0NAQ",
+            b"G429\0W18\0N-_8",
+            b"H200\0N-_9\0L1",
+        ] {
+            assert!(exercise(input).is_some());
+        }
+    }
 
     #[test]
     fn method_and_status_select_actual_framing() {

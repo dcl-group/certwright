@@ -213,6 +213,14 @@ def seeds():
             b"Cidentity",
             b"Cgzip",
             b"L\xff",
+            # RFC 8555 §6.5.1 and RFC 4648 §3.5. Include both canonical tails.
+            b"N\tAA  ",
+            b"NAB",
+            b"N-_8",
+            b"N-_9",
+            b"NAA\0NAA",
+            b"G503\0W17\0NAQ",
+            *(b"N" + b"A" * length for length in (511, 512, 513)),
         ],
     }
     batches["framing"].extend(framing_contexts())
