@@ -102,3 +102,7 @@
   exact Host spelling and the absence of SNI on IP literals.
 - Separated TLS close notification from TCP shutdown in the mock. Verified authenticated close
   delimiting before TCP EOF on TLS 1.2 and 1.3.
+- Made the 382,338 URI comparisons reproducible from the checkout. Added offline parser checks for
+  HEAD, bodyless replies, delay retention and resource index diagnostics.
+- Expanded the isolated fuzz checks with independent calendar arithmetic, relative URL spelling,
+  scope and size checks, directory metadata and problem identifiers.
