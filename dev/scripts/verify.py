@@ -680,7 +680,13 @@ def verify_pair(output, roots, package, cargo, locked):
     consumer = output / name
     tests = consumer / "tests"
     tests.mkdir(parents=True)
-    suites = ("accounts", "account_recovery", "orders", "order_recovery")
+    suites = (
+        "accounts",
+        "account_recovery",
+        "orders",
+        "order_recovery",
+        "finalization",
+    )
     for suite in suites:
         directory = WORKSPACE / CLIENT / "tests"
         shutil.copyfile(directory / f"{suite}.rs", tests / f"{suite}.rs")
@@ -742,6 +748,17 @@ def verify_pair(output, roots, package, cargo, locked):
             "dns::apex_and_wildcard_share_a_txt_set_through_distinct_signed_challenges_and_issuance: test",
             "download::an_unread_or_interrupted_primary_forfeits_the_entire_grant: test",
             "finalize::an_unknown_submission_survives_a_fresh_ready_observation: test",
+            "listing::restored_cursor_and_past_candidate_share_one_search_budget_and_grant_no_order: test",
+            "records::identical_order_representations_do_not_make_live_parent_revisions_interchangeable: test",
+            "collection::the_two_dispatch_sets_must_agree_in_both_directions_and_fit_every_grant: test",
+            "collection::media_receipt_body_and_decision_are_independent_inputs: test",
+            "one_rejection_transfers_the_exact_submission_to_one_fresh_successor: test",
+            "races::the_retry_remains_exclusive_through_settlement_pinning_and_transfer: test",
+            "races::retry_admission_and_dispatch_recheck_the_latest_ready_revision: test",
+            "closure::cancellation_closes_only_the_unconsumed_reservation: test",
+            "closure::an_uncertain_close_blocks_competitors_until_reconciled: test",
+            "closure::losing_the_transfer_reply_preserves_the_journaled_successor: test",
+            "closure::rejection_of_the_predecessor_cannot_clear_an_uncertain_successor: test",
         }
         <= names,
         "Expected the public workflow and recovery suites",
@@ -877,6 +894,8 @@ def main():
             "account_recovery",
             "--test",
             "order_recovery",
+            "--test",
+            "finalization",
             "--test",
             "orders",
         )
