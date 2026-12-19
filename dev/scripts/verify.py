@@ -210,7 +210,7 @@ def feature_matrix(features):
     yield ("--all-features",), set(features)
 
 
-def verify_resolution(metadata, local, edge=None):
+def verify_resolution(metadata, local, edge=None, *additional_edges):
     """Check actual package identities, canonical paths and every resolved local edge."""
     ids = {}
     for package in metadata["packages"]:
@@ -231,8 +231,10 @@ def verify_resolution(metadata, local, edge=None):
             )
     require(ids.keys() == local.keys(), "Missing local package")
     expected = []
-    if edge:
-        parent, child, kind = edge
+    for link in (edge, *additional_edges):
+        if link is None:
+            continue
+        parent, child, kind = link
         expected.append(
             (
                 ids[parent],
@@ -247,7 +249,11 @@ def verify_resolution(metadata, local, edge=None):
         for dep in node["deps"]
         if dep["pkg"] in ids.values()
     ]
-    require(actual == expected, "Unexpected resolved local dependency")
+    require(
+        sorted(actual, key=lambda link: link[:3])
+        == sorted(expected, key=lambda link: link[:3]),
+        "Unexpected resolved local dependency",
+    )
 
 
 def verify_policy(policy, packages, mock_edge, locked=()):
@@ -665,6 +671,77 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
         verify_consumer(root, package, cargo, locked)
     else:
         verify_mock_consumer(root, package, cargo, locked)
+    return root
+
+
+def verify_pair(output, roots, package, cargo, locked):
+    """Run the public workflows in a consumer with both extracted packages."""
+    name = "certwright-pair"
+    consumer = output / name
+    tests = consumer / "tests"
+    tests.mkdir(parents=True)
+    suites = ("accounts", "account_recovery")
+    for suite in suites:
+        directory = WORKSPACE / CLIENT / "tests"
+        shutil.copyfile(directory / f"{suite}.rs", tests / f"{suite}.rs")
+        for path in (directory / suite).rglob("*.rs"):
+            target = tests / path.relative_to(directory)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+    # Forward precisely the shipped client's HTTPS flag. Use the same feature sets
+    # for the direct test imports, with no ambient development dependencies.
+    parts = [
+        consumer_header(name, package),
+        f'[features]\nhttps = ["{CLIENT}/https"]\n[dependencies]\n',
+    ]
+    for dependency in (CLIENT, MOCK):
+        path = roots[dependency].relative_to(output).as_posix()
+        if dependency == MOCK:
+            parts.append("[dev-dependencies]\n")
+        parts.append(
+            f'{dependency} = {{ path = "../{path}", default-features = false }}\n'
+        )
+    declared = read_toml(roots[CLIENT] / "Cargo.toml")["dependencies"]
+    for dependency in ("aws-lc-rs", "base64ct", "serde_json", "tokio", "zeroize"):
+        spec = declared[dependency]
+        require(
+            spec["default-features"] is False, "Unexpected test dependency defaults"
+        )
+        parts.append(
+            f'{dependency} = {{ version = "{spec["version"]}", default-features = false, '
+            f"features = {json.dumps(spec.get('features', []))} }}\n"
+        )
+    (consumer / "Cargo.toml").write_text("".join(parts), encoding="utf-8")
+    shutil.copyfile(WORKSPACE / "Cargo.lock", consumer / "Cargo.lock")
+    graph = metadata(cargo, consumer, "--all-features", lock="--offline")
+    local = {**roots, name: consumer}
+    verify_resolution(graph, local, (name, CLIENT, None), (name, MOCK, "dev"))
+    require(
+        verify_lock(consumer, local) <= locked,
+        "Paired consumer changed a registry release",
+    )
+    active = verify_tree(cargo, consumer, "--edges=normal,build,dev", "--all-features")
+    require(
+        {CLIENT, MOCK} | PROVIDER | TRANSPORT <= active, "Incomplete paired consumer"
+    )
+    flags = [flag for suite in suites for flag in ("--test", suite)]
+    args = ("test", "--frozen", "--all-features", *flags)
+    # A missing feature or accidental cfg must not turn either suite into a zero-test pass.
+    names = set(
+        cargo(*args, "--", "--list", cwd=consumer, capture=True).decode().splitlines()
+    )
+    require(
+        {
+            "creation_needs_an_explicit_role_commit_before_a_bound_read: test",
+            "lookup::an_exact_parent_problem_requires_settlement_and_keeps_the_pending_role: test",
+            "a_miss_before_acceptance_cannot_authorize_another_registration: test",
+            "an_unconfirmed_update_is_reconciled_by_one_explicit_authenticated_read: test",
+        }
+        <= names,
+        "Expected the public account and worker suites",
+    )
+    print("Checking public workflows against both extracted packages", flush=True)
+    cargo(*args, cwd=consumer)
 
 
 def verify_uri_corpus(toolchain, output):
@@ -766,27 +843,45 @@ def main():
         for package in packages:
             verify_build(cargo, WORKSPACE, package)
 
-        # Simulate feature unification with another JSON consumer in the same graph.
+        # Exercise the structural budget, account object and record under unified JSON features.
+        print("Checking unified JSON features", flush=True)
+        unified = "serde_json/arbitrary_precision,serde_json/raw_value,serde_json/float_roundtrip"
+        command = ("test", "--frozen", "-p", CLIENT, "--no-default-features")
         cargo(
-            "test",
-            "--frozen",
-            "-p",
-            CLIENT,
-            "--lib",
-            "--no-default-features",
+            *command,
             "--features",
-            "serde_json/arbitrary_precision,serde_json/raw_value,serde_json/float_roundtrip",
-            "protocol::tests::json",
+            unified,
+            "--lib",
+            "--test",
+            "resume",
+            "--test",
+            "contacts",
+            "--test",
+            "approval",
+        )
+        cargo(
+            *command,
+            "--features",
+            f"https,{unified}",
+            "--test",
+            "accounts",
+            "--test",
+            "account_recovery",
         )
 
         dirty_flag = ["--allow-dirty"] if options.allow_dirty else []
         cargo("package", "--workspace", "--frozen", *dirty_flag)
+        roots = {}
         for package in packages:
             filename = f"{package['name']}-{package['version']}.crate"
             archive = (
                 Path(workspace_metadata["target_directory"]) / "package" / filename
             )
-            verify_archive(archive, package, output / package["name"], cargo, locked)
+            roots[package["name"]] = verify_archive(
+                archive, package, output / package["name"], cargo, locked
+            )
+        client = next(p for p in packages if p["name"] == CLIENT)
+        verify_pair(output, roots, client, cargo, locked)
 
 
 if __name__ == "__main__":

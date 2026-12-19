@@ -72,9 +72,10 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    [path exception](dev/deny.toml) is paired with this check. Remove it if the test edge disappears.
 2. Check each direct dependency and its default features before fetching locked dependencies. Check
    all targets and run tests under defaults, no defaults and all features. Run the client with the
-   provider alone and with HTTPS, each without defaults. Include normal doctests. Rerun the JSON
-   budget tests with `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled
-   together. Cargo can activate these features when another dependency shares the same parser.
+   provider alone and with HTTPS, each without defaults. Include normal doctests. Rerun the minimal
+   library, account records, contact and approval tests and both HTTPS account workflows with
+   `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together. Cargo can
+   activate these features when another dependency shares the same parser.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
 3. Enforce the [license gate](dev/deny.toml) against unused exceptions. Check normal, build and
@@ -106,6 +107,12 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    HTTPS construction from that consumer. Use the same license and MSRV as the package. Run
    `minimal`, `scheduler` and `restart` with their declared features as they land. Discovery alone
    does not meet the full PACKAGE gate.
+
+6. Build a separate test application against **both** extracted packages. The main dependency is the
+   client with HTTPS. Only its tests depend on the independent mock. Check both local dependency
+   edges, exact source paths, provider selection, registry releases and checksums. Copy the
+   repository's account and worker suites to that application. Check the inventory before running
+   the tests, since an unavailable feature could otherwise select zero cases.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal

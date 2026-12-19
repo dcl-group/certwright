@@ -126,6 +126,33 @@ class MockPolicy(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_resolution(data, self.local, edge)
 
+    def test_paired_consumer_requires_both_exact_edges(self):
+        consumer = self.dev.parent / "extra"
+        manifest = consumer / "Cargo.toml"
+        manifest.write_text(
+            package("extra")
+            + '[dependencies]\ncertwright = { path = "../dev/certwright" }\n'
+            + '[dev-dependencies]\ncertwright-mock = { path = "../dev/mock" }\n',
+            encoding="utf-8",
+        )
+        data = json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--offline", "--format-version=1"], cwd=consumer
+            )
+        )
+        local = {**self.local, "extra": consumer}
+        primary, peer = ("extra", CLIENT, None), ("extra", MOCK, "dev")
+        verify_resolution(data, local, primary, peer)
+        verify_resolution(data, local, peer, primary)
+        for edges in (
+            (primary,),
+            (peer,),
+            (primary, primary),
+            (primary, ("extra", MOCK, None)),
+        ):
+            with self.subTest(edges=edges), self.assertRaises(ValueError):
+                verify_resolution(data, local, *edges)
+
     def test_redirected_sibling(self):
         data = self.metadata(VALID)
         sibling = self.local[MOCK]
