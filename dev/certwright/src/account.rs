@@ -19,9 +19,16 @@ macro_rules! redacted {
     };
 }
 
+#[cfg(test)]
+mod book;
 mod reference;
 #[cfg(test)]
+mod status;
+#[cfg(test)]
 mod wire;
+
+#[cfg(test)]
+pub use status::AccountStatus;
 
 pub use reference::{
     AccountReference, ExternalAssociation, ProvisionalAccountLocation, Unconfirmed,
