@@ -24,7 +24,10 @@ support for a CA or profile.
 [Signed exchange checks](TESTING.md#loopback-https-and-worker-loss) exercise ES256 with both account
 key forms, a nested HS256 binding and the exact badNonce replacement over TLS 1.2 and 1.3. The
 independent mock checks each signed request before recording an effect. Both peers use AWS-LC for
-those exchanges. The [fixed vectors](docs/vectors/README.md) use a separate verification path.
+those exchanges. The [fixed vectors](docs/vectors/README.md) and
+[fresh envelope checks](dev/scripts/jws_reference.mjs) use a separate verification path. The
+[signing record](docs/verification/phase-3.md#implementation-measurements) identifies the tested
+source, toolchains and package contents.
 
 The [PKCS #10 consumer](dev/scripts/csr_interop.rs) compares fresh OpenSSL requests for both EC
 curves and all three ML-DSA parameter sets. OpenSSL checks the signature. The client checks its

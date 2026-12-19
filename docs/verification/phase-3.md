@@ -8,24 +8,136 @@ provider attachment, PKCS #10 preflight, the registry protocol, role evidence an
 Discovery remains the only public network operation. Account consent, account recovery, orders,
 finalization and issuance each require their own integration evidence.
 
-This is a development record. The integrated pre-review workspace at
-`bc0d01f45465e5f2e7b2eec1309cc69115d2417f` includes the independent signed peer and package checks.
-The case descriptions below explain the acceptance assertions. Final build, package and platform
-evidence must identify the revision tested. No external CA or real account participates.
+This development record covers a local mock and synthetic inputs. The first review concerned
+`b3635f9227c90ff32e924f70c5118a8f93d99ff7`. The results below cover the repaired implementation,
+including its [worker interruption tests](#worker-loss) and
+[independent recipient](#key-identity-and-signatures). They do not establish public account support,
+a release or compatibility with an external CA.
 
-### Initial measurements
+## Implementation measurements
 
-The pre-review commit above passed 426 all-feature workspace checks on Rust 1.99.0 on macOS arm64,
-including 47 in the mock. The two private loopback tests and the optional check with OpenSSL 4.1.1
-ran in separate temporary projects on both Rust 1.99.0 and 1.100.1 during integration. Those local
-runs predate the final package verification.
+The source revision is `d24d3a26229cf8d1b716e70973bd425f910f3d29`. Its Git tree is
+`0134e4158b71cf23a2df685f8b1aa4fe404c4305`. The snapshot contains 236 tracked files. The SHA-256 of
+the source manifest is `66f7417f37e062528537ee4896a0c676f1c5e74f38ad5761aafc56633f1a6efe`. To
+reproduce it on a Unix host with a clean checkout of this revision, write one SHA-256 line per
+unmodified Git blob, sorted by root-relative path. Each line contains the lowercase hex digest, two
+spaces, the root-relative path and LF. Include the hidden files. Reproduce the digest from the clean
+repository root with LF line endings and no filters.
 
-The same client at `e09920777c070a971a740f0263fdcf40f8eed364` rejected 95 invalid consumer examples
-on each compiler. A positive control first compiled against the extracted client. This supplementary
-local check originally used temporary inputs. The
-[contract runner](../../dev/scripts/test_consumer_contract.py) now preserves the positive control
-and 95 distinct invalid examples. The compile-fail examples in the source remain independently
-repeatable.
+```sh
+git ls-files -z | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
+```
+
+### Build matrix
+
+The table gives passing test counts for each of Rust 1.99.0 and 1.100.1. The source selections
+matched by suite and test name on macOS arm64 and in offline Debian x86-64 containers under local
+emulation on Apple Silicon. The containers had only loopback access. The three rightmost test
+columns show separate package checks on macOS. A client-only selection has no corresponding mock
+feature.
+
+| Selection                  | Source tests | Extracted client | Client consumer | Extracted mock |
+| -------------------------- | -----------: | ---------------: | --------------: | -------------: |
+| Workspace defaults         |          389 |              238 |               1 |             13 |
+| Workspace without defaults |          389 |              238 |               1 |             13 |
+| Client, AWS-LC only        |          355 |              241 |               2 |            n/a |
+| Client, HTTPS              |          412 |              264 |               3 |            n/a |
+| Workspace, all features    |          461 |              264 |               3 |             13 |
+
+The 461 full workspace checks include 435 tests and 26 doctests. The client contributed 239 unit
+tests, 148 integration tests and 25 doctests. The independent mock contributed 12 unit tests, 36
+integration tests and one doctest. The 14 [Python guard tests](../../dev/scripts/test_verify.py)
+also passed on both hosts for each compiler. They are counted separately.
+
+On macOS, each compiler also passed 9 JSON checks with unified dependency features and 36 repository
+integration tests linked to the extracted mock. The mock archive excludes those integration sources.
+This yields 3,345 Rust test executions per compiler across repeated selections. The verifier ran the
+directory example or its external copy 10 times. The fresh offline MSRV run regenerated the same
+lock from the available registry cache and matched the complete verifier inventory. A later registry
+update can change this resolution.
+
+Separately, [the Rust contract runner](../../dev/scripts/test_consumer_contract.py) compiled a
+positive control and rejected 95 incorrect programs on each compiler. The
+[provider consumer](../../dev/scripts/test_provider_consumer.py) exercised handles in both extracted
+packages. The [wire runner](../../dev/scripts/test_signed_peer.py) passed 5 TLS tests and 2
+fixed-vector checks on each host and compiler. On macOS, each compiler also ran the independent
+[Node.js recipient](../../dev/scripts/jws_reference.mjs) over 386 fresh envelopes. The
+[OpenSSL comparison](../../dev/scripts/test_csr_interop.py) ran on macOS with OpenSSL 4.1.1. These
+checks are outside the table.
+
+The optimized macOS workspace matched all 461 source tests with all features. The 141 focused
+discovery, exchange, HTTPS, recovery, signing, nonce and signed mock checks passed with 1, 4 and 12
+test threads. Two contention cases ran in 256 additional processes per compiler, half for a shared
+operation ID and half for a dispatch that must resample after waiting. This makes 1,140 optimized
+executions per compiler. Each Linux compiler repeated 56 discovery, exchange, HTTPS and recovery
+checks and 48 signed executor checks three times. These counts describe the selected cases and
+repetitions. They make no claim of scheduler fairness or exhaustive interleaving coverage.
+
+### Package identity
+
+Both Cargo versions produced the same bytes for each local archive at the implementation revision.
+Each embedded Git revision matched the clean checkout. Changing only the documentation commit can
+change the archive digest because Cargo embeds a revision. Nothing was published.
+
+| Archive                       | Files | SHA-256                                                            |
+| ----------------------------- | ----: | ------------------------------------------------------------------ |
+| `certwright-0.1.0.crate`      |   104 | `ce7a33264bdb8642176cca4e723658ed8b1cb51538f3b43435b47963439ac2ad` |
+| `certwright-mock-0.1.0.crate` |    17 | `3b131f34c06f466a54f7699ea04f4ffe62e7154e7e8ce328fb6f1bb9e96ca572` |
+
+The workspace lock contained 128 registry packages. Both toolchains agreed on the checksums, active
+versions, features and license inventory. The client and mock rows include normal and build
+dependencies. The workspace row also includes development dependencies. Resolving a graph for a
+target does not imply execution there.
+
+| Build                   | All targets | macOS arm64 | Linux x86-64 | Linux arm64 |
+| ----------------------- | ----------: | ----------: | -----------: | ----------: |
+| Client without defaults |          47 |          43 |           43 |          43 |
+| Provider                |          60 |          53 |           53 |          53 |
+| HTTPS                   |          85 |          75 |           75 |          75 |
+| Mock                    |          50 |          43 |           43 |          43 |
+| Workspace               |          93 |          83 |           83 |          83 |
+
+No second active version of a crate or active `ring` dependency appeared. The minimal client
+excluded the bundled provider and transport. The provider selection excluded the bundled transport.
+The workspace includes the test server. See the [dependency policy](../../dev/deny.toml) and
+[feature decisions](../design/13-features-dependencies.md) for scope.
+
+### Dependency and notice checks
+
+The main and fuzz workspaces used cargo-deny 0.20.2 with the local advisory database at
+`5d94d31d658764648610f41b095c1408ac29fa34`. Both workspaces passed all eight policy checks across
+two compilers and two offline resolutions, locked and fresh. The review compared 131 unique registry
+archives with 8,248 regular files in the local cache and found 233 bundled license or notice files.
+Hashes of the 26 bundled AWS-LC object files matched their archives. This does not verify a Windows
+build, an independent native rebuild or a later advisory database.
+
+Each active package in the main graph contained notice material. Two packages outside that selection
+have a license declaration without a separate notice file in their archive.
+[stats_alloc 0.1.10](https://raw.githubusercontent.com/neoeinstein/stats_alloc/be31f749696faab326bf18b5dd75eaf93010693d/Cargo.toml)
+is used only by the unpublished fuzz workspace.
+[asn1-rs-impl 0.2.0](https://raw.githubusercontent.com/rusticata/asn1-rs/a20e5f7319c896737ad0f2557037817b91ad854f/impl/Cargo.toml)
+is present in the main lock and inactive in all reviewed selections. Keep the distinction between
+resolved metadata, active dependencies and the material accompanying a distributed tool.
+
+### Parser campaigns
+
+The isolated fuzz harness passed 64 deterministic checks per compiler. The macOS AddressSanitizer
+campaigns used `nightly-2026-12-17` and completed 2,749,169 executions. The
+[runner](../../dev/fuzz/run.py) records the initial input hashes. Throughput and the generated
+corpus can vary. Use the [fuzz prerequisites](../../dev/fuzz/README.md), then run the same five
+targets from `dev/` with `python3 -B -I fuzz/run.py --toolchain nightly-2026-12-17 --seconds 180`.
+The seed is 19012.
+
+| Target  | Executions | Time (s) | Peak RSS (MiB) | Initial corpus SHA-256                                             |
+| ------- | ---------: | -------: | -------------: | ------------------------------------------------------------------ |
+| url     |    398,718 |      181 |            149 | `4ba0b4ee150234ca34ef6420dd539fd24aa80cbbefa91c19ef5eb2135176ac53` |
+| json    |    283,979 |      181 |            169 | `abec15925a61cde1d5fd9a9775ee64e23a8a008b464619be220b8a059c9885e4` |
+| link    |    402,022 |      181 |            145 | `ebb60acb06e6edf9e52248531a908cbd3b2fd7dc5f576a201885781c18240e09` |
+| retry   |    891,398 |      181 |            124 | `7581d91c570fef3cc4f8eb3151020cc5ccd57f7f43b5bb1fefaf866022ac9c31` |
+| framing |    773,052 |      181 |            160 | `50712af5411f8b022fdb32c1bd7317ec8e16c07cad6201ec52f4023094ce6f99` |
+
+The campaigns target the parsers in the table. They do not qualify the signer, PKCS #10, certificate
+chains or a remote service. Hosted CI and Windows remain unverified.
 
 ## Reproduction
 
