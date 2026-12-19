@@ -134,9 +134,10 @@ For real ES256 and EAB checks on loopback, use the
 [signed peer runner](dev/scripts/test_signed_peer.py) above. The executor is private until typed
 operations expose signing. The runner copies both crates to a temporary workspace, adds the
 [loopback module](dev/certwright/tests/support/signed_peer.rs) under the existing unit tests and
-checks the exact test inventory. Production sources, the checkout, the frozen lock and both package
-archives are unchanged. The mock stays out of normal client dependencies. Use `--lint` on the pinned
-formatting toolchain.
+checks the exact test inventory. The temporary workspace owns both Cargo output directories,
+including when a parent process configured different paths. Production sources, the checkout, the
+frozen lock and both package archives are unchanged. The mock stays out of normal client
+dependencies. Use `--lint` on the pinned formatting toolchain.
 
 With `--node` the runner also installs an
 [envelope generator](dev/certwright/tests/support/jws_reference.rs) in the temporary test tree. An
@@ -156,8 +157,10 @@ unknown outcome and exactly one effect.
 Use ten credits to check the separate six-POST ceiling. The sixth POST may succeed after five
 rejections. Six rejections stop all work even if another valid nonce arrives. With four credits the
 HEAD, fallback GET and two rejected POSTs exhaust the budget. The peer checks the same EAB payload
-and each new outer signature, counts requests and records synthetic effects. These cases establish
-no consent, account, order or certificate lifecycle.
+and each new outer signature, counts requests and records synthetic effects. Also run the
+[nonce GET limits](docs/verification/phase-3.md#nonce-get-body-limits) with a declared length or
+chunked transfer across independently sized writes. Count allocations, admissions, debits and
+settlements separately. These cases establish no consent, account, order or certificate lifecycle.
 
 For signed interruption tests, run
 `cargo test -p certwright --locked --lib exchange::tests::signing::recovery` from the same

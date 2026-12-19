@@ -329,6 +329,70 @@ async fn bound(
     }
 }
 
+struct Registration {
+    signer: AwsLcSigner,
+    claim: AccountClaim,
+    inventory: IsolatedRegistry,
+    external: EabHandle,
+}
+
+impl Registration {
+    fn new(client: &Host, url: &Target) -> Self {
+        let signer =
+            AwsLcSigner::new(EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap())
+                .unwrap();
+        let fingerprint = signer
+            .public()
+            .unwrap()
+            .fingerprint(client.crypto())
+            .unwrap();
+        let claim = AccountClaim::new(
+            RegistryId::new([4; 16]).unwrap(),
+            client.scope(),
+            AccountId::new([5; 16]).unwrap(),
+            fingerprint,
+        );
+        let inventory =
+            IsolatedRegistry::new(client.scope().clone(), claim.clone(), journal_id(), delay())
+                .unwrap();
+        let external = EabHandle::new(
+            client.scope().clone(),
+            url.clone(),
+            fingerprint,
+            EXTERNAL,
+            Arc::new(credential()),
+            32,
+            client.limits(),
+        )
+        .unwrap();
+        Self {
+            signer,
+            claim,
+            inventory,
+            external,
+        }
+    }
+    fn request<'a>(
+        &'a self,
+        directory: &'a DirectorySnapshot,
+    ) -> Request<'a, AwsLcSigner, IsolatedRegistry> {
+        Request {
+            directory,
+            claim: &self.claim,
+            signer: &self.signer,
+            registry: &self.inventory,
+            access: Access::Register {
+                external: Some(&self.external),
+                encode: &registration_with_eab,
+            },
+            target: directory.data().new_account(),
+            purpose: Purpose::NewAccount,
+            effect: Certainty::Unsent,
+            body_limit: 1_024,
+        }
+    }
+}
+
 async fn exercise(version: TlsVersion, mode: Mode) {
     let peer = MockServer::start_with(version).unwrap();
     let log = Arc::new(Log {
@@ -338,54 +402,14 @@ async fn exercise(version: TlsVersion, mode: Mode) {
     });
     let client = client(&peer, log.clone());
     let directory = discover(&client, &peer).await;
-    let signer =
-        AwsLcSigner::new(EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap())
-            .unwrap();
-    let fingerprint = signer
-        .public()
-        .unwrap()
-        .fingerprint(client.crypto())
-        .unwrap();
-    let claim = AccountClaim::new(
-        RegistryId::new([4; 16]).unwrap(),
-        client.scope(),
-        AccountId::new([5; 16]).unwrap(),
-        fingerprint,
-    );
-    let inventory =
-        IsolatedRegistry::new(client.scope().clone(), claim.clone(), journal_id(), delay())
-            .unwrap();
-    let url = directory.data().new_account();
-    let external = EabHandle::new(
-        client.scope().clone(),
-        url.clone(),
-        fingerprint,
-        EXTERNAL,
-        Arc::new(credential()),
-        32,
-        client.limits(),
-    )
-    .unwrap();
-    script(&peer, mode, &signer);
+    let registration = Registration::new(&client, directory.data().new_account());
+    script(&peer, mode, &registration.signer);
     let tag = CorrelationToken::new("signed-peer").unwrap();
     let mut op = operation(&client, &tag, 2);
     if matches!(mode, Mode::LastAccepted | Mode::Exhausted) {
         op.attempt_limit = 10;
     }
-    let request = Request {
-        directory: &directory,
-        claim: &claim,
-        signer: &signer,
-        registry: &inventory,
-        access: Access::Register {
-            external: Some(&external),
-            encode: &registration_with_eab,
-        },
-        target: url,
-        purpose: Purpose::NewAccount,
-        effect: Certainty::Unsent,
-        body_limit: 1_024,
-    };
+    let request = registration.request(&directory);
     // This private check qualifies signed transport. It grants no account capability.
     let kid = Target::parse(
         &format!("{}/acct/%61?ref=%2F", peer.origin()),
@@ -407,7 +431,13 @@ async fn exercise(version: TlsVersion, mode: Mode) {
         Mode::Retry => {
             check_series(&result.unwrap().evidence, mode);
             bound(
-                &client, &peer, &directory, &signer, &claim, &inventory, &kid,
+                &client,
+                &peer,
+                &directory,
+                &registration.signer,
+                &registration.claim,
+                &registration.inventory,
+                &kid,
             )
             .await;
         }
@@ -423,8 +453,16 @@ async fn exercise(version: TlsVersion, mode: Mode) {
             assert_eq!(failure.effect, Certainty::Rejected);
             check_series(&failure.evidence, mode);
         }
-        Mode::Volatile => assert_eq!(result.unwrap_err().effect, Certainty::Rejected),
-        Mode::Lost => assert_eq!(result.unwrap_err().effect, Certainty::Unknown),
+        Mode::Volatile | Mode::Lost => {
+            let failure = result.unwrap_err();
+            if mode == Mode::Volatile {
+                assert_eq!(failure.kind, FailureKind::Acme);
+                assert_eq!(failure.effect, Certainty::Rejected);
+            } else {
+                assert_eq!(failure.effect, Certainty::Unknown);
+            }
+            check_series(&failure.evidence, mode);
+        }
     }
     check_journal(peer, version, mode, &log);
 }
@@ -441,12 +479,16 @@ fn check_series(evidence: &Evidence, mode: Mode) {
     let mut ids = HashSet::new();
     for row in &evidence.attempts {
         assert!(ids.insert(row.id));
-        assert!(row.handed_off() && row.headers_recorded && row.settled);
+        assert!(row.handed_off() && row.settled);
+        assert_eq!(
+            row.headers_recorded,
+            mode != Mode::Lost || row.method != Method::Post
+        );
     }
-    let posts = if matches!(mode, Mode::Budget | Mode::Retry) {
-        2
-    } else {
-        6
+    let posts = match mode {
+        Mode::Volatile | Mode::Lost => 1,
+        Mode::Budget | Mode::Retry => 2,
+        Mode::LastAccepted | Mode::Exhausted => 6,
     };
     let mut pins = HashSet::new();
     let mut prior = None;
@@ -457,6 +499,13 @@ fn check_series(evidence: &Evidence, mode: Mode) {
         prior = Some(row.id);
         let pin = row.pin.as_ref().unwrap();
         assert!(pins.insert(pin.id.unwrap()));
+        if mode == Mode::Lost {
+            assert_eq!(row.effect, Certainty::Unknown);
+            assert!(row.status.is_none() && row.metadata.is_none());
+            assert!(row.rejection.is_none() && row.problem.is_none());
+            assert_eq!(pin.released, None);
+            continue;
+        }
         assert_eq!(pin.released, Some(ReleaseKind::Settled));
         if index < mode.refusals() {
             assert_eq!(row.status, Some(400));
@@ -488,6 +537,8 @@ fn check_journal(peer: MockServer, version: TlsVersion, mode: Mode, log: &Log) {
     assert_eq!(journal.requests, count);
     assert_eq!(journal.exhausted, 0);
     assert_eq!(journal.effects, effects.len());
+    assert_eq!(log.count(Mark::Allocate), count);
+    assert_eq!(log.count(Mark::Admit), count);
     assert_eq!(log.count(Mark::Debit), count);
     assert_eq!(log.count(Mark::Settle), count);
     assert_eq!(log.count(Mark::Reject), mode.refusals());
@@ -506,6 +557,101 @@ fn check_journal(peer: MockServer, version: TlsVersion, mode: Mode, log: &Log) {
                 event.outcome,
                 PeerResult::Complete | PeerResult::Disconnected
             ));
+        }
+    }
+}
+
+// RFC 8555 sections 6.5 and 7.2, RFC 9112 §7.1 and design §4.3. Whitespace after
+// a problem remains legal JSON (RFC 8259 §2). Split HTTP chunks and TLS writes differently.
+fn nonce_problem(peer: &MockServer, size: usize, chunked: bool) -> Step {
+    let mut body = br#"{"type":"urn:ietf:params:acme:error:badNonce","status":400}"#.to_vec();
+    body.resize(size, b' ');
+    let framing = if chunked {
+        let mut encoded = Vec::new();
+        for piece in body.chunks(8191) {
+            encoded.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+            encoded.extend_from_slice(piece);
+            encoded.extend_from_slice(b"\r\n");
+        }
+        encoded.extend_from_slice(b"0\r\n\r\n");
+        body = encoded;
+        String::from("Transfer-Encoding: chunked")
+    } else {
+        format!("Content-Length: {size}")
+    };
+    let head = format!(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nReplay-Nonce: AQ\r\n{framing}\r\n\r\n"
+    );
+    step(peer, "GET", NONCE, &head, &body)
+        .fragment_size(997)
+        .unwrap()
+}
+
+async fn nonce_limit(version: TlsVersion, size: usize, chunked: bool) {
+    let peer = MockServer::start_with(version).unwrap();
+    let log = Arc::new(Log {
+        permit_lifetime: Some(WAIT),
+        ..Log::default()
+    });
+    let client = client(&peer, log.clone());
+    let directory = discover(&client, &peer).await;
+    let registration = Registration::new(&client, directory.data().new_account());
+    let refused = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET\r\n\r\n";
+    peer.enqueue(step(&peer, "HEAD", NONCE, refused, &[]))
+        .unwrap();
+    peer.enqueue(nonce_problem(&peer, size, chunked)).unwrap();
+    let tag = CorrelationToken::new("nonce-limit").unwrap();
+    let op = operation(&client, &tag, 2);
+    let request = registration.request(&directory);
+    let failure = signed::execute(&client, &op, request, |_, _| Ok(()))
+        .await
+        .unwrap_err();
+    let accepted = size <= 65_536;
+    let reason = if accepted {
+        FailureKind::Acme
+    } else {
+        FailureKind::InvalidResponse
+    };
+    assert_eq!(failure.kind, reason);
+    assert_eq!(failure.effect, Certainty::Unsent);
+    let [parent, head, get] = failure.evidence.attempts.as_slice() else {
+        panic!("one unsent parent and two nonce exchanges expected");
+    };
+    assert!(!parent.dispatched());
+    assert_eq!(
+        parent.pin.as_ref().unwrap().released,
+        Some(ReleaseKind::Fenced)
+    );
+    assert_eq!((head.method, get.method), (Method::Head, Method::Get));
+    for child in [head, get] {
+        assert_eq!(child.parent, Some(parent.id));
+        assert!(child.headers_recorded && child.settled && child.pin.is_none());
+    }
+    assert_eq!(failure.evidence.decisive, Some(get.id));
+    assert_eq!(get.status, Some(400));
+    assert_eq!(get.body_bytes, accepted.then_some(size));
+    assert_eq!(failure.problem.is_some(), accepted);
+    assert!(get.rejection.is_none());
+    assert_eq!(log.count(Mark::Reject), 0);
+    assert_eq!(log.count(Mark::Allocate), 4);
+    assert_eq!(log.count(Mark::Admit), 4);
+    assert_eq!(log.count(Mark::Debit), 3);
+    assert_eq!(log.count(Mark::Settle), 3);
+    assert_eq!(log.count(Mark::Close), 1);
+    peer.wait_done(3, WAIT).unwrap();
+    let seen = peer.shutdown().unwrap();
+    assert_eq!((seen.connections, seen.requests, seen.effects), (3, 3, 0));
+    assert_eq!(seen.exhausted, 0);
+}
+
+#[test]
+fn the_nonce_get_problem_limit_applies_to_both_wire_encodings() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        for chunked in [false, true] {
+            for size in [65_535, 65_536, 65_537] {
+                runtime.block_on(nonce_limit(version, size, chunked));
+            }
         }
     }
 }

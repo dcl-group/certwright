@@ -80,11 +80,14 @@ def main():
         )
         cargo = ["cargo"] if native else ["cargo", f"+{args.toolchain}"]
         flags = ["--frozen", "--features", "https", "-p", "certwright"]
-        environment = dict(os.environ, CARGO_NET_OFFLINE="true")
-        environment.setdefault("CARGO_TARGET_DIR", str(dest / "target"))
-        directory = Path(environment["CARGO_TARGET_DIR"]).resolve()
-        environment["CARGO_TARGET_DIR"] = str(directory)
-        environment["CARGO_BUILD_BUILD_DIR"] = str(directory / "build")
+        # The reference executable embeds this copy's manifest path. Keep final and
+        # intermediate artifacts private to the same lifetime, even under inherited overrides.
+        environment = dict(
+            os.environ,
+            CARGO_NET_OFFLINE="true",
+            CARGO_TARGET_DIR=str(dest / "target"),
+            CARGO_BUILD_BUILD_DIR=str(dest / "build"),
+        )
         if args.lint:
             subprocess.run(
                 [
@@ -118,6 +121,7 @@ def main():
             for name in (
                 "rejection_and_eab_over_both_tls_versions",
                 "the_sixth_post_can_succeed_but_a_lower_budget_still_wins",
+                "the_nonce_get_problem_limit_applies_to_both_wire_encodings",
                 "volatile_rejection_and_lost_delivery_stop",
             )
         }

@@ -145,6 +145,8 @@
   widths and exact URL and request size ceilings.
 - Required both restarted workers to reach the journal fence. Checked encoded JWS and EAB segments
   and caller correlation in diagnostic output.
+- Isolated signed test artifacts and matched admission with wire counts. Checked the nonce GET limit
+  over TLS for declared and chunked errors, including the unsent parent's release.
 - Made signed mock expectations single-use. The verifier drops its key before any effect barrier.
   Covered ledger capacity, script budget, protected fields and EAB binding.
 - Added an offline OpenSSL cross-check for caller-signed PKCS #10 requests covering both EC curves,

@@ -145,10 +145,22 @@ returns 204. The server verifies both signatures in a bound request before any e
 
 The first two rows are checkpoints in one scenario. The other rows use independent peer instances.
 The two six-POST scenarios have ten credits in the signed operation. Discovery has its own budget.
-Compare every HTTP debit and settlement with the peer count. Check parent references on the two
-nonce children, the chain of rejected predecessors, distinct pin IDs, release acknowledgments and
-the decisive attempt. The synthetic resources are sufficient for wire verification only. The script
-does not implement ACME account policy or issue a certificate.
+For the table, compare every allocation, admission, HTTP debit and settlement with the peer count.
+Check parent references on the two nonce children, the chain of rejected predecessors, distinct pin
+IDs, release acknowledgments and the decisive attempt. For the volatile refusal verify the rejection
+acknowledgment and released pin. For the lost reply require no acknowledged head and retain the
+unresolved pin even after settlement. The synthetic resources are sufficient for wire verification
+only. The script does not implement ACME account policy or issue a certificate.
+
+### Nonce GET body limits
+
+Separate TLS cases serve a problem document of 65,535, 65,536 or 65,537 bytes, once with
+Content-Length and once with chunked coding. Vary write sizes independently from the chunk sizes.
+Repeat on TLS 1.2 and 1.3. Up to the limit require the complete problem. Above it require
+InvalidResponse without a completed body. Even a valid badNonce problem on this unsigned GET cannot
+establish rejection of the signed request. Each of the 12 cases admits four exchanges, including
+discovery and the signed parent. The parent stays unsent and releases its pin on the acknowledged
+fence. Three requests reach the peer, all three settle and no effect is recorded.
 
 ## Worker loss
 
