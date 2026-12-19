@@ -30,6 +30,7 @@ mod bounds;
 mod cases;
 mod consent;
 mod journal;
+mod lifecycle;
 mod lookup;
 mod privacy;
 mod recovery;
@@ -93,6 +94,7 @@ struct Log {
     nonce_lifetime: Option<Duration>,
     commit_timeout: Option<Duration>,
     pause_in_retry: bool,
+    concurrency: Option<usize>,
     control: Arc<Control>,
     public: AtomicUsize,
     capability: AtomicUsize,
@@ -234,7 +236,7 @@ fn scenario<O: crate::Observer>(
         ManualClock(log.control.clone()),
         Limits::new(SECOND, OPERATION)
             .unwrap()
-            .with_concurrency(1)
+            .with_concurrency(log.concurrency.unwrap_or(1))
             .unwrap()
             .with_nonce_lifetime(log.nonce_lifetime.unwrap_or(Duration::from_secs(300)))
             .unwrap()
