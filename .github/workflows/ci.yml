@@ -78,6 +78,8 @@ jobs:
           key: cargo-${{ runner.os }}-${{ matrix.toolchain }}-${{ hashFiles('dev/Cargo.lock') }}
       - name: Check each feature in the workspace, archives and offline consumers
         run: python3 scripts/verify.py ${{ matrix.toolchain }}
+      - name: Check the minimal client's public Rust contract
+        run: python3 -I -B scripts/test_consumer_contract.py ${{ matrix.toolchain }}
       - name: Exercise the signed wire path on loopback
         run: python3 -I -B scripts/test_signed_peer.py ${{ matrix.toolchain }}
 

@@ -25,6 +25,8 @@ cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D wa
 RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
 python3 scripts/verify.py 1.99.0
 python3 scripts/verify.py stable
+python3 -I -B scripts/test_consumer_contract.py 1.99.0
+python3 -I -B scripts/test_consumer_contract.py stable
 python3 -I -B scripts/test_signed_peer.py 1.99.0
 python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
 cargo +1.99.0 deny --locked check
@@ -92,6 +94,13 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    fixed key and CSR inputs and HTTPS construction from that consumer. Use the same license and MSRV
    as the package. Run `minimal`, `scheduler` and `restart` with their declared features as they
    land. Discovery alone does not meet the full PACKAGE gate.
+
+After the verifier has populated the local dependency cache, run the
+[public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
+client, compiles a positive Rust 2024 consumer, then checks 95 distinct invalid examples in
+isolation. The runner checks the primary diagnostic, including the code where available. A failure
+to build a dependency cannot count as a rejection. Review diagnostic changes when upgrading Rust.
+The check uses the archive's lockfile and accepts a clean checkout or an exported source tree.
 
 For uncommitted local changes only, append `--allow-dirty` to each `verify.py` invocation. This mode
 is a preview. Require a clean checkout for release evidence. The metadata check runs locally.

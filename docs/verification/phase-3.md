@@ -22,8 +22,10 @@ runs predate the final package verification.
 
 The same client at `e09920777c070a971a740f0263fdcf40f8eed364` rejected 95 invalid consumer examples
 on each compiler. A positive control first compiled against the extracted client. This supplementary
-local check used temporary inputs outside the repository. The compile-fail examples in the source
-are independently repeatable.
+local check originally used temporary inputs. The
+[contract runner](../../dev/scripts/test_consumer_contract.py) now preserves the positive control
+and 95 distinct invalid examples. The compile-fail examples in the source remain independently
+repeatable.
 
 ## Reproduction
 
@@ -37,6 +39,8 @@ cargo test --frozen -p certwright --no-default-features --lib registry::
 cargo test --frozen -p certwright --all-features --lib exchange::tests::signing::
 cargo test --frozen -p certwright --features aws-lc-rs --test crypto --test names --test csr --test registry
 cargo test --frozen -p certwright-mock --test signed
+python3 -I -B scripts/test_consumer_contract.py 1.99.0
+python3 -I -B scripts/test_consumer_contract.py 1.100.1
 python3 -I -B scripts/test_signed_peer.py 1.99.0
 python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
 ```
