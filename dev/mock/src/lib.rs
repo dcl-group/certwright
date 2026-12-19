@@ -6,6 +6,11 @@
 //!
 //! A script supplies raw responses, including deliberately invalid framing. The server checks
 //! request bytes independently and counts requested synthetic effects. It implements no CA logic.
+//!
+//! Use [`Step::issue_nonce`] to grant one value on a flushed response head. Check the next
+//! signed request with [`Step::expect_jwk`] or [`Step::expect_kid`]. For a bound registration,
+//! also call [`Step::expect_eab`]. The verifier uses the script's public point. A failed
+//! expectation cannot produce an effect.
 
 mod server;
 

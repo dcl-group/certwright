@@ -2,7 +2,9 @@
 
 mod control;
 mod identity;
+mod nonce;
 mod request;
+mod signed;
 mod step;
 
 use std::{
@@ -26,6 +28,7 @@ use control::Control;
 pub use control::{Event, Journal, Outcome};
 use identity::TlsProfile;
 pub use identity::{Alpn, TlsVersion};
+use nonce::Nonces;
 pub use step::{Barrier, Step};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -364,6 +367,9 @@ fn run(
             .send((address, root))
             .map_err(|_| MockError::Startup)?;
         drop(ready);
+        // Only this serial worker can issue or consume a nonce. Shutdown drops
+        // the entire ledger independently of any journal snapshots.
+        let mut nonces = Nonces::default();
         for id in 1..=MAX_CONNECTIONS {
             let (socket, peer) = tokio::select! {
                 biased;
@@ -373,7 +379,7 @@ fn run(
             if !peer.ip().is_loopback() {
                 return Err(MockError::Worker);
             }
-            let step = control.begin(id);
+            let mut step = control.begin(id);
             let limit = step.as_ref().map_or(DEFAULT_TIMEOUT, |s| s.timeout);
             // One deadline for all reads, writes, and barriers. Dropping this
             // future also drops the socket. There is no detached connection task.
@@ -381,7 +387,7 @@ fn run(
                 biased;
                 _ = &mut stopped => Outcome::Stopped,
                 () = time::sleep(limit) => Outcome::TimedOut,
-                result = exchange(socket, &acceptor, control, step.as_ref()) => {
+                result = exchange(socket, &acceptor, control, step.as_mut(), &mut nonces) => {
                     result.err().unwrap_or(Outcome::Complete)
                 }
             };
@@ -398,9 +404,10 @@ async fn exchange(
     mut socket: TcpStream,
     acceptor: &TlsAcceptor,
     control: &Control,
-    step: Option<&Step>,
+    step: Option<&mut Step>,
+    nonces: &mut Nonces,
 ) -> Result<(), Outcome> {
-    if let Some(step) = step {
+    if let Some(step) = step.as_deref() {
         control.checkpoint(step, Barrier::BeforeHandshake).await?;
     }
     let (reader, writer) = socket.split();
@@ -420,13 +427,13 @@ async fn exchange(
     if session.alpn_protocol() == Some(b"h2") {
         return Err(Outcome::UnsupportedProtocol);
     }
-    if let Some(step) = step {
+    if let Some(step) = step.as_deref() {
         if !step.matches_sni(session.server_name()) {
             return Err(Outcome::Mismatch);
         }
         control.checkpoint(step, Barrier::BeforeRequest).await?;
     }
-    let matched = request::read(&mut tls, control, step).await?;
+    let matched = request::read(&mut tls, control, step.as_deref(), nonces).await?;
     control.update(|e| e.request = true);
     let step = step.ok_or(Outcome::Exhausted)?;
     if !matched {
@@ -440,7 +447,7 @@ async fn exchange(
     }
     control.update(|e| e.effect = step.effect);
     control.checkpoint(step, Barrier::AfterEffect).await?;
-    respond(&mut tls, control, step).await?;
+    respond(&mut tls, control, step, nonces).await?;
     match step.end {
         step::End::Notify => {
             // TLS close_notify for TLS 1.2 (RFC 5246 §7.2.1) or 1.3 (RFC 8446 §6.1).
@@ -484,8 +491,10 @@ fn client_end(result: io::Result<usize>) -> Outcome {
 async fn respond(
     tls: &mut (impl AsyncWrite + Unpin),
     control: &Control,
-    step: &Step,
+    step: &mut Step,
+    nonces: &mut Nonces,
 ) -> Result<(), Outcome> {
+    let mut issue = step.issue.take();
     let mut written = 0_usize;
     for (end, point) in step.writes() {
         let bytes = step
@@ -504,6 +513,11 @@ async fn respond(
                 event.response_bytes = written;
                 event.body_bytes = written.saturating_sub(step.head_len);
             });
+            if written >= step.head_len
+                && let Some(nonce) = issue.take()
+            {
+                nonces.issue(nonce)?;
+            }
         }
         if let Some(at) = point {
             control.checkpoint(step, at).await?;

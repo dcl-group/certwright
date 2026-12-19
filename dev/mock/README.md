@@ -28,6 +28,36 @@ Drive it on a separate thread or in a child process. The synchronous controller 
 the eight announced bytes and drop TLS abruptly. Check the client retained its hold, then compare
 its attempt count with `peer.shutdown()?.requests`. A server write does not prove a client read.
 
+## Checking signed requests
+
+Use the signed step builders for a script that must check an ACME request before recording its
+effect. A raw script continues to work without signing assumptions.
+
+1. Give the HEAD or GET reply one `Replay-Nonce` and call `issue_nonce` with that exact unpadded
+   base64url value. The grant belongs to one worker. It becomes usable after the final response head
+   has been flushed. A later repeat cannot refresh a spent value.
+2. On the POST, use `expect_jwk` for lookup or registration, or `expect_kid` for an account-bound
+   request. Supply the exact protected URL, a trusted 65-byte uncompressed P-256 public point, the
+   expected nonce and the decoded payload. Supply the account URL for `kid`. The mock checks the
+   original ES256 segments, key identity, HTTP authority, target and media type. A zero-byte
+   POST-as-GET payload and `{}` are different.
+3. For an external account binding, include the inner JWS in the expected payload and append
+   `expect_eab`. Provision a separate synthetic AWS-LC HS256 handle for each step. Attest its actual
+   decoded key length, at least 32 bytes. Keep the handle outside the script's diagnostics.
+4. To model [badNonce](https://www.rfc-editor.org/rfc/rfc8555#section-6.5), give the first signed
+   step a complete HTTP 400 problem and `issue_nonce` with the new value. Omit `effect`. Queue a
+   second signed step for that exact replacement and the same payload. Call `effect` on the
+   accepting step only. Two matching POSTs should produce exactly one effect.
+
+A complete mismatched signed request cannot reach `BeforeEffect`. An attempted use spends its
+presented nonce, even if the signature fails. An ambiguous envelope forfeits its scripted value.
+Inspect `Journal` for requests, effects and terminal categories. The mock does not derive account
+state, retry eligibility or certificate issuance from a script.
+
+The wire rules follow
+[RFC 8555 sections 6.2–6.5](https://www.rfc-editor.org/rfc/rfc8555#section-6.2) and
+[§7.3.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.4).
+
 ## Limits and safety
 
 - The next accepted connection consumes the next queued step, including failed handshakes. Use
@@ -43,8 +73,7 @@ its attempt count with `peer.shutdown()?.requests`. A server write does not prov
 - A step can match exact decoded header values and body bytes. It compares DNS server names without
   regard to ASCII case. It can trigger one synthetic effect or break the connection at a barrier.
   The server independently decodes requests and writes raw responses. The supplied status and
-  purpose are local scenario labels. No server routine validates an ACME signature, issues a
-  certificate or interprets a response for the client.
+  purpose are local scenario labels. Only an explicit signed expectation enables signature checks.
 - The mock refuses both an `Upgrade` field and an `upgrade` token in any `Connection` list. It
   accepts at most one fixed-length request. Surplus plaintext present when the request completes
   makes that request invalid. The mock checks the current buffer and polls once for one more byte.
@@ -63,7 +92,8 @@ its attempt count with `peer.shutdown()?.requests`. A server write does not prov
   process that may be killed during a recovery test.
 - Each instance allows 128 connections and 16 MiB of scripts. Each reply is limited to 4 MiB.
   Requests allow a 64 KiB head, 256 fields and a 1 MiB fixed-length body. Set an exchange timeout up
-  to 60 seconds. The default is 10 seconds.
+  to 60 seconds. The default is 10 seconds. An encoded JWS must fit the whole body limit. Nonce
+  grants and spent values share a ledger of at most 128 entries per worker.
 
 Rust 2024, MSRV 1.99.0. Building the explicit AWS-LC provider requires a native toolchain. This
 library is independent of the client. Version 0.1.0 is unpublished and carries no API compatibility

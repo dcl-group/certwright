@@ -135,9 +135,13 @@ dependencies = [
 name = "certwright-mock"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64ct",
  "httparse",
  "rcgen",
  "rustls",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-rustls",
  "zeroize",

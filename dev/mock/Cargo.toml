@@ -14,9 +14,13 @@ include = ["src/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
 default = []
 
 [dependencies]
+aws-lc-rs.workspace = true
+base64ct.workspace = true
 httparse.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 zeroize.workspace = true

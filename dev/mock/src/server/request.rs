@@ -4,11 +4,11 @@ use httparse::{EMPTY_HEADER, Request, Status};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use zeroize::Zeroizing;
 
-use super::{Control, Outcome, Step};
+use super::{Control, Nonces, Outcome, Step};
 
 // Local limits for one connection. The scratch buffer is reused for the body.
-const MAX_HEAD: usize = 64 * 1024;
-const MAX_FIELDS: usize = 256;
+pub(super) const MAX_HEAD: usize = 64 * 1024;
+pub(super) const MAX_FIELDS: usize = 256;
 pub(super) const MAX_BODY: usize = 1024 * 1024;
 // RFC 9112 §2.1, with the strict CRLF policy permitted by §2.2.
 const DELIMITER: &[u8] = b"\r\n\r\n";
@@ -17,6 +17,7 @@ pub(super) async fn read(
     tls: &mut (impl AsyncRead + Unpin),
     control: &Control,
     step: Option<&Step>,
+    nonces: &mut Nonces,
 ) -> Result<bool, Outcome> {
     let mut scratch = Zeroizing::new(Vec::new());
     scratch
@@ -32,6 +33,16 @@ pub(super) async fn read(
     }
 
     let expected = step.and_then(|s| s.body.as_ref());
+    // Keep streaming raw comparisons. Only a signed expectation needs the
+    // complete, bounded body to verify the two original encoded segments.
+    let signed = step.and_then(|s| s.signed.as_ref());
+    let mut envelope = Zeroizing::new(Vec::new());
+    if signed.is_some() {
+        envelope
+            .try_reserve_exact(length)
+            .map_err(|_| Outcome::ResourceLimit)?;
+        envelope.extend_from_slice(prefix);
+    }
     matched &= expected.is_none_or(|body| body.len() == length && body.starts_with(prefix));
     let mut consumed = prefix.len();
     while consumed < length {
@@ -45,7 +56,18 @@ pub(super) async fn read(
         }
         let end = consumed.checked_add(count).ok_or(Outcome::InvalidRequest)?;
         matched &= expected.is_none_or(|body| body.get(consumed..end) == buffer.get(..count));
+        if signed.is_some() {
+            envelope.extend_from_slice(buffer.get(..count).ok_or(Outcome::InvalidRequest)?);
+        }
         consumed = end;
+    }
+    if let Some(signed) = signed {
+        // A complete envelope can spend a nonce even on a header mismatch.
+        match signed.verify(&envelope, nonces) {
+            Ok(()) => {}
+            Err(Outcome::Mismatch) => matched = false,
+            Err(other) => return Err(other),
+        }
     }
     // RFC 9112 §§6.3 and 9.3.2. The declared length ends the request. This single-use
     // mock also refuses pipelined plaintext that is ready in another buffer. Never wait
@@ -187,7 +209,7 @@ fn parse(head: &[u8], step: Option<&Step>) -> Result<(usize, bool), Outcome> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Control, Outcome, Step, parse, read};
+    use super::{Control, Nonces, Outcome, Step, parse, read};
 
     #[test]
     fn refuses_ambiguous_request_framing_before_an_effect() {
@@ -239,7 +261,13 @@ mod tests {
             raw.resize(size - 4, b'a');
             raw.extend_from_slice(b"\r\n\r\n");
             assert_eq!(
-                read(&mut raw.as_slice(), &control, Some(&step)).await,
+                read(
+                    &mut raw.as_slice(),
+                    &control,
+                    Some(&step),
+                    &mut Nonces::default()
+                )
+                .await,
                 expected
             );
         }
@@ -253,7 +281,13 @@ mod tests {
                 "X: a\r\n".repeat(extra)
             );
             assert_eq!(
-                read(&mut raw.as_bytes(), &control, Some(&step)).await,
+                read(
+                    &mut raw.as_bytes(),
+                    &control,
+                    Some(&step),
+                    &mut Nonces::default()
+                )
+                .await,
                 expected
             );
         }
@@ -274,12 +308,15 @@ mod tests {
             let (first, last) = b"xy".split_at(split);
             let mut input = head.as_slice().chain(first).chain(last);
             assert_eq!(
-                read(&mut input, &control, Some(&step)).await,
+                read(&mut input, &control, Some(&step), &mut Nonces::default()).await,
                 Err(Outcome::InvalidRequest)
             );
         }
         let mut exact = head.as_slice().chain(b"x".as_slice());
-        assert_eq!(read(&mut exact, &control, Some(&step)).await, Ok(true));
+        assert_eq!(
+            read(&mut exact, &control, Some(&step), &mut Nonces::default()).await,
+            Ok(true)
+        );
     }
 
     #[tokio::test]
@@ -297,17 +334,35 @@ mod tests {
                 .into_bytes();
             raw.extend_from_slice(&body);
             assert_eq!(
-                read(&mut raw.as_slice(), &control, Some(&step)).await,
+                read(
+                    &mut raw.as_slice(),
+                    &control,
+                    Some(&step),
+                    &mut Nonces::default()
+                )
+                .await,
                 Ok(true)
             );
             *raw.last_mut().unwrap() = b'Y';
             assert_eq!(
-                read(&mut raw.as_slice(), &control, Some(&step)).await,
+                read(
+                    &mut raw.as_slice(),
+                    &control,
+                    Some(&step),
+                    &mut Nonces::default()
+                )
+                .await,
                 Ok(false)
             );
             raw.pop();
             assert_eq!(
-                read(&mut raw.as_slice(), &control, Some(&step)).await,
+                read(
+                    &mut raw.as_slice(),
+                    &control,
+                    Some(&step),
+                    &mut Nonces::default()
+                )
+                .await,
                 Err(Outcome::Disconnected)
             );
         }
@@ -316,7 +371,7 @@ mod tests {
             b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\nsurplus",
         ] {
             assert_eq!(
-                read(&mut &*raw, &control, None).await,
+                read(&mut &*raw, &control, None, &mut Nonces::default()).await,
                 Err(Outcome::InvalidRequest)
             );
         }

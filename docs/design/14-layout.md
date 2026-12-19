@@ -125,11 +125,26 @@ For a close-delimited reply, distinguish a TLS alert from a TCP half-close. One 
 TCP still open. Check independently that the client can complete before TCP EOF. Compare against an
 abrupt end without the alert on both TLS versions.
 
-The first implementation uses Tokio, rustls with an explicit AWS-LC provider, httparse on the
-request side and rcgen for ephemeral test identities. Scripted effects are synthetic. ACME account
-state, JWS verification, nonce consumption and issuance remain future work. Keep mock-only
-dependencies separate and subject the whole workspace to the same license and provider checks.
-Publish the mock as a separate crate only after two independent consumers exercise its controls and
-redaction and the maintainer authorizes the
+The peer uses Tokio, rustls with an explicit AWS-LC provider, httparse for HTTP/1 parsing and rcgen
+for ephemeral test identities. The [signed step](../../dev/mock/src/server/signed.rs) verifies the
+original ES256 segments against a script-owned public point. It checks the exact protected URL, the
+JWK or account URL, the decoded payload and any required nested HS256 binding under
+[RFC 8555 §6.2](https://www.rfc-editor.org/rfc/rfc8555#section-6.2) and
+[§7.3.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.4). It has no client dependency. The
+client and peer share the underlying provider in HTTPS tests. Compare their results with
+independently signed fixtures and the [offline checker](../vectors/check.mjs).
+
+An explicit [nonce grant](../../dev/mock/src/server/nonce.rs) takes effect on flushing its final
+head. Up to 128 distinct values can be granted or spent on a worker. For a signed expectation the
+mock spends the presented nonce before signature verification. An undecodable header costs its
+scripted grant. A grant cannot revive a previously spent value. An early request cannot be
+authorized by a later grant. These deterministic test rules extend the protocol's
+[single-use requirement](https://www.rfc-editor.org/rfc/rfc8555#section-6.5). Raw scripts can still
+send unparseable response fields without entering this grant path.
+
+Scripted effects are synthetic. ACME account state and certificate issuance remain separate
+integration work. Keep mock-only dependencies separate and subject the whole workspace to the same
+license and provider checks. Publish the mock as a separate crate only after two independent
+consumers exercise its controls and redaction and the maintainer authorizes the
 [release](16-decisions.md#162-version-and-release-discipline). Shared versions do not require
 simultaneous publication.

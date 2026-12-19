@@ -132,3 +132,5 @@
   reports the local capacity limit and retains the acknowledged refusal.
 - Tested nonce cache expiry and endpoint changes during signed work. Covered a registry
   confirmation, retirement or purge between durable rejection and the next reservation.
+- Added signed expectations to the independent loopback server. A single-use nonce, the original
+  ES256 signature, bound key, URL, payload and optional HS256 EAB are checked before an effect.

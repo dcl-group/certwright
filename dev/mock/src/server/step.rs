@@ -1,12 +1,13 @@
 use std::{fmt, time::Duration};
 
+use aws_lc_rs::hmac;
 use zeroize::Zeroizing;
 
-use super::{DEFAULT_TIMEOUT, MAX_TIMEOUT, MockError, request::MAX_BODY};
+use super::{DEFAULT_TIMEOUT, MAX_TIMEOUT, MockError, nonce, request::MAX_BODY, signed::Signed};
 
 // Local limits allow deliberately oversized responses for client boundary tests.
 const MAX_REPLY: usize = 4 * 1024 * 1024;
-const MAX_FIELD: usize = 8 * 1024;
+pub(super) const MAX_FIELD: usize = 8 * 1024;
 const MAX_EXPECTATIONS: usize = 16;
 const MAX_PAUSES: usize = 16;
 // RFC 8446 §5.1 and RFC 5246 §6.2.1 bound a plaintext fragment to 2^14 bytes.
@@ -33,9 +34,9 @@ pub enum Barrier {
     AfterBody(usize),
 }
 
-type Bytes = Zeroizing<Vec<u8>>;
+pub(super) type Bytes = Zeroizing<Vec<u8>>;
 
-fn copy(bytes: &[u8], limit: usize) -> Result<Bytes, MockError> {
+pub(super) fn copy(bytes: &[u8], limit: usize) -> Result<Bytes, MockError> {
     if bytes.len() > limit {
         return Err(MockError::Limit);
     }
@@ -79,6 +80,8 @@ pub struct Step {
     headers: Vec<(Bytes, Bytes)>,
     sni: Option<Bytes>,
     pub(super) body: Option<Bytes>,
+    pub(super) signed: Option<Signed>,
+    pub(super) issue: Option<Bytes>,
     pub(super) response: Bytes,
     pub(super) head_len: usize,
     pub(super) effect: bool,
@@ -102,7 +105,8 @@ impl Step {
     ///
     /// `head` includes the final empty line and any preceding informational heads.
     /// `body` is the raw suffix, including any chunk framing and trailers. Either
-    /// may be empty. Neither is parsed, corrected, or supplemented.
+    /// may be empty. The writer never changes the reply. Only an explicit
+    /// [nonce grant](Self::issue_nonce) checks the scripted head.
     ///
     /// # Errors
     ///
@@ -147,6 +151,8 @@ impl Step {
             headers: Vec::new(),
             sni: None,
             body: None,
+            signed: None,
+            issue: None,
             response,
             head_len: head.len(),
             effect: false,
@@ -212,6 +218,123 @@ impl Step {
     /// Rejects bodies over 1 MiB or an allocation failure.
     pub fn expect_body(mut self, body: &[u8]) -> Result<Self, MockError> {
         self.body = Some(copy(body, MAX_BODY)?);
+        Ok(self)
+    }
+
+    /// Make the final response's single Replay-Nonce available to one signed request.
+    ///
+    /// Supply the exact unpadded base64url value, excluding HTTP whitespace.
+    /// Issuance occurs only after the complete head is flushed. A repeated
+    /// value never restores a spent nonce. Use this on a scripted badNonce
+    /// reply and require its value on the replacement step (RFC 8555 §6.5).
+    /// Without this method even a well-formed raw reply grants nothing.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a second grant, a missing, invalid, ambiguous or mismatched
+    /// field, an invalid head boundary, or exhausted storage. This check
+    /// allows 512 nonce bytes, a 64 KiB head, up to four informational
+    /// replies and 256 fields per head.
+    pub fn issue_nonce(mut self, nonce: &str) -> Result<Self, MockError> {
+        if self.issue.is_some() {
+            return Err(MockError::Invalid);
+        }
+        let head = self
+            .response
+            .get(..self.head_len)
+            .ok_or(MockError::Invalid)?;
+        self.issue = Some(nonce::from_head(head, nonce)?);
+        Ok(self)
+    }
+
+    /// Verify a flattened ES256 POST with an embedded account JWK (RFC 8555 §6.2).
+    ///
+    /// Supply the exact absolute HTTPS URL, a synthetic uncompressed P-256
+    /// public point (65 bytes), the expected [issued nonce](Self::issue_nonce)
+    /// and the exact decoded payload. Host and origin-form target must agree
+    /// with the URL. The request must have one `application/jose+json` field.
+    /// Use [`Self::expect_eab`] to also authenticate a nested binding.
+    /// No mismatch can reach [`Barrier::BeforeEffect`] or trigger an effect.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a second signature expectation, a non-POST step, an inconsistent
+    /// URL, invalid point or nonce, allocation failure, or inputs beyond
+    /// 8 KiB for the URL, 512 nonce bytes or 1 MiB for the payload. The
+    /// complete encoded request must also fit the 1 MiB request limit.
+    pub fn expect_jwk(
+        self,
+        url: &str,
+        point: &[u8],
+        nonce: &str,
+        payload: &[u8],
+    ) -> Result<Self, MockError> {
+        self.expect_signed(url, point, None, nonce, payload)
+    }
+
+    /// Verify a flattened ES256 POST with an exact account URL in `kid`.
+    ///
+    /// The public point must belong to that account. The same wire rules
+    /// as [`Self::expect_jwk`] apply. Use an empty slice for POST-as-GET
+    /// (RFC 8555 §6.3) and `b"{}"` for acknowledgment (RFC 8555 §7.5.1).
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::expect_jwk`]. Also rejects a
+    /// missing HTTPS authority or a `kid` over 8 KiB.
+    pub fn expect_kid(
+        self,
+        url: &str,
+        point: &[u8],
+        kid: &str,
+        nonce: &str,
+        payload: &[u8],
+    ) -> Result<Self, MockError> {
+        self.expect_signed(url, point, Some(kid), nonce, payload)
+    }
+
+    fn expect_signed(
+        mut self,
+        url: &str,
+        point: &[u8],
+        kid: Option<&str>,
+        nonce: &str,
+        payload: &[u8],
+    ) -> Result<Self, MockError> {
+        if self.signed.is_some() || self.method.as_slice() != b"POST" {
+            return Err(MockError::Invalid);
+        }
+        let signed = Signed::new(url, point, kid, nonce, payload)?;
+        if !signed.matches_target(&self.host, &self.target) {
+            return Err(MockError::Invalid);
+        }
+        self.signed = Some(signed);
+        Ok(self)
+    }
+
+    /// Require and verify a registration's external account binding (RFC 8555 §7.3.4).
+    ///
+    /// Call after [`Self::expect_jwk`]. The exact expected payload must
+    /// include the binding object. Supply a pre-provisioned synthetic HS256
+    /// handle by value for this single step. The caller must attest the true
+    /// decoded byte length since the provider cannot recover it from a handle.
+    /// Each retry needs its own handle, even for an unchanged payload.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a second binding, a missing JWK expectation, a different
+    /// algorithm, an attested key shorter than 32 bytes, an external ID
+    /// outside 1–1,024 printable ASCII bytes, or allocation failure.
+    pub fn expect_eab(
+        mut self,
+        external_id: &str,
+        key: hmac::Key,
+        decoded_key_bytes: usize,
+    ) -> Result<Self, MockError> {
+        self.signed
+            .as_mut()
+            .ok_or(MockError::Invalid)?
+            .require_eab(external_id, key, decoded_key_bytes)?;
         Ok(self)
     }
 
@@ -382,6 +505,7 @@ impl Step {
         method.as_bytes() == self.method.as_slice()
             && host == self.host.as_slice()
             && target.as_bytes() == self.target.as_slice()
+            && (self.signed.is_none() || Signed::matches_media_type(fields))
             && self.headers.iter().all(|(name, expected)| {
                 let mut values = fields
                     .iter()
@@ -396,9 +520,11 @@ impl Step {
             .into_iter()
             .chain(self.body.iter())
             .chain(self.sni.iter())
+            .chain(self.issue.iter())
             .chain(self.headers.iter().flat_map(|(name, value)| [name, value]))
-            .try_fold(0_usize, |n, bytes| {
-                n.checked_add(bytes.len()).ok_or(MockError::Limit)
-            })
+            .try_fold(
+                self.signed.as_ref().map_or(Ok(0), Signed::cost)?,
+                |n, bytes| n.checked_add(bytes.len()).ok_or(MockError::Limit),
+            )
     }
 }
