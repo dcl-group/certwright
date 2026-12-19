@@ -639,3 +639,127 @@ fn repeated_allocation_fails_before_debit() {
     assert_eq!(h.log.count(Debit), 0);
     assert_eq!(h.log.count(Sign), 0);
 }
+
+// Design sections 4.1, 5.2 and 6.1. Publication can change the metadata, the executable map, or both.
+#[test]
+fn refresh_keeps_eligible_cache_entries_but_a_restored_endpoint_map_stays_cold() {
+    const CHANGED: &[u8] = br#"{
+        "newNonce":"https://ca.example/new","newAccount":"https://ca.example/account",
+        "newOrder":"https://ca.example/order"
+    }"#;
+    let mut h = setup(
+        Log::default(),
+        vec![
+            fresh(),
+            Reply::success("AA", Some("AQ")),
+            Reply::success("AQ", Some("Ag")),
+            Reply::head(200, Some("Aw")),
+            Reply::success("Aw", Some("BA")),
+            Reply::head(204, Some("BQ")),
+            Reply::success("BQ", None),
+        ],
+    );
+    let lookup = || Access::Lookup {
+        payload: br#"{"onlyReturnExisting":true}"#,
+    };
+    h.register(1, 2).unwrap();
+    let first = h.directory.endpoint_revision();
+    h.log.control.advance_to(SECOND);
+    let next = h.client.install_fixture(super::ENDPOINTS).unwrap();
+    assert_eq!(next.endpoint_revision(), first);
+    // Registration consent attaches to one observation. Lookup uses the endpoint map.
+    assert_eq!(
+        h.register(2, 1).unwrap_err().kind,
+        FailureKind::BindingMismatch
+    );
+    let warm = drive(h.submit(3, 1, lookup())).unwrap();
+    assert_eq!(warm.evidence.attempts.len(), 1);
+    let changed = h.client.install_fixture(CHANGED).unwrap();
+    assert_eq!(changed.endpoint_revision(), first + 1);
+    let restored = h.client.install_fixture(super::ENDPOINTS).unwrap();
+    assert_eq!(restored.endpoint_revision(), first + 2);
+    let old = drive(h.submit(4, 2, lookup())).unwrap_err();
+    assert_eq!(old.kind, FailureKind::BindingMismatch);
+    assert!(old.evidence.attempts.is_empty());
+    assert_eq!(h.log.count(Debit), 3);
+    h.directory = restored;
+    assert_eq!(
+        drive(h.submit(5, 2, lookup()))
+            .unwrap()
+            .evidence
+            .attempts
+            .len(),
+        2
+    );
+    let expiry = SECOND + h.client.limits().nonce_lifetime();
+    h.log.control.advance_to(expiry);
+    assert_eq!(
+        drive(h.submit(6, 2, lookup()))
+            .unwrap()
+            .evidence
+            .attempts
+            .len(),
+        2
+    );
+    assert_eq!(h.log.count(Sign), 4);
+    assert_eq!(h.log.count(Debit), 7);
+}
+
+#[test]
+fn a_concurrent_confirmation_fences_registration_after_a_durable_rejection() {
+    for changes in 0..=2 {
+        let h = setup(
+            Log {
+                pause_after: Some(Reject),
+                ..Log::default()
+            },
+            vec![fresh(), Reply::rejection("AA", Some("AQ"))],
+        );
+        let mut future = pin!(h.submit(
+            1,
+            4,
+            Access::Register {
+                external: None,
+                encode: &registration,
+            }
+        ));
+        assert!(super::super::poll(future.as_mut()).is_pending());
+        assert_eq!(h.log.count(Reject), 1);
+        let scope = h.client.scope();
+        let other = &h.registry.isolated;
+        let account = Target::parse("https://ca.example/id", h.client.limits()).unwrap();
+        other
+            .record_confirmation(scope, &h.claim, &account)
+            .unwrap();
+        if changes > 0 {
+            other.retire(scope, &h.claim).unwrap();
+        }
+        if changes > 1 {
+            other.purge(scope, &h.claim).unwrap();
+        }
+        h.log.control.release();
+        let failure = drive(future).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::KeyConflict);
+        assert_eq!(failure.effect, Certainty::Rejected);
+        assert_eq!(h.log.count(Sign), 1);
+        assert_eq!(h.log.count(Admit), 2);
+        assert_eq!(h.log.count(Debit), 2);
+        assert_eq!(h.log.count(Reserve), 1);
+        // Design §5.5. Fence even the attempt whose reservation was refused.
+        assert_eq!(h.log.count(Release), 2);
+        let [first, _, next] = failure.evidence.attempts.as_slice() else {
+            panic!("expected two parent allocations and one nonce");
+        };
+        assert_eq!(next.retry_of, Some(first.id));
+        assert_eq!(
+            first.pin.as_ref().unwrap().released,
+            Some(ReleaseKind::Settled)
+        );
+        assert_eq!(next.pin.as_ref().unwrap().id, None);
+        assert_eq!(
+            next.pin.as_ref().unwrap().released,
+            Some(ReleaseKind::Fenced)
+        );
+        assert!(!next.dispatched());
+    }
+}

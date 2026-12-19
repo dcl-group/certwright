@@ -106,7 +106,7 @@ impl Observer for Journal {
         assert!(settlement.attempt().dispatched());
         self.0.note(Mark::Settle)?;
         if self.0.pause_after == Some(Mark::Reject) && settlement.attempt().rejection.is_some() {
-            std::future::pending::<()>().await;
+            self.0.control.wait_for_release().await;
         }
         Ok(())
     }

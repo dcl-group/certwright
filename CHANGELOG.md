@@ -130,3 +130,5 @@
   worker and required refusal before another reservation, signature or dispatch.
 - Reserved the exact badNonce replacement across settlement and key cleanup. A full nonce pool now
   reports the local capacity limit and retains the acknowledged refusal.
+- Tested nonce cache expiry and endpoint changes during signed work. Covered a registry
+  confirmation, retirement or purge between durable rejection and the next reservation.

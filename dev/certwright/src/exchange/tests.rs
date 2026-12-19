@@ -189,16 +189,7 @@ impl Control {
             self.open.store(false, SeqCst);
         }
         if pause_commit || self.script.pause == Some(event) {
-            poll_fn(|cx| {
-                let mut gate = self.gate.lock().unwrap();
-                if self.open.load(SeqCst) {
-                    Poll::Ready(())
-                } else {
-                    *gate = Some(cx.waker().clone());
-                    Poll::Pending
-                }
-            })
-            .await;
+            self.wait_for_release().await;
         }
         if self.script.stop == Some(event) {
             self.cancel();
@@ -213,6 +204,19 @@ impl Control {
         self.at(Event::Committed(tx)).await?;
         self.mark(Event::Acknowledged(tx));
         Ok(())
+    }
+
+    async fn wait_for_release(&self) {
+        poll_fn(|cx| {
+            let mut gate = self.gate.lock().unwrap();
+            if self.open.load(SeqCst) {
+                Poll::Ready(())
+            } else {
+                *gate = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await;
     }
 
     fn release(&self) {
