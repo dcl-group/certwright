@@ -1,4 +1,4 @@
-# Isolated DNS-01 issuance
+# Isolated DNS-01 issuance, renewal and revocation
 
 This opt-in test uses [Pebble v2.10.3](https://github.com/letsencrypt/pebble/tree/v2.10.3), the
 public client with `https` and fresh synthetic identities. It needs no public account, DNS provider,
@@ -56,9 +56,9 @@ root from the separate
 The normal system trust store is unchanged.
 
 - [Ordinary and combined](main.rs) orders use the default profile. A wildcard-only order requires
-  EAB and selects the short-lived profile. Two more orders reuse one valid authorization and use
-  distinct leaf keys. The [local settings](../../../docs/vectors/pebble.json) disable random nonce
-  rejection.
+  EAB and selects the short-lived profile. The final pair shares a valid authorization and uses
+  distinct leaf keys under the same account. The [local settings](../../../docs/vectors/pebble.json)
+  disable random nonce rejection.
   [Validation delay](https://github.com/letsencrypt/pebble/blob/v2.10.3/README.md#testing-at-full-speed)
   is disabled. Validation stays enabled.
 - [TXT publication](dns.rs) checks the complete answer over UDP before approval. The apex and
@@ -68,15 +68,57 @@ The normal system trust store is unchanged.
   negative case replace the checked answer before acknowledgment and require an invalid
   authorization and order with no CSR submission.
 - [Wire checks](wire.rs) compare the actual request envelope, target and payload with independent
-  expectations. Reconcile handoffs and settled attempts by purpose. Explicit caller polls can vary
-  in number. The fixture's parameterized Content-Type must fail the strict ordinary profile before a
-  separate [fixture-only read](../../../docs/design/08-certificates.md#81-primary-candidate)
-  succeeds.
+  expectations. Pair each account signature with exactly one POST using a digest of the signing
+  input. Match each [receipt](receipts.rs) to its handoff, including the nonce child when present.
+  Reconcile attempts by purpose. Explicit caller polls can vary in number. The fixture's
+  parameterized Content-Type must fail the strict ordinary profile before a separate
+  [fixture-only read](../../../docs/design/08-certificates.md#81-primary-candidate) succeeds.
 - [OpenSSL checks](proof.py) independently verify five CSR signatures, leaf public keys, exact SAN
   sets, ordered DER bytes, TLS server purpose, validity and chains against the appropriate
   management roots. After the five checks pass, require specific failures with a different leaf key
   for the same DNS name, an incomplete SAN expectation, reversed DER blocks and a root from another
   local issuer. Approval of a local fixture does not establish public trust or application policy.
+
+## Renew and revoke the original
+
+The [client](history.rs) pauses after each download in the final pair. The host checks the original
+PEM, ordered DER, reserved key, exact names and issuing path with OpenSSL before releasing each
+decision. The decision binds the case and digests of the original leaf, chain and management root.
+The client checks the issuing account and the management service's copy of that leaf before
+recording history. Only public certificates and verification data cross this boundary. The account
+signer stays in memory. A missing decision stops the run.
+
+1. For case 5, derive the [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1)
+   identifier independently on the host. Require one unsigned GET to the advertised base plus a
+   literal slash and that identifier. Check the
+   [default window](https://github.com/letsencrypt/pebble/blob/v2.10.3/core/types.go#L237-L268) and
+   [six-hour polling advice](https://github.com/letsencrypt/pebble/blob/v2.10.3/wfe/wfe.go#L1775-L1815).
+   The test explicitly chooses early replacement. It never schedules another poll.
+2. Case 6 requests [replacement](https://www.rfc-editor.org/rfc/rfc9773#section-5) with that exact
+   identifier. Check the signed request and require the client's validated echo on creation, each
+   order read and finalization. A missing echo must stop progress. Commit replacement and withdraw
+   the original approval only after independent verification of the second issue.
+3. Use the narrowed issuing account for one
+   [RFC 8555 §7.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.6) POST with the exact original
+   DER and [superseded reason 4](https://www.rfc-editor.org/rfc/rfc5280#section-5.3.1). Require a
+   settled empty HTTP 200 and a separate
+   [management status check](https://github.com/letsencrypt/pebble/blob/v2.10.3/wfe/wfe.go#L433-L479).
+   The original must change from valid to revoked with that reason. Its replacement must stay valid.
+
+Pebble
+[uses the serial's numeric value](https://github.com/letsencrypt/pebble/blob/v2.10.3/core/types.go#L207-L219)
+for lookup. Server acceptance alone cannot demonstrate preservation of a required leading sign
+octet. The host restores it when constructing the expected identifier. The
+[issuing-account check](https://github.com/letsencrypt/pebble/blob/v2.10.3/wfe/wfe.go#L2721-L2754)
+and local status observations provide no evidence about other signers, CRLs or OCSP.
+
+The pinned [nonce handler](https://github.com/letsencrypt/pebble/blob/v2.10.3/wfe/wfe.go#L600-L626)
+uses the
+[shared cache policy](https://github.com/letsencrypt/pebble/blob/v2.10.3/wfe/wfe.go#L2608-L2610). It
+omits the `no-store` directive required by
+[RFC 8555 §7.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.2). The
+[client policy](../../../docs/design/05-crypto-jose.md#52-replay-protection) records this diagnostic
+and still requires a usable nonce. The fixture never caches HTTP responses.
 
 The driver prints aggregate counters, keeps generated keys out of Git and removes its containers on
 normal completion and handled failures. A machine or daemon crash can interrupt cleanup. Identify

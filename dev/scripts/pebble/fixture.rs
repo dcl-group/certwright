@@ -74,7 +74,7 @@ pub(super) fn manage(path: &str, value: &Value) -> Vec<u8> {
     result(connect(8055), &request, &data)
 }
 
-pub(super) fn save_issuer(port: u16) {
+fn management_get(port: u16, path: &str) -> Vec<u8> {
     // Pebble v2.10.3 README, CA certificates. Use the independent, authenticated management
     // service for trust anchors. Never accept a root from the downloaded chain as trusted.
     assert!((14000..=14002).contains(&port));
@@ -89,13 +89,41 @@ pub(super) fn save_issuer(port: u16) {
     let connection =
         ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
     let stream = StreamOwned::new(connection, connect(management));
-    let bytes = result(
+    result(
         stream,
         &format!(
-            "GET /roots/0 HTTP/1.0\r\nHost: localhost:{management}\r\nConnection: close\r\n\r\n"
+            "GET /{path} HTTP/1.0\r\nHost: localhost:{management}\r\nConnection: close\r\n\r\n"
         ),
         &[],
-    );
+    )
+}
+
+pub(super) fn save_issuer(port: u16) -> Vec<u8> {
+    let bytes = management_get(port, "roots/0");
     assert!(bytes.starts_with(b"-----BEGIN CERTIFICATE-----"));
-    std::fs::write(format!("/work/evidence/root-{port}.pem"), bytes).unwrap();
+    std::fs::write(format!("/work/evidence/root-{port}.pem"), &bytes).unwrap();
+    bytes
+}
+
+// Pebble v2.10.3 wfe/wfe.go handleCertStatusBySerial and core/types.go Chain.
+// Compare the entire original leaf block. A matching serial alone is insufficient.
+pub(super) fn check_status(serial: u64, chain: &[u8], revoked: bool) {
+    let data = management_get(14002, &format!("cert-status-by-serial/{serial:x}"));
+    let reply: Value = serde_json::from_slice(&data).unwrap();
+    assert!(reply["Serial"].eq(&format!("{serial:x}")));
+    let pem = reply["Certificate"].as_str().unwrap();
+    assert!(
+        pem.starts_with("-----BEGIN CERTIFICATE-----\n")
+            && pem.ends_with("-----END CERTIFICATE-----\n")
+            && pem.matches("-----BEGIN CERTIFICATE-----").count() == 1
+            && chain.starts_with(pem.as_bytes())
+    );
+    if revoked {
+        // RFC 5280 §5.3.1, superseded.
+        assert!(reply["Status"] == "Revoked" && reply["Reason"] == 4);
+        assert!(reply["RevokedAt"].as_str().is_some_and(|s| !s.is_empty()));
+    } else {
+        assert!(reply["Status"].eq("Valid"));
+        assert!(reply.get("Reason").is_none() && reply.get("RevokedAt").is_none());
+    }
 }

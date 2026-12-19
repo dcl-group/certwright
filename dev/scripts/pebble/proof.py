@@ -1,10 +1,12 @@
 """Generate ephemeral DNS requests and independently verify the isolated Pebble results."""
 
 import base64
+import hashlib
 import os
 import re
 import subprocess
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 # RFC 8555 §7.4 and design §15. Only reserved example names are accepted.
@@ -132,6 +134,64 @@ def inspect(case, port, names, evidence, key):
                 dns.replace("*.", "leaf."),
                 end,
             )
+
+
+def certificate_fields(leaf):
+    """Derive RFC 9773 §4.1 spelling independently of the requesting client."""
+    output, _ = openssl(
+        "x509",
+        "-inform",
+        "DER",
+        "-noout",
+        "-serial",
+        "-dateopt",
+        "iso_8601",
+        "-dates",
+        "-ext",
+        "authorityKeyIdentifier",
+        data=leaf,
+    )
+    fields = re.fullmatch(
+        rb"serial=([0-9A-Fa-f]{1,16})\nnotBefore=([0-9 :T-]{19}Z)\n"
+        rb"notAfter=([0-9 :T-]{19}Z)\nX509v3 Authority Key Identifier:\s*"
+        rb"(?:keyid:)?((?:[0-9A-Fa-f]{2}:){19}[0-9A-Fa-f]{2})\s*",
+        output,
+    )
+    # Pebble v2.10.3 ca/ca.go makeSerial and makeSubjectKeyID. This test issuer
+    # uses positive int63 serials and 20-octet identifiers. No generic X.509 parser.
+    require(fields, "Unexpected test certificate fields")
+    serial = int(fields[1], 16)
+    require(0 < serial < 2**63, "Unexpected test serial")
+    start, end = (
+        int(datetime.fromisoformat(field.decode("ascii")).timestamp())
+        for field in (fields[2], fields[3])
+    )
+    # ca/ca.go newCertificate and the configured default profile include both ends.
+    require(end - start + 1 == 7776000, "Unexpected default validity")
+    aki = bytes.fromhex(fields[4].decode("ascii").replace(":", ""))
+    # OpenSSL prints the unsigned magnitude. ASN.1 INTEGER includes a sign octet
+    # when its highest bit is set (RFC 5280 §4.1.2.2, RFC 9773 §4.1).
+    content = serial.to_bytes((serial.bit_length() + 8) // 8, "big")
+    identifier = ".".join(
+        base64.urlsafe_b64encode(part).rstrip(b"=").decode("ascii")
+        for part in (aki, content)
+    )
+    return {"serial": serial, "identifier": identifier, "expires": end}
+
+
+def approve(case, evidence, public):
+    """Release one decision only after checking the exact local issue and reserved key."""
+    require(case in (5, 6), "Unexpected approval request")
+    port, names = CASES[case]
+    inspect(case, port, names, evidence, public[case])
+    leaf = evidence[f"{case}-0.der"]
+    return {
+        "case": case,
+        "leaf": list(hashlib.sha256(leaf).digest()),
+        "chain": list(hashlib.sha256(evidence[f"{case}.pem"]).digest()),
+        "root": list(hashlib.sha256(evidence[f"root-{port}.pem"]).digest()),
+        **certificate_fields(leaf),
+    }
 
 
 def check_rejections(evidence, public):

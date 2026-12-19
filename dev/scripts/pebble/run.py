@@ -13,6 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -297,6 +298,94 @@ def results(engine, host):
     return out
 
 
+def checked_run(engine, host, base, rust, requests, public):
+    """Keep the original account in memory while the host verifies both public chains."""
+    wait = """
+        for i in {1..10}; do
+            if test -f "/work/verify-$1"; then echo ready; break; fi
+            sleep 0.1
+        done
+    """
+    publish = """
+        umask 077
+        cat >"/work/approval-$1.tmp" && mv "/work/approval-$1.tmp" "/work/approval-$1"
+    """
+    previous = {}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        test = pool.submit(
+            engine.call,
+            *base,
+            "240",
+            "/bin/bash",
+            "/input/host.sh",
+            rust,
+            "run",
+            data=archive(requests),
+            timeout=260,
+        )
+        for case in (5, 6):
+            # The worker has a hard deadline. Stop waiting on an early exit, even
+            # if the client failed before it could request the first approval.
+            while True:
+                if test.done():
+                    test.result()
+                    raise RuntimeError("Missing independent approval request")
+                ready = engine.call(*base, "5", "/bin/bash", "-c", wait, "--", str(case))
+                if ready == b"ready\n":
+                    break
+                require(not ready, "Unexpected approval signal")
+            evidence = results(engine, host)
+            require(previous.items() <= evidence.items(), "Changed certificate evidence")
+            decision = proof["approve"](case, evidence, public)
+            engine.call(
+                *base,
+                "5",
+                "/bin/bash",
+                "-c",
+                publish,
+                "--",
+                str(case),
+                data=json.dumps(decision).encode(),
+            )
+            previous = evidence
+        out = test.result()
+    require(previous == results(engine, host), "Changed approved evidence")
+    proof["verify"](previous, public)
+    return out
+
+
+def counters(out):
+    """Return only exact, ordered aggregate evidence from the single isolated test."""
+    validated = rb" validated with [1-9]\d* issuer TXT queries, owner cleared"
+    expected = (
+        rb"case 1" + validated,
+        rb"case 3 validated with (?:[2-9]|[1-9]\d+) issuer TXT queries, owner cleared",
+        rb"case 4 rejected with [1-9]\d* issuer TXT queries, owner cleared",
+        rb"[1-9]\d* settled exchanges, 4 triggers and 2 primary downloads",
+        rb"case 2" + validated,
+        rb"[1-9]\d* settled exchanges, 1 triggers and 1 primary downloads",
+        rb"case 5" + validated,
+        rb"[1-9]\d* settled exchanges, 1 triggers and 2 primary downloads",
+        rb"1 unsigned ARI GET, 1 replacement POST, (?:[4-9]|[1-9]\d+) checked echoes and 1 revocation POST",
+        rb"2 independent certificate approvals, 1 committed replacement and 1 observed revocation",
+    )
+    lines = [
+        line.removeprefix(b"test real_validation ... ") for line in out.splitlines()
+    ]
+    evidence = [line for line in lines if re.match(rb"(?:case |\d+ )", line)]
+    results = [line for line in lines if line.startswith(b"test result: ")]
+    require(
+        len(evidence) == len(expected)
+        and all(re.fullmatch(pattern, line) for pattern, line in zip(expected, evidence))
+        and len(results) == 1
+        and results[0].startswith(
+            b"test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;"
+        ),
+        "Missing or inconsistent test evidence",
+    )
+    return evidence
+
+
 def exercise(engine, stage, rust, options):
     args = host_arguments(stage, options.tools)
     print(f"Preparing a fresh isolated Rust {rust} consumer.", flush=True)
@@ -323,27 +412,9 @@ def exercise(engine, stage, rust, options):
                 "Three strict Pebble fixtures and DNS share only the private loopback.",
                 flush=True,
             )
-            out = engine.call(
-                *base,
-                "240",
-                "/bin/bash",
-                "/input/host.sh",
-                rust,
-                "run",
-                data=archive(requests),
-                timeout=260,
-            )
-        proof["verify"](results(engine, host), public)
+            out = checked_run(engine, host, base, rust, requests, public)
         # Expose only aggregate, locally generated counters. Never print raw test output.
-        lines = re.findall(
-            rb"(?:case [1-6] (?:validated|rejected) with \d+ issuer TXT queries, owner cleared|\d+ settled exchanges, \d+ triggers and \d+ primary downloads)",
-            out,
-        )
-        require(
-            len(lines) == 8 and b"test result: ok. 1 passed" in out,
-            "Missing test evidence",
-        )
-        for line in lines:
+        for line in counters(out):
             print(line.decode())
     print(f"Rust {rust} passed. Removed all disposable containers.", flush=True)
 

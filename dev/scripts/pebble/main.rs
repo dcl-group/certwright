@@ -19,23 +19,25 @@ use aws_lc_rs::{
 };
 use certwright::{
     Account, AccountClaim, AccountId, AccountIdentity, AdapterResult, AuthorizationStatus,
-    AwsLcCrypto, AwsLcSigner, Certainty, Client, CollectionBudget, CorrelationToken, Deferral,
-    DirectoryUrl, DnsNames, EabHandle, Formats, HttpsTransport, IsolatedRegistry, JournalId,
-    Limits, NeverCancel, OperationContext, OperationId, OrderInput, OrderSnapshot, OrderStatus,
-    Outcome, PendingAccount, ProductVersion, ProviderId, Purpose, RecordId, Registration,
-    RegistryId, ResolvedAddresses, Resolver, RoutingPolicy, Scope, Signer, TermsConsent,
+    AwsLcCrypto, AwsLcSigner, Client, CollectionBudget, CorrelationToken, Deferral, DirectoryUrl,
+    DnsNames, EabHandle, Formats, HttpsTransport, IsolatedRegistry, JournalId, Limits, NeverCancel,
+    OperationContext, OperationId, OrderInput, OrderSnapshot, OrderStatus, Outcome, PendingAccount,
+    Primary, ProductVersion, ProviderId, Purpose, RecordId, Registration, RegistryId,
+    ResolvedAddresses, Resolver, RoutingPolicy, Scope, Signer, Stage, Target, TermsConsent,
     TokioClock, TransportIdentity, VolatileObserver,
 };
 use tokio::runtime::Builder;
 
 mod dns;
 mod fixture;
+mod history;
+mod receipts;
 mod wire;
 
-use self::wire::{Ledger, Peer};
+use self::wire::{CheckedSigner, Ledger, Peer};
 
 type Host = Client<Peer, VolatileObserver, TokioClock, AwsLcCrypto>;
-type Active<'a> = Account<'a, AwsLcSigner, IsolatedRegistry>;
+type Active<'a> = Account<'a, CheckedSigner, IsolatedRegistry>;
 
 // Fixture-only receipt under docs/vectors/pebble.json. No generic acceptance of terms.
 const TERMS: &str = "data:text/plain,Do%20what%20thou%20wilt";
@@ -60,7 +62,7 @@ impl Resolver for Loopback {
 
 struct Context {
     client: Host,
-    signer: AwsLcSigner,
+    signer: CheckedSigner,
     registry: Arc<IsolatedRegistry>,
     claim: AccountClaim,
     tag: CorrelationToken,
@@ -98,9 +100,14 @@ impl Context {
                 .unwrap();
         }
         let connector = HttpsTransport::new(routes.clone(), Loopback, &[&fixture::root()]).unwrap();
-        let signer =
-            AwsLcSigner::new(EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap())
-                .unwrap();
+        let ledger = Arc::new(Mutex::new(Ledger::default()));
+        let signer = CheckedSigner {
+            key: AwsLcSigner::new(
+                EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap(),
+            )
+            .unwrap(),
+            ledger: ledger.clone(),
+        };
         let claim = AccountClaim::new(
             RegistryId::new([4; 16]).unwrap(),
             &scope,
@@ -116,7 +123,6 @@ impl Context {
             )
             .unwrap(),
         );
-        let ledger = Arc::new(Mutex::new(Ledger::default()));
         let peer = Peer {
             connector,
             port,
@@ -155,13 +161,7 @@ impl Context {
         }
     }
 
-    fn check<R>(
-        &self,
-        outcome: Outcome<R>,
-        step: &'static str,
-        status: u16,
-        effect: Certainty,
-    ) -> (R, Duration) {
+    fn check<R>(&self, outcome: Outcome<R>, purpose: Purpose) -> (R, Duration) {
         let result = outcome.unwrap_or_else(|e| {
             if let Some(attempt) = e.evidence.decisive_attempt() {
                 eprintln!(
@@ -178,25 +178,19 @@ impl Context {
                 }
             }
             panic!(
-                "{step} failed {:?} {:?} status {:?}",
+                "{purpose:?} failed {:?} {:?} status {:?}",
                 e.kind,
                 e.stage,
                 e.evidence.decisive_attempt().and_then(|r| r.status)
             )
         });
         let main = result.evidence.decisive_attempt().unwrap();
-        assert_eq!((main.status, main.effect), (Some(status), effect));
-        for row in &result.evidence.attempts {
-            assert!(
-                row.settled
-                    && row.dispatched()
-                    && row.handed_off()
-                    && row.headers_recorded
-                    && row.retry_of.is_none()
-            );
-            assert!(row.body_bytes.unwrap() <= row.body_grant.unwrap());
-            self.ledger.lock().unwrap().settle(row.purpose);
-        }
+        self.ledger.lock().unwrap().settle(
+            &result.evidence,
+            self.client.scope(),
+            purpose,
+            Stage::Validated,
+        );
         let wait = main
             .metadata
             .as_ref()
@@ -227,11 +221,10 @@ async fn session(port: u16, cases: &[Case]) {
     let directory = c
         .check(
             client.directory(&c.op(), client.scope().directory()).await,
-            "directory",
-            200,
-            Certainty::NotApplicable,
+            Purpose::Directory,
         )
         .0;
+    c.ledger.lock().unwrap().directory = Some(directory.clone());
     let eab = port == 14001;
     assert_eq!(directory.data().external_account_required(), eab);
     let consent =
@@ -251,18 +244,19 @@ async fn session(port: u16, cases: &[Case]) {
             client
                 .register_account(&c.op(), &pending, Registration::new().with_consent(consent))
                 .await,
-            "registration",
-            201,
-            Certainty::Confirmed,
+            Purpose::NewAccount,
         )
         .0;
-    let url = current.reference().reference().url();
+    let issuer = current.reference().reference();
+    let url = issuer.url();
     c.registry
         .record_confirmation(client.scope(), &c.claim, url)
         .unwrap();
     c.ledger.lock().unwrap().kid = Some(url.as_str().to_owned());
-    let account = Account::new(&identity, current.usable().unwrap());
-    fixture::save_issuer(port);
+    let confirmed = current.usable().unwrap();
+    let account = Account::new(&identity, confirmed);
+    let root = fixture::save_issuer(port);
+    let mut original: Option<history::Verified> = None;
     let mut previous = Vec::new();
     for case in cases {
         let profile = directory
@@ -272,30 +266,17 @@ async fn session(port: u16, cases: &[Case]) {
         let input =
             OrderInput::new(DnsNames::parse(case.names.iter().copied(), client.limits()).unwrap())
                 .with_profile(profile);
+        // RFC 9773 §5. Only the second same-account issue is a replacement.
+        let input = if case.id == 6 {
+            input.replacing(&original.as_ref().unwrap().binding.approve().unwrap())
+        } else {
+            input
+        };
         let (created, _) = c.check(
             client.new_order(&c.op(), &account, input).await,
-            "create",
-            201,
-            Certainty::Confirmed,
+            Purpose::NewOrder,
         );
-        let members = created
-            .authorizations()
-            .iter()
-            .map(|reference| reference.url().clone())
-            .collect::<Vec<_>>();
-        assert_eq!(members.len(), case.names.len());
-        assert_eq!(
-            created.observation().details().selected_profile(),
-            Some(case.profile)
-        );
-        if case.reuse {
-            assert!(!previous.is_empty() && members == previous);
-            assert_eq!(created.status(), &OrderStatus::Ready);
-        } else {
-            assert!(members.iter().all(|url| !previous.contains(url)));
-            assert_eq!(created.status(), &OrderStatus::Pending);
-        }
-        previous = members;
+        previous = case.check_members(&created, &previous);
         let validated = validate(&c, &account, &created, *case).await;
         assert_eq!(validated, !case.wrong);
         let current = poll_order(
@@ -309,8 +290,20 @@ async fn session(port: u16, cases: &[Case]) {
             },
         )
         .await;
-        if validated {
-            Box::pin(obtain(&c, &account, &current, *case)).await;
+        if !validated {
+            continue;
+        }
+        let primary = Box::pin(obtain(&c, &account, &current, *case)).await;
+        if matches!(case.id, 5 | 6) {
+            assert_eq!(port, 14002);
+            let issue = history::verify(&c, *case, primary, &root, issuer).await;
+            if case.id == 5 {
+                Box::pin(issue.renewal(&c, &directory)).await;
+                original = Some(issue);
+            } else {
+                let narrow = Account::new(&identity, confirmed.as_revocation_only());
+                Box::pin(original.as_ref().unwrap().supersede(&c, &issue, &narrow)).await;
+            }
         }
     }
     c.ledger.lock().unwrap().verify(cases);
@@ -326,6 +319,27 @@ struct Case {
 }
 
 impl Case {
+    fn check_members(self, created: &OrderSnapshot, previous: &[Target]) -> Vec<Target> {
+        let members = created
+            .authorizations()
+            .iter()
+            .map(|reference| reference.url().clone())
+            .collect::<Vec<_>>();
+        assert_eq!(members.len(), self.names.len());
+        assert_eq!(
+            created.observation().details().selected_profile(),
+            Some(self.profile)
+        );
+        if self.reuse {
+            assert!(!previous.is_empty() && members == previous);
+            assert_eq!(created.status(), &OrderStatus::Ready);
+        } else {
+            assert!(members.iter().all(|url| !previous.contains(url)));
+            assert_eq!(created.status(), &OrderStatus::Pending);
+        }
+        members
+    }
+
     fn csr(self) -> Vec<u8> {
         std::fs::read(format!("/work/requests/{}.der", self.id)).unwrap()
     }
@@ -379,9 +393,7 @@ async fn validate(c: &Context, account: &Active<'_>, order: &OrderSnapshot, case
         let auth = c
             .check(
                 client.read_authorization(&c.op(), account, reference).await,
-                "authorization",
-                200,
-                Certainty::NotApplicable,
+                Purpose::ReadAuthorization,
             )
             .0;
         let name = auth.observation().name();
@@ -412,9 +424,7 @@ async fn validate(c: &Context, account: &Active<'_>, order: &OrderSnapshot, case
     for approval in approvals {
         c.check(
             client.acknowledge(&c.op(), account, approval).await,
-            "acknowledgment",
-            200,
-            Certainty::Confirmed,
+            Purpose::Acknowledge,
         );
     }
     for reference in order.authorizations() {
@@ -422,9 +432,7 @@ async fn validate(c: &Context, account: &Active<'_>, order: &OrderSnapshot, case
         loop {
             let (response, delay) = c.check(
                 client.read_authorization(&c.op(), account, reference).await,
-                "authorization poll",
-                200,
-                Certainty::NotApplicable,
+                Purpose::ReadAuthorization,
             );
             match response.status() {
                 AuthorizationStatus::Valid if !case.wrong => break,
@@ -462,9 +470,7 @@ async fn poll_order(
             c.client
                 .read_order(&c.op(), account, order.reference())
                 .await,
-            "order poll",
-            200,
-            Certainty::NotApplicable,
+            Purpose::ReadOrder,
         );
         assert_eq!(response.identifiers(), order.identifiers());
         if response.status() == &expected {
@@ -479,17 +485,19 @@ async fn poll_order(
     }
 }
 
-async fn obtain(c: &Context, account: &Active<'_>, current: &OrderSnapshot, case: Case) {
+async fn obtain(c: &Context, account: &Active<'_>, current: &OrderSnapshot, case: Case) -> Primary {
     let client = &c.client;
     let (result, delay) = c.check(
         client
             .finalize_csr(&c.op(), account, &current.ready().unwrap(), &case.csr())
             .await,
-        "finalize",
-        200,
-        Certainty::Confirmed,
+        Purpose::Finalize,
     );
     let valid = match result.status() {
+        // Even a synchronous replacement must supply a terminal read with the same echo.
+        OrderStatus::Valid if case.id == 6 => {
+            poll_order(c, account, result, OrderStatus::Valid).await
+        }
         OrderStatus::Valid => result,
         OrderStatus::Processing => {
             pause(Instant::now().checked_add(WAIT).unwrap(), delay).await;
@@ -536,10 +544,12 @@ async fn obtain(c: &Context, account: &Active<'_>, current: &OrderSnapshot, case
             head.info().media_type(),
             certwright::MediaType::PebblePemChain
         );
-        for attempt in &failure.evidence.attempts {
-            assert!(attempt.dispatched() && attempt.settled);
-            c.ledger.lock().unwrap().settle(attempt.purpose);
-        }
+        c.ledger.lock().unwrap().settle(
+            &failure.evidence,
+            client.scope(),
+            Purpose::Download,
+            Stage::Headers,
+        );
     }
     let primary = c
         .check(
@@ -552,18 +562,23 @@ async fn obtain(c: &Context, account: &Active<'_>, current: &OrderSnapshot, case
                     &grant,
                 )
                 .await,
-            "primary",
-            200,
-            Certainty::NotApplicable,
+            Purpose::Download,
         )
         .0;
     assert_eq!(primary.source(), valid.certificate().unwrap().url());
     assert_eq!(primary.media_type(), certwright::MediaType::PebblePemChain);
     assert_eq!(primary.certificates().count(), 2);
+    assert_eq!(primary.budget().issuance(), grant.issuance());
+    assert_eq!(primary.order().url(), valid.reference().url());
+    assert_eq!(
+        primary.order().intent().creation(),
+        valid.reference().intent().creation()
+    );
     std::fs::write(format!("/work/evidence/{}.pem", case.id), primary.pem()).unwrap();
     for (index, der) in primary.certificates().enumerate() {
         std::fs::write(format!("/work/evidence/{}-{index}.der", case.id), der).unwrap();
     }
+    primary
 }
 
 #[test]
