@@ -15,6 +15,15 @@
 //! feature supplies local account signing, public key validation, SHA-256 and scoped HS256.
 //! The caller owns key custody and all provisioning. No provider is installed globally.
 //!
+//! Use [`AccountIdentity`] with [`Client::lookup_account`] to locate an existing account.
+//! Only [`Client::register_account`] requests registration. Supply [`TermsConsent`] for
+//! advertised terms and an [`EabHandle`] when required. An explicit [`ContactUpdate`]
+//! cannot grant agreement. Record the account URL and its role before the next use.
+//!
+//! After a lost registration, preserve [`Evidence::provisional_account`] for comparison.
+//! A lookup miss cannot justify replay. Before using a stored [`AccountRecord`], check its
+//! authenticity and freshness, then use [`Client::resume_account`] and [`Client::read_account`].
+//!
 //! The API is under development. All network and persistence capabilities are explicit.
 
 mod account;

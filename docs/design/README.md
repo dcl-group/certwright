@@ -3,9 +3,11 @@
 **Development preview.** This document specifies the full target behavior. The implemented
 [directory operation](../../dev/certwright/examples/directory.rs) exercises the exchange boundary.
 The [local APIs](../../dev/certwright/README.md#local-cryptography) validate names, keys and
-caller-signed requests. A private executor and [loopback peer](../../dev/mock/README.md) exercise
-ES256, EAB and replay protection. Account, order and certificate operations are design contracts.
-Names may change before the consumer gates pass. Consult the
+caller-signed requests. The [account example](../../dev/certwright/examples/account/main.rs)
+exercises explicit registration, original-key lookup and refresh after a local record check.
+[Public client tests](../../dev/certwright/tests/accounts.rs) also cover contacts, EAB, consent and
+account eligibility with the [independent peer](../../dev/mock/README.md). Order and certificate
+operations remain design contracts. Names may change before the consumer gates pass. Consult the
 [verification records](../verification/README.md) for tested scope.
 
 ## 1. Scope and ownership

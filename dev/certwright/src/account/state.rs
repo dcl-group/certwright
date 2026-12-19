@@ -92,6 +92,23 @@ impl Confirmed {
 
 /// A complete observation of an account. It may describe an inactive account, an
 /// unproven external association or an unconfirmed contact update.
+///
+/// Commit a usable binding to the same isolated inventory before using its account URL.
+/// A shared store must additionally serialize this commitment with registration and policy.
+///
+/// ```
+/// use certwright::{AccountSnapshot, Confirmed, IsolatedRegistry, RegistryError};
+///
+/// fn activate<'a>(
+///     inventory: &IsolatedRegistry,
+///     observation: &'a AccountSnapshot,
+/// ) -> Result<Option<&'a Confirmed>, RegistryError> {
+///     let Some(active) = observation.usable() else { return Ok(None) };
+///     let account = active.as_unconfirmed().reference();
+///     inventory.record_confirmation(account.scope(), account.claim(), account.url())?;
+///     Ok(Some(active))
+/// }
+/// ```
 pub struct AccountSnapshot {
     pub(super) origin: AccountOrigin,
     pub(super) status: AccountStatus,

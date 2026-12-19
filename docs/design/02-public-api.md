@@ -9,9 +9,13 @@ adapter. `cached_directory` reads the last accepted snapshot without a request. 
 standalone `FailureKind` on local failure. The category and the operation-level `Failure` implement
 `std::error::Error` with bounded messages. [Provider attachment](#21-construction),
 [key roles](05-crypto-jose.md#53-excluding-account-keys-from-certificates), checked DNS sets and
-caller-signed CSR parsing are available locally. The
-[signed executor](05-crypto-jose.md#implementation-boundary) is private. The
-[appendix](api-contract.rs) and operation table describe the target API.
+caller-signed CSR parsing are available locally. Use `select_profile` on a directory observation to
+bind an explicit name. The [account operations](../../dev/certwright/src/account/operations.rs)
+expose lookup, explicit registration, refresh and contact changes through the private
+[signed executor](05-crypto-jose.md#implementation-boundary). Local operations include
+`resume_account` and an [account record](10-recovery.md#resume-v1) codec. The
+[appendix](api-contract.rs) and operation table also describe future APIs. Public operations for
+orders, authorization, issuance, renewal and revocation remain open.
 
 For the current contracts, see the [observer](../../dev/certwright/src/exchange/authority.rs) and
 [transport](../../dev/certwright/src/transport.rs). The observer issues one allocation per request.
@@ -32,11 +36,12 @@ resulting `Client<T, O, C, K>` keeps the same configuration, budget, directory s
 domain. Borrow the attached adapter with `client.crypto()` for local checks and the active ceilings
 with `client.limits()`. Attaching a provider conveys no account authority.
 
-The [compile-checked appendix](api-contract.rs) specifies required arguments, ownership, adapter
-boundaries and return paths. Its opaque types stand for validated values. The Operations trait
-groups proposed inherent methods for type checking. Consumers will not implement that trait. The
-appendix is outside the crate. Public extensible enums are non-exhaustive. Fallible operations use
-Result. Forbid unsafe code and panicking library paths.
+The [compile-checked appendix](api-contract.rs) illustrates required arguments, ownership, adapter
+boundaries and return paths for the target design. Its fields show the expected information. Use the
+actual crate's accessors, constructors and method signatures when writing an application. The
+Operations trait groups proposed inherent methods for type checking. Consumers will not implement
+that trait. The appendix is outside the crate. Public extensible enums are non-exhaustive. Fallible
+operations use Result. Forbid unsafe code and panicking library paths.
 
 Use a checked limits builder with the [ceilings in section 4.3](04-transport.md#43-bounds) and
 explicit finite connect and exchange timeouts. Reject inconsistent, overflowing or excessive
@@ -121,6 +126,16 @@ one [authoritative ledger](08-certificates.md#83-collection-budget). Copying a r
 copies spending rights.
 
 ## 2.3 Consumer walkthroughs
+
+**Run the account lifecycle today.** The
+[offline example](../../dev/certwright/examples/account/main.rs) interrupts a 201 after the location
+arrives. It supplies explicit consent and keeps the original key in memory. It uses a second
+operation ID to look up that same key with the comparison-only location. A complete matching hit
+permits the application to call `record_confirmation`. It then projects an account record, rechecks
+it against independent coordinates and performs a separately admitted read. The
+[contact tests](../../dev/certwright/tests/accounts/contacts.rs) show the difference between
+explicit clearing, a missing echo and a changed echo. The remaining walkthroughs describe the
+intended issuance interfaces.
 
 **One-shot program.** Supply explicit roots, an in-memory observer and a registry that excludes the
 account key from certificate requests. Use only a fresh isolated inventory. The volatile observer

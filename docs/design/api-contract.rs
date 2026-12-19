@@ -1,5 +1,5 @@
 //! Compile-only target design for section 2, including future signed operations.
-//! See the crate's rustdoc and directory example for the current executable API.
+//! See the crate's rustdoc and directory and account examples for the current executable API.
 //! Opaque stand-ins omit layout, accessors and constructors. No request can be sent here.
 #![forbid(unsafe_code)]
 
@@ -20,6 +20,7 @@ opaque!(
     AdapterError,
     Problem,
     AttemptPurpose,
+    Receipt,
     ReceiptMetadata,
     ProductVersion,
     RetryAdvice,
@@ -32,13 +33,21 @@ opaque!(
     ProvisionalAccountLocation,
     AccountStatus,
     ListingCapability,
-    AccountLookup,
+    Target,
+    Method,
+    PinEvidence,
+    RejectionEvidence,
+    TermsConsent,
+    OperatorAction,
+    RecordVersion,
+    AccountRecord,
     Registration,
     AccountKey,
     Signature,
     PublicKey,
     EabHandle,
-    Contacts,
+    ContactUpdate,
+    ObservedContacts,
     OrderInput,
     OrderReference,
     OrderSnapshot,
@@ -157,13 +166,21 @@ pub enum Certainty {
 pub struct AttemptSummary {
     pub id: AttemptId,
     pub parent: Option<AttemptId>,
+    pub retry_of: Option<AttemptId>,
+    pub method: Method,
     pub purpose: AttemptPurpose,
+    pub pin: Option<PinEvidence>,
     pub stage: Stage,
     pub status: Option<u16>,
-    pub metadata: Option<ReceiptMetadata>,
+    pub metadata: Option<Receipt>,
     pub problem: Option<Arc<Problem>>,
     pub effect: Certainty,
-    pub rejection: Option<Rejection>,
+    pub rejection: Option<RejectionEvidence>,
+    pub operator_action: Option<OperatorAction>,
+    pub headers_recorded: bool,
+    pub body_limit_recorded: bool,
+    pub settled: bool,
+    pub body_bytes: Option<usize>,
 }
 
 pub struct Evidence {
@@ -186,7 +203,7 @@ pub struct Failure {
     pub stage: Stage,
     pub effect: Certainty,
     pub problem: Option<Arc<Problem>>,
-    pub evidence: Evidence,
+    pub evidence: Box<Evidence>,
 }
 
 // Omit the caller's data, raw source, remote problem and sensitive references.
@@ -218,7 +235,7 @@ pub enum AccountOrigin {
     Existing,
     Read,
     Updated,
-    /// The observed account is valid, but the attempted change remains unconfirmed.
+    /// The observation is complete. Its status and the attempted change are separate facts.
     UpdateUnconfirmed(ContactDiscrepancy),
 }
 
@@ -256,11 +273,29 @@ impl Confirmed {
     }
 }
 
+/// Only a settled parent with the required matching 400 problem establishes absence.
+#[non_exhaustive]
+pub enum AccountLookup {
+    Found(Box<AccountSnapshot>),
+    Absent,
+}
+
+impl std::fmt::Debug for AccountLookup {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Found(_) => "Found",
+            Self::Absent => "Absent",
+        })
+    }
+}
+
+/// Information available through accessors. Live confirmation is rechecked on use.
 pub struct AccountSnapshot {
     pub origin: AccountOrigin,
     pub status: AccountStatus,
     /// Exactly the observed contacts. None and a present empty list are distinct.
-    pub contacts: Option<Contacts>,
+    pub contacts: Option<ObservedContacts>,
+    pub observed_at: SystemTime,
     pub listing: ListingCapability,
     pub reference: Unconfirmed,
     pub usable: Option<Confirmed>,
@@ -435,8 +470,8 @@ pub enum AccountRole {
     /// A known imported account key without a trusted URL. Lookup only.
     UnlocatedExisting,
     Pending,
-    Active(AccountReference),
-    Retired(AccountReference),
+    Active(Target),
+    Retired(Target),
 }
 
 impl std::fmt::Debug for AccountRole {
@@ -763,10 +798,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
 }
 
 pub struct Account<'a, S: Signer, R: Registry, State = Confirmed> {
-    pub directory: &'a DirectorySnapshot,
-    pub signer: &'a S,
-    pub registry: &'a R,
-    pub binding: &'a State,
+    pub identity: &'a AccountIdentity<'a, S, R>,
+    pub state: &'a State,
 }
 
 /// An account lookup needs the inventory and stable claim, with no EAB or consent input.
@@ -775,11 +808,14 @@ pub struct AccountIdentity<'a, S: Signer, R: Registry> {
     pub signer: &'a S,
     pub registry: &'a R,
     pub claim: &'a AccountClaim,
+    /// When present, only original-key lookup is permitted.
+    pub provisional: Option<&'a ProvisionalAccountLocation>,
+    pub require_external_association: bool,
 }
 
 /// The key is already in caller custody. Registration obtains a fresh attempt pin.
 pub struct PendingAccount<'a, S: Signer, R: Registry> {
-    pub identity: AccountIdentity<'a, S, R>,
+    pub identity: &'a AccountIdentity<'a, S, R>,
     pub eab: Option<&'a EabHandle>,
 }
 
@@ -815,6 +851,12 @@ pub trait Operations {
         pending: &PendingAccount<'_, impl Signer, impl Registry>,
         input: Registration,
     ) -> impl Future<Output = Outcome<AccountSnapshot>> + Send;
+    /// Local confirmation after a new observation. Never submits agreement or retries.
+    fn confirm_operator_action(
+        &self,
+        action: &OperatorAction,
+        consent: &TermsConsent,
+    ) -> Result<(), FailureKind>;
     fn resume_account(
         &self,
         op: &OperationContext<'_>,
@@ -837,7 +879,7 @@ pub trait Operations {
         &self,
         op: &OperationContext<'_>,
         account: &Account<'_, impl Signer, impl Registry>,
-        contacts: Contacts,
+        update: ContactUpdate,
     ) -> impl Future<Output = Outcome<AccountSnapshot>> + Send;
     fn new_order(
         &self,

@@ -5,9 +5,10 @@ scripted peer do not establish interoperability with a provider.
 
 | Surface                                                  | Wire baseline                                                                                                                                                                                          | Client evidence                                       |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| Account registration and maintenance                     | [RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3) with ES256 accounts and optional HS256 EAB                                                                                         | [Scripted TLS peer](dev/certwright/tests/accounts.rs) |
 | DNS-01 and certificate revocation by the issuing account | [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and optional HS256 External Account Binding (EAB)                                                                               | Untested                                              |
 | ACME Renewal Information (ARI)                           | [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773), AKI and serial content octets                                                                                                                      | Untested                                              |
-| Profiles                                                 | [ACME Profiles 03](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03), exact advertised names                                                                                          | Untested                                              |
+| Profiles                                                 | [ACME Profiles 03](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03), exact advertised names                                                                                          | Local selection only                                  |
 | ML-DSA leaf CSR                                          | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), caller-signed DER                                                                                                                                  | [Local checks](TESTING.md#fresh-certificate-requests) |
 | Extended paths                                           | [MTC 09](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09), [TAI 08](https://datatracker.ietf.org/doc/html/draft-ietf-tls-trust-anchor-ids-08), strict PEM with properties | Untested                                              |
 
@@ -28,6 +29,14 @@ those exchanges. The [fixed vectors](docs/vectors/README.md) and
 [fresh envelope checks](dev/scripts/jws_reference.mjs) use a separate verification path. The
 [signing record](docs/verification/phase-3.md#implementation-measurements) identifies the tested
 source, toolchains and package contents.
+
+[Account tests](dev/certwright/tests/accounts.rs) distinguish a verified new external binding from
+an existing account. A lookup miss after a lost registration cannot safely authorize another
+creation. The [worker tests](dev/certwright/tests/account_recovery.rs) model delayed acceptance and
+conflict under a surviving supervisor. The contact profile requires one mailbox per outgoing URI.
+Empty-array removal requires prior provider-specific approval. Neither mail delivery nor provider
+behavior is established. [Profile selection](dev/certwright/tests/approval.rs) checks advertised
+names and withdrawal locally. An order echo still requires an issuance test.
 
 The [PKCS #10 consumer](dev/scripts/csr_interop.rs) compares fresh OpenSSL requests for both EC
 curves and all three ML-DSA parameter sets. OpenSSL checks the signature. The client checks its

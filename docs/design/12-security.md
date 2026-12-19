@@ -2,9 +2,11 @@
 
 This model covers discovery and signed operations. See the [design overview](README.md) for the
 current implementation scope. The [signing checks](../verification/phase-3.md#scope) cover local key
-validation, private ES256 signing, EAB and replay protection with the isolated test peer. These
-checks do not qualify public account operations, order recovery or certificate verification. Each
-needs its own [verification record](../verification/README.md). The caller owns account custody and
+validation, ES256 signing, EAB and replay protection. The
+[account tests](../../dev/certwright/tests/accounts.rs) exercise the public methods. The
+[worker suite](../../dev/certwright/tests/account_recovery.rs) checks the effect of worker loss with
+a surviving supervisor. Separate [verification records](../verification/README.md) govern order
+recovery, durable stores and certificate verification. The caller owns account custody and
 authorization.
 
 ## 12.1 Assets and assumptions

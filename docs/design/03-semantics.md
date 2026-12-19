@@ -21,32 +21,36 @@ An authorization may be reused across orders. Keep the parent association on the
 operation. Never derive membership by matching a DNS name. Validate bindings before calling a
 signer. The current policy must also authorize resolution and connection.
 
-Handles have private constructors. An owned snapshot records what the CA said at a particular time.
-Reading an updated snapshot leaves earlier ones intact. A stale snapshot cannot override a newer
-application generation. A provisional location permits reconciliation only. A provisional order
-allows an admitted order read. A provisional account location is a comparison value for a lookup
-with the original key. Evidence exposes these as separate types. A provisional account cannot be
-converted to an account binding or used as a signing target.
+The client alone issues live confirmations. The caller can construct a trusted reference for refresh
+after [checking its store](10-recovery.md#resume-v1). An owned snapshot records what the CA said at
+a particular time. Reading an updated snapshot leaves earlier data intact. A later
+[inactive or conflicting result](16-decisions.md#1612-account-confirmation-lifetime) can withdraw
+permission to act on an earlier observation. A stale snapshot cannot override a newer application
+generation. A provisional location permits reconciliation only. A provisional order allows an
+admitted order read. A provisional account location is a comparison value for a lookup with the
+original key. Evidence exposes these as separate types. A provisional account cannot be converted to
+an account binding or used as a signing target.
 
 ## 3.2 Result contract
 
-Every Client operation returns a typed value or failure with its operation ID and caller correlation
-token. The observer sees every exchange including auxiliary attempts. The result names the decisive
-attempt and exposes its available metadata. Success and failure both carry the
-[same evidence type](api-contract.rs). Keep an ordered summary for every allocated attempt,
-including deferred and unsent attempts, parent IDs for auxiliary work, separate stages, status when
-received, observer results, definitive rejections and the final decision. Preserve allocation order
-even when a child is dispatched before its parent. Record the HTTP method and distinguish `parent`
-on an unsigned nonce acquisition from `retry_of` on a signed successor. On attempts requiring a pin,
-keep the registry ID, any confirmed pin ID and the acknowledged release kind. A missing pin ID can
-conceal a lost reservation reply. A local refusal has no fabricated HTTP status. For accepted heads,
-metadata includes observed time, purpose, scope reference, operation, attempt, status, media type,
-safe validated links and location, retry advice and bounded diagnostics. Access to sensitive fields
-must be explicit. In the implemented API, `ReceiptMetadata::scope` preserves the provider,
-generation and directory through body failures. Keep it together with the purpose and attempt ID in
-`AttemptSummary` and the operation ID in `Evidence`. A
-[framing refusal](04-transport.md#framing-and-recovery) exposes only bounded status and hold
-evidence with local attempt metadata.
+Each ACME operation and local `resume_account` call returns a typed value or failure with its
+operation ID and caller correlation token. Local constructors and configuration checks such as
+`confirm_operator_action` have no operation context. The observer sees every exchange including
+auxiliary attempts. The result names the decisive attempt and exposes its available metadata.
+Success and failure both carry the [same evidence type](api-contract.rs). Keep an ordered summary
+for every allocated attempt, including deferred and unsent attempts, parent IDs for auxiliary work,
+separate stages, status when received, observer results, definitive rejections and the final
+decision. Preserve allocation order even when a child is dispatched before its parent. Record the
+HTTP method and distinguish `parent` on an unsigned nonce acquisition from `retry_of` on a signed
+successor. On attempts requiring a pin, keep the registry ID, any confirmed pin ID and the
+acknowledged release kind. A missing pin ID can conceal a lost reservation reply. A local refusal
+has no fabricated HTTP status. For accepted heads, metadata includes observed time, purpose, scope
+reference, operation, attempt, status, media type, safe validated links and location, retry advice
+and bounded diagnostics. Access to sensitive fields must be explicit. In the implemented API,
+`ReceiptMetadata::scope` preserves the provider, generation and directory through body failures.
+Keep it together with the purpose and attempt ID in `AttemptSummary` and the operation ID in
+`Evidence`. A [framing refusal](04-transport.md#framing-and-recovery) exposes only bounded status
+and hold evidence with local attempt metadata.
 
 Report the error category, last observed stage and certainty of the mutation independently. A nonce
 fetch can have an HTTP response while the intended order was never sent. A complete 201 whose

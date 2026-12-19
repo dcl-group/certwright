@@ -54,7 +54,7 @@ permits when the revision changes. An unchanged map preserves only unexpired non
 policy and other capabilities separately. An endpoint revision is distinct from a resource's
 snapshot revision.
 
-The read-only client orders refreshes by a checked sequence reserved at entry. It publishes only
+The client orders directory refreshes by a checked sequence reserved at entry. It publishes only
 after validation, acknowledged settlement and a final stop check. Cancellation during settlement
 leaves the validated stage and debit in evidence. It cannot replace the cache. Only a separate
 caller-authorized refresh can issue another request. Compare the three mandatory endpoints and the
