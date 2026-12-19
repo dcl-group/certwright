@@ -350,6 +350,7 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
         | Run::ReconcileProcessing
         | Run::PrimaryHead
         | Run::PrimaryDecoded
+        | Run::PrimarySettled
         | Run::PrimaryResume => {
             let reply = result.unwrap();
             let row = completed(&reply.evidence, x, Certainty::NotApplicable);

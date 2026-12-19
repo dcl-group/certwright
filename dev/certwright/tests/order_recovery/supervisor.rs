@@ -155,7 +155,12 @@ impl Supervisor {
         if run.primary() {
             if run == Run::PrimaryResume {
                 assert!(!self.ledger.allocate(channel, FETCH));
-                assert!(!self.ledger.prepare(channel, here(Call::Download)));
+                channel.expect(Fact::ProbeDownload);
+                let probe = !self.ledger.settled(FETCH);
+                channel.reply(probe);
+                if probe {
+                    assert!(!self.ledger.prepare(channel, here(Call::Download)));
+                }
             } else {
                 let grant = primary::Collection::open(channel, &self.ledger, read);
                 assert!(self.ledger.collection.replace(grant).is_none());
@@ -328,10 +333,22 @@ impl Supervisor {
         let bytes = (!(x == CREATION && run == Run::Truncated)).then_some(event.body_bytes);
         let fact = Fact::Settle(x, effect, bytes, failure, FinalizeRetry::NoReservation);
         if x.1 == Call::Download {
-            assert_eq!(run, Run::PrimaryDecoded);
-            // The worker has parsed the complete primary. Commit neither bytes nor refund.
+            // Both cuts reach a complete, validated candidate. Only one acknowledges cost.
             channel.expect(fact);
             primary::check_digest(channel, &self.peer);
+            if run == Run::PrimarySettled {
+                self.ledger
+                    .collection
+                    .as_mut()
+                    .unwrap()
+                    .settle(event.body_bytes);
+                self.ledger.facts.push(fact);
+                channel.reply(true);
+                channel.expect(Fact::Artifact(x));
+                channel.check(primary::pem(&self.peer).as_bytes());
+            } else {
+                assert_eq!(run, Run::PrimaryDecoded);
+            }
         } else {
             self.ledger.commit(channel, fact);
         }
@@ -546,18 +563,24 @@ impl Supervisor {
         self.assert_current(Exchange(2, Call::Read));
         assert_eq!(self.status(FETCH), Some(200));
         assert!(self.ledger.facts.contains(&Fact::Debit(FETCH, GRANT)));
-        assert!(!self.ledger.settled(FETCH));
+        let settled = self.ledger.settled(FETCH);
+        assert_eq!(settled, cut == Run::PrimarySettled);
+        assert!(!self.ledger.facts.contains(&Fact::Artifact(FETCH)));
         let before = self.peer.journal();
         let collection = self.ledger.collection.as_mut().unwrap();
-        collection.forfeit(&self.ledger.bindings);
+        collection.reconcile(
+            &self.ledger.bindings,
+            settled.then(|| primary::pem(&self.peer).len()),
+        );
         assert_eq!(self.peer.journal(), before);
         self.run(Run::PrimaryResume);
         self.assert_current(Exchange(3, Call::Read));
         self.ledger.assert_owner(SUBMISSION);
-        assert!(
+        assert_eq!(
             self.ledger
                 .facts
-                .contains(&Fact::Fenced(Exchange(3, Call::Download)))
+                .contains(&Fact::Fenced(Exchange(3, Call::Download))),
+            !settled
         );
         assert_eq!(self.workers, 3);
     }

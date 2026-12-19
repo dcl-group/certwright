@@ -200,6 +200,7 @@ enum Run {
     Reapprove,
     PrimaryHead,
     PrimaryDecoded,
+    PrimarySettled,
     PrimaryResume,
 }
 
@@ -249,7 +250,7 @@ impl Run {
     fn primary(self) -> bool {
         matches!(
             self,
-            Self::PrimaryHead | Self::PrimaryDecoded | Self::PrimaryResume
+            Self::PrimaryHead | Self::PrimaryDecoded | Self::PrimarySettled | Self::PrimaryResume
         )
     }
 
@@ -301,7 +302,11 @@ impl Run {
             || (self.bad_nonce() && !matches!(self, Self::Retry | Self::Volatile))
             || matches!(
                 self,
-                Self::Truncated | Self::Missing | Self::Conflict | Self::PrimaryDecoded
+                Self::Truncated
+                    | Self::Missing
+                    | Self::Conflict
+                    | Self::PrimaryDecoded
+                    | Self::PrimarySettled
             )
     }
 }
@@ -344,6 +349,8 @@ enum Fact {
     Save(Exchange, u64),
     Certificate(Exchange),
     Budget(Exchange),
+    Artifact(Exchange),
+    ProbeDownload,
     Authorization(Exchange, bool),
     Challenge(Exchange, bool),
     Propagation(Exchange),

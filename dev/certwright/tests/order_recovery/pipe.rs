@@ -87,6 +87,7 @@ pub(super) fn start() -> Startup {
         Run::Reapprove,
         Run::PrimaryHead,
         Run::PrimaryDecoded,
+        Run::PrimarySettled,
         Run::PrimaryResume,
     ]
     .into_iter()

@@ -87,7 +87,8 @@ pub(super) async fn fetch(
     let b = &store.bindings;
     let certificate = order.certificate().unwrap();
     if store.run == Run::PrimaryResume {
-        // The original operation is already allocated. A new ID cannot restore the spent grant.
+        // The original operation is already allocated. A separate caller decision
+        // controls the new-ID probe, even if a measured settlement left credit.
         let original = client
             .download(
                 &store.op(client, FETCH),
@@ -103,6 +104,9 @@ pub(super) async fn fetch(
             FailureKind::PolicyDenied,
             Certainty::NotApplicable,
         );
+        if !pipe::ask(Fact::ProbeDownload, &[]) {
+            return;
+        }
     } else {
         let read = Exchange(store.worker, Call::Read);
         let parent = OrderRecord::from_observation(
@@ -119,7 +123,7 @@ pub(super) async fn fetch(
         ));
     }
     let x = Exchange(store.worker, Call::Download);
-    let error = client
+    let result = client
         .download(
             &store.op(client, x),
             active,
@@ -127,8 +131,17 @@ pub(super) async fn fetch(
             &Formats::PemChain,
             &budget(b),
         )
-        .await
-        .unwrap_err();
+        .await;
+    if store.run == Run::PrimarySettled {
+        let received = result.unwrap();
+        let row = worker::completed(&received.evidence, x, Certainty::NotApplicable);
+        assert_eq!(received.value.observed_by(), x.observation());
+        assert_eq!(row.body_bytes, Some(received.value.pem().len()));
+        // The application receives the bytes, but its artifact transaction never commits.
+        pipe::ask(Fact::Artifact(x), &[received.value.pem()]);
+        panic!("unexpected artifact acknowledgment");
+    }
+    let error = result.unwrap_err();
     assert_eq!(store.run, Run::PrimaryResume);
     worker::refused(&error, x, Certainty::NotApplicable);
     let row = error.evidence.decisive_attempt().unwrap();
@@ -220,84 +233,99 @@ impl Collection {
         assert!(self.debit.replace(debit).is_none());
     }
 
-    // Restore the last committed reservation after worker loss, then forfeit it.
-    // The complete body in an uncommitted callback cannot prove a refund.
-    pub fn forfeit(&mut self, b: &Bindings) {
+    pub fn settle(&mut self, bytes: usize) {
         let debit = self.debit.as_mut().unwrap();
         assert_eq!(debit.charge, CollectionCharge::Reserved);
-        for (revision, charge, held, spent, open) in [
-            (1, CollectionCharge::Reserved, GRANT, 0, 1),
-            (2, CollectionCharge::Forfeited, 0, GRANT, 0),
-        ] {
-            if charge == CollectionCharge::Forfeited {
-                debit.charge = charge;
-            }
-            let row = CollectionDispatch {
-                id: FETCH.observation(),
-                operation: FETCH.operation(),
-                attempt_limit: BUDGET,
-                account: &b.account,
-                certificate: self.parent.version(),
-                collection: self.grant.collection(),
-                method: Method::Post,
-                purpose: Purpose::Download,
-                target: &b.target(PATH),
-                reserved: GRANT,
-                charge,
-                primary: None,
-            };
-            let snapshot = CollectionSnapshot {
-                budget: self.grant,
-                formats: Formats::PemChain,
-                ledger: version(56, revision),
-                journal: journal_id(),
-                nonce: None,
-                attempts: &[row],
-                debits: &[*debit],
-                artifact: None,
-                body: None,
-            };
-            let id = RecordVersion::new(self.grant.collection(), revision);
-            let record = CollectionRecord::new(
-                id,
-                &self.parent,
-                &snapshot,
-                self.parent.observed_at(),
-                &b.routing,
-                &b.limits,
-                &AwsLcCrypto,
-            )
-            .unwrap();
-            let saved = CollectionRecord::decode(
-                record.encode().unwrap().as_bytes(),
-                id,
-                &self.parent,
-                &snapshot,
-                &b.routing,
-                &b.limits,
-                &AwsLcCrypto,
-            )
-            .unwrap();
-            assert_eq!(saved.budget(), &self.grant);
-            assert_eq!(saved.target(), Some(debit.target));
-            assert_eq!(saved.attempts_used(), 1);
-            assert_eq!(
-                (
-                    saved.reserved_bytes(),
-                    saved.spent_bytes(),
-                    saved.outstanding()
-                ),
-                (held, spent, open)
-            );
-            assert!(saved.primary().is_none());
+        assert!(bytes > 0 && bytes < debit.reserved);
+        debit.charge = CollectionCharge::Settled(bytes);
+    }
+
+    // A completed callback proves the byte count alone. Without it, preserve
+    // the original reservation until the supervisor forfeits the entire allowance.
+    pub fn reconcile(&mut self, b: &Bindings, measured: Option<usize>) {
+        if let Some(bytes) = measured {
+            self.check(b, 2, CollectionCharge::Settled(bytes), (0, bytes, 0));
+        } else {
+            self.check(b, 1, CollectionCharge::Reserved, (GRANT, 0, 1));
+            self.debit.as_mut().unwrap().charge = CollectionCharge::Forfeited;
+            self.check(b, 2, CollectionCharge::Forfeited, (0, GRANT, 0));
         }
+    }
+
+    fn check(
+        &self,
+        b: &Bindings,
+        revision: u64,
+        charge: CollectionCharge,
+        totals: (usize, usize, u32),
+    ) {
+        let debit = self.debit.unwrap();
+        assert_eq!(debit.charge, charge);
+        let row = CollectionDispatch {
+            id: FETCH.observation(),
+            operation: FETCH.operation(),
+            attempt_limit: BUDGET,
+            account: &b.account,
+            certificate: self.parent.version(),
+            collection: self.grant.collection(),
+            method: Method::Post,
+            purpose: Purpose::Download,
+            target: &b.target(PATH),
+            reserved: GRANT,
+            charge,
+            primary: None,
+        };
+        let snapshot = CollectionSnapshot {
+            budget: self.grant,
+            formats: Formats::PemChain,
+            ledger: version(56, revision),
+            journal: journal_id(),
+            nonce: None,
+            attempts: &[row],
+            debits: &[debit],
+            artifact: None,
+            body: None,
+        };
+        let id = RecordVersion::new(self.grant.collection(), revision);
+        let record = CollectionRecord::new(
+            id,
+            &self.parent,
+            &snapshot,
+            self.parent.observed_at(),
+            &b.routing,
+            &b.limits,
+            &AwsLcCrypto,
+        )
+        .unwrap();
+        let saved = CollectionRecord::decode(
+            record.encode().unwrap().as_bytes(),
+            id,
+            &self.parent,
+            &snapshot,
+            &b.routing,
+            &b.limits,
+            &AwsLcCrypto,
+        )
+        .unwrap();
+        assert_eq!(saved.budget(), &self.grant);
+        assert_eq!(saved.target(), Some(debit.target));
+        assert_eq!(saved.attempts_used(), 1);
+        assert_eq!(
+            (
+                saved.reserved_bytes(),
+                saved.spent_bytes(),
+                saved.outstanding()
+            ),
+            totals
+        );
+        assert!(saved.primary().is_none());
     }
 }
 
 #[test]
 fn worker_loss_before_primary_commit_keeps_the_download_charge_without_a_candidate() {
     for version in VERSIONS {
-        for cut in [Run::PrimaryHead, Run::PrimaryDecoded] {
+        for cut in [Run::PrimaryHead, Run::PrimaryDecoded, Run::PrimarySettled] {
             let mut host = Supervisor::new(version);
             host.recover_primary(cut);
             host.finish_at(
@@ -313,8 +341,12 @@ fn worker_loss_before_primary_commit_keeps_the_download_charge_without_a_candida
                     ],
                     requests: 14,
                     effects: 2,
-                    refused: 3,
-                    unsettled: &[Call::Submit, Call::Download],
+                    refused: if cut == Run::PrimarySettled { 2 } else { 3 },
+                    unsettled: if cut == Run::PrimarySettled {
+                        &[Call::Submit]
+                    } else {
+                        &[Call::Submit, Call::Download]
+                    },
                 },
                 Some(cut),
             );
