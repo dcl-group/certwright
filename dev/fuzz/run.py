@@ -1,6 +1,7 @@
 """Build the isolated targets and run reproducible, offline libFuzzer campaigns."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -11,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VECTORS = HERE.parents[1] / "docs" / "vectors"
-TARGETS = ("url", "json", "link", "retry", "framing", "account")
+TARGETS = ("url", "json", "link", "retry", "framing", "account", "csr")
 ENV = {
     **os.environ,
     "CARGO_NET_OFFLINE": "true",
@@ -247,6 +248,27 @@ def account_contexts():
         yield json.dumps(record).encode().ljust(size)
 
 
+def csr_contexts():
+    """RFC 2986 §4, RFC 8555 §7.4 and design §4.3. Reuse the public P-384 fixture."""
+
+    def decode(text):
+        return base64.b64decode(
+            text + "=" * (-len(text) % 4), altchars=b"-_", validate=True
+        )
+
+    source = json.loads((VECTORS / "flow.json").read_bytes())
+    payload = json.loads(decode(source["requests"]["finalize"]["payload"]))
+    request = decode(payload["csr"])
+    if hashlib.sha256(request).digest() != decode(source["csrDigest"]):
+        raise SystemExit("Unexpected request fixture digest")
+    yield request
+    # X.690 §8.19.4. Cover both root transitions and the base-128 width change.
+    for number in (39, 40, 79, 80, 119, 120, 127, 128, 1079):
+        yield number.to_bytes(2, "big")
+    for size in (524287, 524288, 524289):
+        yield request.ljust(size, b"\x00")
+
+
 def seeds():
     """Combine the independent HTTP cases with synthetic structural boundaries."""
     http = json.loads((VECTORS / "http.json").read_bytes())
@@ -256,6 +278,7 @@ def seeds():
     )
     directory += b'"newOrder":"https://ca.example/o"'
     batches = {
+        "csr": list(csr_contexts()),
         "account": list(account_contexts()),
         "url": [
             b"../a?x=%2f&x=%2F&y=",
@@ -355,7 +378,7 @@ def campaign(executable, root, name, inputs, seconds):
     work = root / name
     work.mkdir()
     digest = seed_directory(work / "corpus", inputs)
-    cap = 8193 if name == "url" else 65537
+    cap = {"csr": 524289, "url": 8193}.get(name, 65537)
     print(f"{name} initial corpus SHA-256 {digest}", flush=True)
     log = work / "run.log"
     with log.open("wb") as stream:
@@ -432,7 +455,10 @@ def main():
     )
     if (HERE / "Cargo.lock").read_bytes() != lock:
         raise SystemExit("Fuzz build changed the reviewed lockfile")
-    for name, inputs in seeds().items():
+    corpora = seeds()
+    if set(corpora) != set(TARGETS):
+        raise SystemExit("Incomplete parser selection")
+    for name, inputs in corpora.items():
         if args.target is None or args.target == name:
             campaign(build / host / "release" / name, root, name, inputs, args.seconds)
 

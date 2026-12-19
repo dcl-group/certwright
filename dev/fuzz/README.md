@@ -33,6 +33,13 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 
 ## What the inputs mean
 
+- [`csr`](src/csr.rs) checks one PKCS #10 DER input for the public P-384 key and DNS set in
+  [the signed flow](../../docs/vectors/flow.json). Every input also selects a generated request with
+  the same SANs in one of two orders. The extra extension contains a DER object identifier. Vary its
+  first subidentifier independently of the DNS set. Compare the exact DER, SPKI, requested names and
+  both digest inputs. The provider returns distinct sentinel digests. The generated cases check
+  syntax only. They neither sign nor verify requests. The harness accepts inputs through 524,289
+  bytes to test the first byte over the client limit.
 - [`account`](src/account.rs) treats the input as a NUL-separated contact list, a v1 record under
   synthetic trusted coordinates and an HTTP 200 account body. It checks exact strings, multiplicity,
   canonical re-encoding, revision binding and preservation of UTC. Each input also generates a valid
@@ -87,10 +94,10 @@ revision, target, time, execution count, digest and peak RSS with the result.
 The single-threaded parser checks count cumulative Rust allocations after test setup, including
 positive growth by reallocation. Enforce 16 MiB per exchange and 8 MiB from body delivery through
 validation, settlement and publication, per direct field inspection, for URL checks or for a
-complete account projection case. These intervals include client bookkeeping. They exclude corpus
-construction, libFuzzer and the surrounding process. Wire and object limits apply independently.
-libFuzzer sets separate ceilings of 1,024 MiB process RSS, 64 MiB per allocation and two seconds per
-input.
+complete account projection case. The same 8 MiB limit applies separately to each CSR preflight.
+These intervals include client bookkeeping. They exclude corpus construction, libFuzzer and the
+surrounding process. Wire and object limits apply independently. libFuzzer sets separate ceilings of
+1,024 MiB process RSS, 64 MiB per allocation and two seconds per input.
 
 A failing run leaves its corpus, log and any reproducer inside the printed directory under
 `target/`. Minimize there, reproduce without instrumentation and add a synthetic regression in the

@@ -61,12 +61,14 @@ use protocol::{
 };
 
 mod account;
+mod csr;
 mod delay;
 mod documents;
 mod framing;
 mod links;
 mod references;
 pub use account::account;
+pub use csr::csr;
 pub use delay::retry;
 pub use documents::json;
 pub use framing::framing;
