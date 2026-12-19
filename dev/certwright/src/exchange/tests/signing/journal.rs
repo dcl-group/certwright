@@ -77,7 +77,12 @@ impl Observer for Journal {
         }
         let binding = request.plan().binding();
         assert_eq!(binding, request.witness().map(ExclusionWitness::binding));
-        let grant = request.plan().body_limit();
+        let mut grant = request.plan().body_limit();
+        if let Some((_, allowance)) = self.0.response_budget
+            && request.plan().method() == crate::Method::Post
+        {
+            grant = allowance;
+        }
         let decision = request.record(grant);
         if matches!(decision, Dispatch::Recorded(_)) {
             self.0.note(Mark::Debit)?;

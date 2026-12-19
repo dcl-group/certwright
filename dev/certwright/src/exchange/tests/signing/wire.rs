@@ -126,6 +126,9 @@ impl Transport for Wire {
         assert!(request.check().is_ok());
         if let Some(expected) = reply.expected {
             verify_envelope(&request, expected);
+            if let Some((cap, allowance)) = self.log.response_budget {
+                assert_eq!(request.body_limit(), cap.min(allowance).min(1_024));
+            }
             self.log.note(Mark::Write).unwrap();
         } else {
             assert_eq!(request.purpose(), Purpose::NewNonce);
@@ -169,6 +172,9 @@ impl Transport for Wire {
     ) -> impl Future<Output = AdapterResult<BodyBytes>> + Send {
         assert_ne!(body.method, Method::Head);
         assert_ne!(body.status, 204);
+        if let Some((cap, allowance)) = self.log.response_budget {
+            assert_eq!(limits.max_bytes(), cap.min(allowance).min(1_024));
+        }
         self.log.note(Mark::Body).unwrap();
         ready(if body.lost {
             Err(AdapterError::Failed)

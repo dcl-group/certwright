@@ -25,6 +25,7 @@ use super::{
 };
 
 mod acquisition;
+mod bounds;
 mod cases;
 mod journal;
 mod recovery;
@@ -68,6 +69,8 @@ struct Log {
     marks: Mutex<Vec<Mark>>,
     failure: Option<(Mark, usize)>,
     wire_deadline: Option<(crate::Method, Duration)>,
+    response_budget: Option<(usize, usize)>,
+    decoded: AtomicUsize,
     closed: Mutex<Option<FailureKind>>,
     stop: Option<Mark>,
     volatile: bool,
@@ -215,6 +218,8 @@ fn scenario<O: crate::Observer>(
         Limits::new(SECOND, OPERATION)
             .unwrap()
             .with_concurrency(1)
+            .unwrap()
+            .with_body_bytes(log.response_budget.map_or(1_048_576, |(cap, _)| cap))
             .unwrap(),
         RoutingPolicy::new(scope),
         source.client.identity.clone(),
@@ -271,6 +276,7 @@ impl<O: crate::Observer> Scenario<O> {
             body_limit: 1_024,
         };
         signed::execute(&self.client, &op, request, |head, bytes| {
+            self.log.decoded.fetch_add(1, SeqCst);
             if matches!(head.status(), 200 | 201) && bytes == b"{}" {
                 Ok(())
             } else {

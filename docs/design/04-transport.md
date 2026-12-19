@@ -326,12 +326,13 @@ allowance. The [signed retry limit](05-crypto-jose.md#52-replay-protection) also
 [restored limits](10-recovery.md#restoring-budgets) before any new work.
 
 H is the effective cumulative head limit and B is the smaller of the applicable response limit and
-the dispatch grant. For an error representation also cap B at `body_bytes`, even on a directory
-request. Reject a larger declared length before the first body poll. Apply the same B to storage,
-plaintext and TLS credit when streaming. Settlement preserves the original granted allowance. The
-256 KiB TLS allowance covers negotiation and fixed overhead. The factor of two allows for record
-framing, padding and moderate fragmentation. This is a local resource policy. Highly fragmented
-streams or large handshakes can fail even when each
+the dispatch grant. Bound every signed response plan by `body_bytes` before admission. Keep the
+separate directory success allowance. For an error representation also cap B at `body_bytes`, even
+on a directory request. Reject a larger declared length before the first body poll. Apply the same B
+to storage, plaintext and TLS credit when streaming. Settlement preserves the original granted
+allowance. The 256 KiB TLS allowance covers negotiation and fixed overhead. The factor of two allows
+for record framing, padding and moderate fragmentation. This is a local resource policy. Highly
+fragmented streams or large handshakes can fail even when each
 [TLS record](https://www.rfc-editor.org/rfc/rfc8446#section-5.2) is legal. With the default H,
 pre-acknowledgment and bodyless traffic is limited to 384 KiB of inbound TLS data. A maximum body
 grant raises that ceiling to 2,560 KiB only after acknowledgment. Reject overflow before a socket

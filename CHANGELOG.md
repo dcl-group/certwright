@@ -156,3 +156,5 @@
   local allocation failure cannot trigger a fallback GET.
 - Blocked subsequent operations after interrupted problem reads that might conceal a body-only rate
   limit. Preserved the failed exchange's actual evidence and debit.
+- Capped each signed response by the operation, client and observer limits, including successful
+  responses.

@@ -122,7 +122,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 purpose: r.purpose,
                 target: r.target,
                 payload: &[],
-                body_limit: r.body_limit,
+                body_limit: r.body_limit.min(self.client.limits.body_bytes()),
             };
             let exchange =
                 Exchange::allocate(self.client, self.op, &spec, self.conditions(state.origin))
