@@ -2,13 +2,13 @@
 
 Development status as of 2026-12-19.
 [Account operations](docs/verification/phase-4.md#local-account-interoperation) and
-[ordinary issuance](dev/scripts/pebble/README.md) have been exercised with local Pebble v2.10.3 in
-strict mode. No public CA has been tested.
+[ordinary issuance](docs/verification/phase-5.md#isolated-dns-01) have been exercised with local
+Pebble v2.10.3 in strict mode. No public CA has been tested.
 
 | Surface                                       | Wire baseline                                                                                                                                                                                          | Client evidence                                                                                                                     |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | Account registration and maintenance          | [RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3) with ES256 accounts and optional HS256 EAB                                                                                         | [Scripted TLS peer](dev/certwright/tests/accounts.rs) and [local Pebble](docs/verification/phase-4.md#local-account-interoperation) |
-| DNS-01 and ordinary primary                   | [RFC 8555 §§7.4 and 8.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4) with ES256 accounts and optional HS256 EAB                                                                                | [Scripted issuance](dev/certwright/tests/orders.rs) and [isolated DNS](dev/scripts/pebble/README.md)                                |
+| DNS-01 and ordinary primary                   | [RFC 8555 §§7.4 and 8.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4) with ES256 accounts and optional HS256 EAB                                                                                | [Scripted issuance](dev/certwright/tests/orders.rs) and [isolated DNS](docs/verification/phase-5.md#isolated-dns-01)                |
 | Account order listing                         | [RFC 8555 §7.1.2.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.2.1), explicit read-only search                                                                                                 | [TLS pagination and recovery](dev/certwright/tests/orders/listing.rs)                                                               |
 | Certificate revocation by the issuing account | [RFC 8555 §7.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.6)                                                                                                                                    | Unimplemented                                                                                                                       |
 | ACME Renewal Information (ARI)                | [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773), AKI and serial content octets                                                                                                                      | Untested                                                                                                                            |
@@ -70,7 +70,9 @@ It checks five independently generated P-256 requests and chains. Ordinary `Form
 rejects the
 [extra charset sent by this build](docs/design/16-decisions.md#1614-isolating-the-local-certificate-media-exception).
 All five successful reads explicitly selected `Formats::LocalPebble`. Do not extrapolate this result
-to other issuers or treat the fixture profile as a production media fallback.
+to other issuers or treat the fixture profile as a production media fallback. The
+[verification record](docs/verification/phase-5.md) identifies the measured source, extracted
+packages and [worker interruption cases](docs/verification/phase-5.md#worker-loss).
 
 The [PKCS #10 consumer](dev/scripts/csr_interop.rs) compares fresh OpenSSL requests for both EC
 curves and all three ML-DSA parameter sets. OpenSSL checks the signature. The client checks its

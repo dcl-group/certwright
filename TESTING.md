@@ -42,6 +42,10 @@ python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint --node
 cargo +1.99.0 deny --locked check
 ```
 
+The standalone rustfmt command names module roots. With these pinned options rustfmt follows the
+module declarations in `scripts/pebble/main.rs` and `scripts/provider_consumer.rs`. When moving a
+helper, check that a deliberate formatting change in a disposable copy fails that command.
+
 The [CI workflow](.github/workflows/ci.yml) runs on Linux on pull requests and pushes to main. The
 [tooling lockfile](package-lock.json) pins Prettier with an integrity digest. Updating the pinned
 actions, formatter, Node.js or lint toolchain requires rerunning these checks. Downloading tools,
@@ -222,6 +226,15 @@ cargo test --locked -p certwright --features https --test orders --test order_re
   submission and download permissions, and the observer's retained evidence. Also hold an
   acknowledgment signature while a sibling authorization fails. Reverse the order of
   [journal settlements](dev/certwright/tests/order_concurrency/settlement.rs) after publication.
+  Keep a terminal order binding even when the certificate route is denied. Vary which
+  [authorization read](dev/certwright/tests/order_concurrency/authorization.rs) starts first and
+  which settles first. Stop prior propagation decisions on unknown status or elapsed expiry. When a
+  shorter window withdraws a signed submission, compare both sides of the debit. Only the recorded
+  branch retains a charge. Neither branch may transfer the CSR to the transport. For a separate
+  journal check, pause the first authorization settlement after local publication, commit the other
+  response and then release the paused transaction. Repeat with the start order reversed. Compare
+  both recorded deadlines. Require a later independent read after an unknown response, and keep a
+  terminal failure in force even after that read.
 - The [directory refresh tests](dev/certwright/tests/orders/creation/refresh.rs) keep endpoint URLs
   unchanged while replacing the published observation before or after a debit. Exercise both nonce
   methods and the signed parent under each policy.
