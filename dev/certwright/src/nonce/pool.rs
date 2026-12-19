@@ -208,7 +208,7 @@ impl Session<'_> {
         // The operation's own lower bound above still rejects a regressing clock.
         let checkout = state.latest;
         let entry = state.cached.remove(index).ok_or(FailureKind::Observer)?;
-        self.hold(&mut state, entry.value, entry.received, checkout)?;
+        self.hold(&mut state, entry.value, entry.received, checkout, true)?;
         Ok(true)
     }
 
@@ -219,6 +219,18 @@ impl Session<'_> {
         value: Nonce,
         received: Duration,
         now: Duration,
+    ) -> Result<(), FailureKind> {
+        self.reserve_for_post(value, received, now, true)
+    }
+
+    /// Check replacement eligibility even when this operation has no HTTP credit left.
+    /// A valid but unfunded grant never enters the active or reusable pools (design §5.2).
+    pub(crate) fn reserve_for_post(
+        &mut self,
+        value: Nonce,
+        received: Duration,
+        now: Duration,
+        has_credit: bool,
     ) -> Result<(), FailureKind> {
         let previous = mem::replace(&mut self.phase, Phase::Stopped);
         let value = Arc::new(value);
@@ -245,7 +257,7 @@ impl Session<'_> {
             state.cached.remove(index);
             return Err(FailureKind::InvalidResponse);
         }
-        self.hold(&mut state, value, received, now)
+        self.hold(&mut state, value, received, now, has_credit)
     }
 
     fn hold(
@@ -254,11 +266,12 @@ impl Session<'_> {
         value: Arc<Nonce>,
         received: Duration,
         now: Duration,
+        has_credit: bool,
     ) -> Result<(), FailureKind> {
         if state.active.contains_key(&value) {
             return Err(FailureKind::InvalidResponse);
         }
-        if self.held.len() >= MAX_SIGNED || state.active.len() >= MAX_ACTIVE {
+        if !has_credit || self.held.len() >= MAX_SIGNED || state.active.len() >= MAX_ACTIVE {
             return Err(FailureKind::BudgetExhausted);
         }
         state

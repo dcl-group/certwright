@@ -123,6 +123,14 @@ caller budget. Each dispatched HEAD, GET, POST or retry debits the budget. With 
 cold pool, HEAD plus fallback GET leaves zero POSTs and no reusable acquired nonce. A deadline,
 cancellation or smaller budget wins.
 
+For a durable operation below the six-POST ceiling, distinguish a missing or unusable replacement
+from insufficient HTTP credit. An otherwise usable replacement with no credit left yields
+`BudgetExhausted` for both reads and mutations. Keep the acknowledged rejection, its original
+problem and the effect. Do not retain the replacement or reserve a finalization successor. A
+missing, repeated, stale or invalid replacement leaves the ACME failure, as does a sixth rejection
+or the first rejection with a volatile observer. This ordering avoids implying that replenishing
+credit would make an unusable nonce eligible.
+
 ### Implementation boundary
 
 The [private executor](../../dev/certwright/src/exchange/signed.rs) drives the public account

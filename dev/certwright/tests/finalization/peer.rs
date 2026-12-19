@@ -412,3 +412,9 @@ impl Peer {
         );
     }
 }
+
+impl Peer {
+    pub(super) fn reject_read(&self) {
+        self.post(ORDER, "Aw", "", 400, BAD_NONCE, Some("BQ"));
+    }
+}

@@ -119,6 +119,8 @@ fn unusable_replacement_or_no_credit_settles_without_a_reservation() {
         (Some(peer::INVALID), NonceStatus::Invalid, 2),
         (Some("Aw"), NonceStatus::Valid, 2),
         (Some("BQ"), NonceStatus::Valid, 1),
+        (Some("Aw"), NonceStatus::Valid, 1),
+        (None, NonceStatus::Missing, 1),
     ] {
         both(5, None, |p, account, ready, der| {
             p.reject(der, "Aw", replacement);
@@ -127,10 +129,12 @@ fn unusable_replacement_or_no_credit_settles_without_a_reservation() {
             let failure = p
                 .run(p.client.finalize_csr(&op, account, ready, der))
                 .unwrap_err();
-            assert_eq!(
-                (failure.kind, failure.effect),
-                (FailureKind::Acme, Certainty::Rejected)
-            );
+            let kind = if credits == 1 && replacement == Some("BQ") {
+                FailureKind::BudgetExhausted
+            } else {
+                FailureKind::Acme
+            };
+            assert_eq!((failure.kind, failure.effect), (kind, Certainty::Rejected));
             let [prior] = failure.evidence.attempts.as_slice() else {
                 panic!("unexpected successor or refill")
             };
@@ -226,10 +230,12 @@ fn a_nonce_child_spends_a_credit_without_acquiring_the_claim() {
             let failure = p
                 .run(p.client.finalize_csr(&op, account, &ready, der))
                 .unwrap_err();
-            assert_eq!(
-                (failure.kind, failure.effect),
-                (FailureKind::Acme, Certainty::Rejected)
-            );
+            let kind = if credits == 2 {
+                FailureKind::BudgetExhausted
+            } else {
+                FailureKind::Acme
+            };
+            assert_eq!((failure.kind, failure.effect), (kind, Certainty::Rejected));
             let [parent, child, rest @ ..] = failure.evidence.attempts.as_slice() else {
                 panic!("missing nonce acquisition")
             };
@@ -256,6 +262,49 @@ fn a_nonce_child_spends_a_credit_without_acquiring_the_claim() {
                 (p.signatures(), p.store.closes()),
                 (if credits == 2 { 4 } else { 5 }, 0)
             );
+        });
+    }
+}
+
+// Design §5.2. The decisive problem survives even when no successor can be funded.
+#[test]
+fn a_fresh_unfunded_replacement_has_the_same_diagnostic_for_reads_and_submissions() {
+    for finalize in [false, true] {
+        both(5, None, |p, account, ready, der| {
+            let mut op = p.op();
+            op.attempt_limit = 1;
+            let failure = if finalize {
+                p.reject(der, "Aw", Some("BQ"));
+                p.run(p.client.finalize_csr(&op, account, ready, der))
+                    .unwrap_err()
+            } else {
+                p.reject_read();
+                p.run(
+                    p.client
+                        .read_order(&op, account, ready.observation().reference()),
+                )
+                .unwrap_err()
+            };
+            let [only] = failure.evidence.attempts.as_slice() else {
+                panic!("unexpected refill or retry")
+            };
+            assert!(only.handed_off() && only.settled);
+            assert_eq!(only.rejection.unwrap().reason, Rejection::BadNonce);
+            assert!(only.rejection.unwrap().acknowledged);
+            assert_eq!(only.finalize_retry, FinalizeRetry::NoReservation);
+            assert!(only.retry_handoff.is_none());
+            assert_eq!(only.status, Some(400));
+            assert!(only.problem.is_some() && failure.problem.is_some());
+            assert_eq!(
+                failure.effect,
+                if finalize {
+                    Certainty::Rejected
+                } else {
+                    Certainty::NotApplicable
+                }
+            );
+            assert_eq!(failure.kind, FailureKind::BudgetExhausted);
+            assert_eq!(p.signatures(), 3);
         });
     }
 }

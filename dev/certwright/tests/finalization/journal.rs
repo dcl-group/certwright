@@ -572,7 +572,9 @@ impl Observer for Store {
                 ObservationKind::Rejected(Rejection::BadNonce) => {
                     assert_eq!((status, row.phase), (400, Phase::Headers(400)));
                     row.phase = Phase::Rejected;
-                    assert_eq!(state.claim, Claim::InFlight(id));
+                    if event.plan().purpose() == Purpose::Finalize {
+                        assert_eq!(state.claim, Claim::InFlight(id));
+                    }
                     if state.fail(Fault::RejectionReply) {
                         return Err(AdapterError::Failed);
                     }
@@ -600,7 +602,14 @@ impl Observer for Store {
                 .is_some_and(|r| r.acknowledged && r.reason == Rejection::BadNonce);
             if attempt.rejection.is_some() {
                 assert_eq!(row.phase, Phase::Rejected);
-                assert_eq!(attempt.effect, Certainty::Rejected);
+                assert_eq!(
+                    attempt.effect,
+                    if attempt.purpose == Purpose::ReadOrder {
+                        Certainty::NotApplicable
+                    } else {
+                        Certainty::Rejected
+                    }
+                );
             } else {
                 assert_eq!(row.phase, Phase::Headers(attempt.status.unwrap()));
             }

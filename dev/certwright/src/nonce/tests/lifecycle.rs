@@ -197,3 +197,26 @@ fn an_older_concurrent_sample_differs_from_a_regressed_new_operation() {
             .is_err()
     );
 }
+
+#[test]
+fn an_unfunded_replacement_never_holds_credit_or_enters_the_cache() {
+    // Design §5.2. Distinguish an unusable grant from exhausted operation credit.
+    let store = pool(&limits());
+    let mut op = start(&store, pending());
+    op.reserve(nonce(b"AA"), at(0), at(0)).unwrap();
+    assert_eq!(
+        op.reserve_for_post(nonce(b"AQ"), at(1), at(1), false),
+        Err(FailureKind::BudgetExhausted),
+    );
+    assert!(op.current(at(1)).is_err());
+    let mut other = start(&store, account(1));
+    assert!(!other.checkout(at(1)).unwrap());
+    // The failed reservation holds only the original value. A separately issued fresh
+    // grant remains usable. A duplicate active grant is invalid even at zero credit.
+    other.reserve(nonce(b"AQ"), at(2), at(2)).unwrap();
+    assert_eq!(
+        other.reserve_for_post(nonce(b"AA"), at(3), at(3), false),
+        Err(FailureKind::InvalidResponse),
+    );
+    assert!(!start(&store, pending()).checkout(at(4)).unwrap());
+}

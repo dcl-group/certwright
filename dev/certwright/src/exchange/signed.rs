@@ -293,10 +293,12 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 return Err(exchange.close(attempt, reason).await);
             }
         }
-        let retry = (self.durability == Durability::Durable
-            && ordinal < MAX_POSTS
-            && (self.request.purpose != Purpose::Finalize || history.can_retry()))
-        .then_some(&mut state.session);
+        let retry = (self.durability == Durability::Durable && ordinal < MAX_POSTS).then_some(
+            super::Retry {
+                session: &mut state.session,
+                has_credit: history.can_retry(),
+            },
+        );
         exchange
             .emit(
                 slot,

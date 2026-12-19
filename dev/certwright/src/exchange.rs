@@ -68,6 +68,13 @@ impl<T> Decoded<T> {
     }
 }
 
+// The operation can have a definitive badNonce rejection but no credit left for
+// another POST. Keep the two facts independent before any successor reservation.
+struct Retry<'a, 'pool> {
+    session: &'a mut Session<'pool>,
+    has_credit: bool,
+}
+
 struct Attempt {
     summary: AttemptSummary,
     witness: Option<ExclusionWitness>,
@@ -98,6 +105,7 @@ impl Attempt {
     fn reserve_replacement(
         &mut self,
         session: &mut Session<'_>,
+        has_credit: bool,
         now: Duration,
     ) -> Result<(), FailureKind> {
         if self
@@ -106,7 +114,7 @@ impl Attempt {
             .is_some_and(|fact| fact.reason == Rejection::BadNonce && fact.acknowledged)
             && let Some((value, received)) = self.nonce.take()
         {
-            match session.reserve(value, received, now) {
+            match session.reserve_for_post(value, received, now, has_credit) {
                 Ok(()) => self.replacement_reserved = true,
                 Err(FailureKind::InvalidResponse) => {}
                 Err(kind) => return Err(kind),
@@ -476,7 +484,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             &mut crate::IssuanceEvidence,
         ) -> Result<Decoded<R>, FailureKind>
         + Send,
-        retry: Option<&mut Session<'_>>,
+        retry: Option<Retry<'_, '_>>,
     ) -> Result<R, FailureKind> {
         // Drop this marker before the slot. A woken waiter must already see any abandoned
         // volatile dispatch, even if its waker immediately polls on this thread.
@@ -486,8 +494,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         // No early return between an acknowledged dispatch and the single settlement.
         let mut result = self.stopped(self.handoff(receipt, attempt, payload, decode).await);
         if matches!(result, Err(FailureKind::Acme))
-            && let Some(session) = retry
-            && let Err(kind) = attempt.reserve_replacement(session, self.client.time.clock().now())
+            && let Some(Retry {
+                session,
+                has_credit,
+            }) = retry
+            && let Err(kind) =
+                attempt.reserve_replacement(session, has_credit, self.client.time.clock().now())
         {
             result = Err(kind);
         }
