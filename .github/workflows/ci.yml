@@ -18,7 +18,7 @@ defaults:
 jobs:
   quality:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -35,8 +35,9 @@ jobs:
         working-directory: .
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
       - run: cargo +1.100.1 fmt --all --check
-      - run:
-          rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs
+      - run: |
+          rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs \
+            scripts/consumer.rs scripts/csr_interop.rs certwright/tests/support/signed_peer.rs
       - run: cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
       - run: cargo +1.100.1 doc --workspace --locked --all-features --no-deps
         env:
@@ -53,6 +54,8 @@ jobs:
           check_client --no-default-features
           check_client --no-default-features --features aws-lc-rs
           check_client --no-default-features --features https
+      - name: Lint and run the private signing tests with the pinned compiler
+        run: python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
 
   test:
     name: Workspace and packages (${{ matrix.toolchain }})
@@ -75,6 +78,8 @@ jobs:
           key: cargo-${{ runner.os }}-${{ matrix.toolchain }}-${{ hashFiles('dev/Cargo.lock') }}
       - name: Check each feature in the workspace, archives and offline consumers
         run: python3 scripts/verify.py ${{ matrix.toolchain }}
+      - name: Exercise the signed wire path on loopback
+        run: python3 -I -B scripts/test_signed_peer.py ${{ matrix.toolchain }}
 
   dependencies:
     runs-on: ubuntu-24.04
