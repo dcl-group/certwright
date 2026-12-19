@@ -113,6 +113,13 @@ reservation leaves one signature and no additional POST. The rejected attempt se
 refused successor has a separate fence. Replacing and then restoring the same endpoint URL
 invalidates the old revision. Refreshing an identical map preserves eligible cached values.
 
+The [retry checks](../../dev/certwright/src/exchange/tests/signing/retry.rs) include both JWK lookup
+and account URL authorization without a registration pin. Count a second signature, a new attempt
+and its own admission. For a signed registration waiting on the only slot, change the account role,
+refresh the directory or expire the nonce. Each case must fence the unsent attempt and discard the
+signature without a debit. Cancel while the rejection is being recorded or during settlement. An
+expired replacement or missing release acknowledgment must also stop the retry.
+
 ## Signed diagnostics
 
 The [application diagnostic test](../../dev/certwright/src/exchange/tests/signing/privacy.rs) runs a

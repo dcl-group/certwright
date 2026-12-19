@@ -147,6 +147,8 @@
   and caller correlation in diagnostic output.
 - Isolated signed test artifacts and matched admission with wire counts. Checked the nonce GET limit
   over TLS for declared and chunked errors, including the unsent parent's release.
+- Checked a full 64-entry cache, retries without a pin and cancellation before rejection
+  acknowledgment. Tested registration eligibility again after a signed request waited for a slot.
 - Compared both HS256 bindings and all seven fixed ACME requests directly with the Rust encoder in
   the offline signing tests.
 - Made signed mock expectations single-use. The verifier drops its key before any effect barrier.

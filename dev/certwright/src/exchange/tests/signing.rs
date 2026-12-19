@@ -31,6 +31,7 @@ mod journal;
 mod lookup;
 mod privacy;
 mod recovery;
+mod retry;
 mod volatile;
 mod wire;
 
@@ -92,6 +93,7 @@ struct Log {
     public: AtomicUsize,
     capability: AtomicUsize,
     pause_after: Option<Mark>,
+    pause_signed_observation: Option<Mark>,
     pause_dispatch: Option<(Purpose, StopAt)>,
     disk: Option<recovery::Disk>,
 }

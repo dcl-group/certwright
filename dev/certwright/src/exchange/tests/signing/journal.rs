@@ -103,13 +103,19 @@ impl Observer for Journal {
         ready(self.0.note(Mark::Close).map(|()| request.closed()))
     }
 
-    fn observe(&self, event: Observation<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
+    async fn observe(&self, event: Observation<'_>) -> AdapterResult<()> {
         let mark = match event.kind() {
             ObservationKind::Headers | ObservationKind::FramingRefused => Mark::Head,
             ObservationKind::Rejected(_) => Mark::Reject,
-            ObservationKind::BodyLimit => return ready(Ok(())),
+            ObservationKind::BodyLimit => return Ok(()),
         };
-        ready(self.0.note(mark))
+        self.0.note(mark)?;
+        if self.0.pause_signed_observation == Some(mark)
+            && event.plan().method() == crate::Method::Post
+        {
+            self.0.control.wait_for_release().await;
+        }
+        Ok(())
     }
 
     async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
