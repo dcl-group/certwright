@@ -1,6 +1,7 @@
 """Verify the proposed signatures, workspace and actual crate archives with one toolchain."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -336,6 +337,24 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
         verify_mock_consumer(root, package, cargo, locked)
 
 
+def verify_uri_corpus(toolchain, output):
+    """Pin the independent path inputs and expected results without storing the generated rows."""
+    source = WORKSPACE / "certwright/tests/support/uri_reference.rs"
+    program = output / ("uri-reference.exe" if os.name == "nt" else "uri-reference")
+    subprocess.run(
+        ["rustc", toolchain, "--edition=2024", "-Dwarnings", "-O", source, "-o", program],
+        check=True,
+    )
+    with subprocess.Popen([program], stdout=subprocess.PIPE) as process:
+        digest = hashlib.file_digest(process.stdout, "sha256").hexdigest()
+        require(process.wait() == 0, "URI corpus generation failed")
+    require(
+        digest == "e5a72c09b5af6a715b03d0ac7d491c3c1c3950f93891941f327692848974e08d",
+        f"Review the changed URI corpus and its reference results ({digest})",
+    )
+    print(f"URI corpus SHA-256 {digest}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("toolchain")
@@ -354,6 +373,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="certwright-check-") as directory:
         output = Path(directory).resolve()
+        verify_uri_corpus(toolchain, output)
         subprocess.run(
             [sys.executable, "-B", WORKSPACE / "scripts/test_verify.py"],
             env={**os.environ, "RUSTUP_TOOLCHAIN": options.toolchain},

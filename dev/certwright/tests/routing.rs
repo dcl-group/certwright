@@ -8,6 +8,9 @@ use certwright::{
     Target,
 };
 
+#[path = "support/uri_reference.rs"]
+mod uri_reference;
+
 fn limits() -> Limits {
     Limits::new(Duration::from_secs(2), Duration::from_secs(5)).unwrap()
 }

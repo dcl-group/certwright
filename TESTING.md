@@ -36,6 +36,13 @@ or credentials. Frozen Cargo commands constrain Cargo itself. They do not preven
 code from opening sockets. The dependency job also exports a fresh checkout without the workspace
 lockfile and resolves, audits and builds it with the MSRV. It never replaces the reviewed lockfile.
 
+The [URI reference test](dev/certwright/tests/support/uri_reference.rs) enumerates 382,338 cases
+using six fixed bases, a systematic prefix and xorshift64 with seed `0x1234567890ABCDEF` per base.
+The verifier compiles the same generator on its own and hashes the tab-separated base URL, reference
+and expected URL, including an LF after each row. The expected SHA-256 is
+`e5a72c09b5af6a715b03d0ac7d491c3c1c3950f93891941f327692848974e08d`. Run just the resolver comparison
+from `dev/` with `cargo test -p certwright --test routing reference_resolution_matches --locked`.
+
 ## What the verification script checks
 
 [verify.py](dev/scripts/verify.py) type-checks the [signature appendix](docs/design/api-contract.rs)
