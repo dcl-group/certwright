@@ -2,9 +2,11 @@
 
 use std::pin::pin;
 
-use certwright::{AuthorizationStatus, Certainty, FailureKind, OrderStatus, Purpose, Stage};
+use certwright::{
+    AuthorizationStatus, Certainty, FailureKind, OrderStatus, Purpose, ReleaseKind, Stage,
+};
 
-use super::peer::{Cut, WILDCARD, both};
+use super::peer::{Cut, WILDCARD, both, with_debits};
 
 // RFC 8555 §§7.1.4–6. The second read sees an unexpired authorization. Its
 // predecessor has received a full body, but has not yet published its facts.
@@ -116,8 +118,25 @@ fn overlap(delayed: &str, expected: FailureKind) {
 
 #[test]
 fn a_shorter_authorization_withdraws_a_signed_finalization_before_dispatch() {
+    shorter_window(Cut::Signature);
+}
+
+#[test]
+fn a_shorter_authorization_during_dispatch_prevents_the_finalization_debit() {
+    shorter_window(Cut::BeforeDebit);
+}
+
+#[test]
+fn withdrawal_after_the_debit_settles_without_handing_over_the_csr() {
+    shorter_window(Cut::AfterDebit);
+}
+
+fn shorter_window(cut: Cut) {
     // Both dates are in the future. Only the original approval window changed.
-    both(&OrderStatus::Ready, 8, |p, account, order| {
+    let recorded = matches!(cut, Cut::AfterDebit);
+    let debits = if recorded { 9 } else { 8 };
+    with_debits(8, debits, &[3, 5], |p, account| {
+        let order = p.create(account, &OrderStatus::Ready);
         let ready = order.ready().unwrap();
         let [_, wildcard] = order.authorizations() else {
             panic!("expected two authorizations")
@@ -133,25 +152,45 @@ fn a_shorter_authorization_withdraws_a_signed_finalization_before_dispatch() {
             .unwrap();
         let op = p.op();
         let mut submit = pin!(p.client.finalize_csr(&op, account, &ready, &p.der));
-        p.park(Cut::Signature, submit.as_mut());
+        p.park(cut, submit.as_mut());
         let late = p.run(read).unwrap_err();
         assert_eq!(late.kind, FailureKind::BindingMismatch);
         let row = late.evidence.decisive_attempt().unwrap();
-        let older = row.issuance.authorization().unwrap();
-        assert!(older.expires() < current.value.observation().expires());
+        let delayed = row.issuance.authorization().unwrap();
+        assert!(delayed.expires() < current.value.observation().expires());
         let failure = p.run(submit).unwrap_err();
+        // The journal checks its own settled window inside dispatch.
+        // On either side of that transaction the local view stops the CSR.
+        let kind = if matches!(cut, Cut::BeforeDebit) {
+            FailureKind::PolicyDenied
+        } else {
+            FailureKind::BindingMismatch
+        };
         assert_eq!(
             (failure.kind, failure.stage, failure.effect),
             (
-                FailureKind::BindingMismatch,
-                Stage::Signed,
+                kind,
+                if recorded {
+                    Stage::Dispatched
+                } else {
+                    Stage::Signed
+                },
                 Certainty::Unsent
             )
         );
         let [attempt] = failure.evidence.attempts.as_slice() else {
             panic!("expected only the finalization attempt")
         };
-        assert!(attempt.purpose == Purpose::Finalize && !attempt.dispatched());
-        assert!(attempt.status.is_none() && attempt.body_grant.is_none());
+        assert_eq!(attempt.purpose, Purpose::Finalize);
+        assert_eq!(attempt.dispatched(), recorded);
+        assert_eq!(attempt.settled, recorded);
+        assert_eq!(attempt.body_grant.is_some(), recorded);
+        assert!(!attempt.handed_off() && attempt.status.is_none());
+        let release = if recorded {
+            ReleaseKind::Settled
+        } else {
+            ReleaseKind::Fenced
+        };
+        assert_eq!(attempt.pin.as_ref().unwrap().released, Some(release));
     });
 }

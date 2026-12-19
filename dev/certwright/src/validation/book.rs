@@ -35,10 +35,37 @@ struct Entry {
     state: State,
     // None is terminal. A temporary stop may be lifted by an independent read.
     eligible: Option<TriggerWindow>,
-    expires: Option<SystemTime>,
-    // Earlier reads can finish after a refresh starts. Their deadlines
-    // still constrain that refresh, even if it supplies a later expiry.
-    overlap_expiry: Option<SystemTime>,
+    expiry: AuthorizationExpiry,
+}
+
+// Keep independent copies in the client and the isolated journal. An
+// omitted field never extends the current window (design §7.2).
+#[derive(Default)]
+pub(crate) struct AuthorizationExpiry {
+    known: Option<SystemTime>,
+    overlapping: Option<SystemTime>,
+}
+
+impl AuthorizationExpiry {
+    pub(crate) fn begin(&mut self) {
+        self.overlapping = None;
+    }
+
+    pub(crate) const fn known(&self) -> Option<SystemTime> {
+        self.known
+    }
+
+    pub(crate) fn observe(&mut self, current: bool, reported: SystemTime) -> SystemTime {
+        let end = if current {
+            self.overlapping.map_or(reported, |late| late.min(reported))
+        } else {
+            // Constrain the current refresh even if its own response is still pending.
+            self.overlapping = earlier(self.overlapping, Some(reported));
+            self.known.map_or(reported, |known| known.min(reported))
+        };
+        self.known = Some(end);
+        end
+    }
 }
 
 // All live decisions for this member share one marker. Keep only the latest
@@ -93,8 +120,7 @@ fn entry<'a>(
         challenge: Arc::new(()),
         state: State::Unseen,
         eligible: Some(TriggerWindow::default()),
-        expires: None,
-        overlap_expiry: None,
+        expiry: AuthorizationExpiry::default(),
     });
     rows.last_mut().ok_or(FailureKind::Observer)
 }
@@ -154,7 +180,7 @@ impl ValidationBook {
         if !matches!(row.state, State::Suspended) {
             row.state = State::Ineligible;
         }
-        row.overlap_expiry = None;
+        row.expiry.begin();
         row.authorization = Arc::new(());
         row.challenge = Arc::new(());
         let guard = reference
@@ -181,25 +207,17 @@ impl ValidationBook {
             return Err(FailureKind::BindingMismatch);
         }
         row.name = Some(facts.name().clone());
+        let expiry = facts.expires().map(|end| row.expiry.observe(live, end));
+        if let Some(end) = expiry {
+            row.restrict(end);
+        }
         if !live {
             // A superseded response can restrict other operations, but
             // cannot publish a handle or restore permission (design §7.2).
-            row.overlap_expiry = earlier(row.overlap_expiry, facts.expires());
-            if let Some(end) = facts.expires()
-                && row.expires.is_none_or(|current| end < current)
-            {
-                row.expiration(end);
-            }
             if facts.suspends_issuance() {
                 row.suspend();
             }
             return Err(FailureKind::BindingMismatch);
-        }
-        let expiry = facts
-            .expires()
-            .map(|end| row.overlap_expiry.map_or(end, |late| end.min(late)));
-        if let Some(end) = expiry {
-            row.expiration(end);
         }
         if facts.suspends_issuance() {
             row.suspend();
@@ -261,8 +279,7 @@ impl Entry {
         }
     }
 
-    fn expiration(&mut self, end: SystemTime) {
-        self.expires = Some(end);
+    fn restrict(&mut self, end: SystemTime) {
         if let State::Valid(known) = &mut self.state
             && end < *known
         {
@@ -320,7 +337,7 @@ impl ChallengeRef {
                 if row.eligible.is_none() || matches!(row.state, State::Suspended) {
                     return Err(FailureKind::BindingMismatch);
                 }
-                cutoff = earlier(cutoff, row.expires);
+                cutoff = earlier(cutoff, row.expiry.known());
             }
             // RFC 8555 §7.1.3 requires expires on pending orders. Enroll each
             // member for exactly the common cutoff under the same lock.

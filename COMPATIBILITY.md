@@ -59,7 +59,10 @@ orders, a different unread sibling and refusal at the shared member's exact expi
 observed failure blocks only orders that require that member.
 [Overlapping authorization reads](dev/certwright/tests/order_concurrency/authorization.rs) check
 both completion orders, suspension through an independent refresh and withdrawal of a signed
-finalization before dispatch when a shorter deadline arrives.
+finalization when a shorter deadline arrives. A withdrawal before the debit costs no request. After
+the debit, the journal retains the charge and records that no CSR reached the transport.
+[Sibling checks](dev/certwright/tests/order_concurrency/sibling.rs) exercise old propagation
+approvals while another read is pending and again after both reads finish.
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.

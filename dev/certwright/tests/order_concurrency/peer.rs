@@ -68,6 +68,8 @@ pub(super) enum Cut {
     Body,
     Settlement,
     Signature,
+    BeforeDebit,
+    AfterDebit,
 }
 
 pub(super) async fn pause_once(armed: &AtomicBool) {
@@ -143,6 +145,8 @@ pub(super) struct Peer {
     key: EcdsaKeyPair,
     pause: Arc<AtomicBool>,
     settlement: Arc<AtomicBool>,
+    before_debit: Arc<AtomicBool>,
+    after_debit: Arc<AtomicBool>,
     server: MockServer,
     point: Vec<u8>,
     correlation: CorrelationToken,
@@ -169,6 +173,15 @@ pub(super) fn both(
 }
 
 pub(super) fn with_account(requests: usize, effects: &[usize], case: impl Fn(&Peer, &Bound<'_>)) {
+    with_debits(requests, requests, effects, case);
+}
+
+pub(super) fn with_debits(
+    requests: usize,
+    debits: usize,
+    effects: &[usize],
+    case: impl Fn(&Peer, &Bound<'_>),
+) {
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         let (p, registry, claim) = Peer::new(version);
         let origin = p.server.origin();
@@ -209,7 +222,7 @@ pub(super) fn with_account(requests: usize, effects: &[usize], case: impl Fn(&Pe
             .unwrap();
         let account = Account::new(&identity, confirmed);
         case(&p, &account);
-        p.log.lock().unwrap().check_totals(requests);
+        p.log.lock().unwrap().check_debits(requests, debits);
         p.server.wait_done(requests, WAIT).unwrap();
         let seen = p.server.shutdown().unwrap();
         assert_eq!(
@@ -283,8 +296,12 @@ impl Peer {
         );
         let log = Arc::default();
         let settlement = Arc::default();
+        let before_debit = Arc::default();
+        let after_debit = Arc::default();
         let observer = Journal {
             pause: Arc::clone(&settlement),
+            before_debit: Arc::clone(&before_debit),
+            after_debit: Arc::clone(&after_debit),
             inner: VolatileObserver::for_account(Arc::clone(&registry)).unwrap(),
             log: Arc::clone(&log),
         };
@@ -306,6 +323,8 @@ impl Peer {
             key,
             pause,
             settlement,
+            before_debit,
+            after_debit,
             server,
             point,
             correlation: CorrelationToken::new("private-poll").unwrap(),
@@ -339,6 +358,8 @@ impl Peer {
             Cut::Body => self.pause.as_ref(),
             Cut::Settlement => &self.settlement,
             Cut::Signature => &self.signer.pause,
+            Cut::BeforeDebit => &self.before_debit,
+            Cut::AfterDebit => &self.after_debit,
         };
         assert!(!armed.swap(true, SeqCst));
         self.runtime.block_on(poll_fn(|cx| {

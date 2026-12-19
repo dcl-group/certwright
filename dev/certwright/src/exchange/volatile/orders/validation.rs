@@ -1,11 +1,9 @@
 //! Authorization commits and challenge exclusivity in one isolated account.
 //! Design §§7.2, 7.3 and 10.3. Never persist an approval or token.
 
-use std::time::SystemTime;
-
 use crate::{
     AttemptId, AuthorizationRef, AuthorizationStatus, ChallengeRef, ChallengeStatus, FailureKind,
-    Issuance, ObservationId, OrderObservation, Target,
+    Issuance, ObservationId, OrderObservation, Target, validation::AuthorizationExpiry,
 };
 
 use super::{Owner, Plan, Settlement, competing};
@@ -19,55 +17,66 @@ pub(super) struct Validation {
 
 struct Authorization {
     url: Target,
-    read: ObservationId,
+    read: Option<ObservationId>,
     pending: Option<Target>,
     valid: bool,
     terminal: bool,
     suspended: bool,
-    expires: Option<SystemTime>,
+    expiry: AuthorizationExpiry,
 }
 
 impl Authorization {
+    // Nothing already outstanding can clear a newly observed ambiguity.
+    fn suspend(&mut self) {
+        self.read = None;
+        self.pending = None;
+        self.valid = false;
+        self.suspended = true;
+    }
+
     fn blocks(&self, plan: &Plan) -> bool {
         // The plan's deadline must include every known sibling cutoff.
         self.terminal
             || self.suspended
             || self
-                .expires
+                .expiry
+                .known()
                 .is_some_and(|end| plan.expires_at().is_none_or(|cutoff| cutoff > end))
     }
 }
 
 impl Validation {
     fn begin(&mut self, plan: &Plan, reference: &AuthorizationRef) -> Result<(), FailureKind> {
-        let fresh = Authorization {
-            url: reference.url().clone(),
-            read: ObservationId::new(plan.journal(), plan.attempt()),
-            pending: None,
-            valid: false,
-            terminal: false,
-            suspended: false,
-            expires: None,
-        };
-        if let Some(row) = self.observed.iter_mut().find(|row| row.url == fresh.url) {
-            *row = Authorization {
-                terminal: row.terminal,
-                suspended: row.suspended,
-                expires: row.expires,
-                ..fresh
-            };
+        let read = Some(ObservationId::new(plan.journal(), plan.attempt()));
+        if let Some(row) = self
+            .observed
+            .iter_mut()
+            .find(|row| &row.url == reference.url())
+        {
+            row.read = read;
+            row.pending = None;
+            row.valid = false;
+            row.expiry.begin();
         } else {
             self.observed
                 .try_reserve(1)
                 .map_err(|_| FailureKind::BudgetExhausted)?;
-            self.observed.push(fresh);
+            self.observed.push(Authorization {
+                url: reference.url().clone(),
+                read,
+                pending: None,
+                valid: false,
+                terminal: false,
+                suspended: false,
+                expiry: AuthorizationExpiry::default(),
+            });
         }
         Ok(())
     }
 
     // A delayed response must not erase a newer authorization observation.
     pub(super) fn withdraw(&mut self, read: ObservationId) {
-        if let Some(row) = self.observed.iter_mut().find(|row| row.read == read) {
+        if let Some(row) = self.observed.iter_mut().find(|row| row.read == Some(read)) {
             row.pending = None;
         }
     }
@@ -76,7 +85,7 @@ impl Validation {
         let parent = challenge.authorization_observation();
         if self.observed.iter().any(|row| {
             row.url == *parent.url()
-                && row.read == parent.observed_by()
+                && row.read == Some(parent.observed_by())
                 && row.pending.as_ref() == Some(challenge.url())
         }) {
             Ok(())
@@ -182,12 +191,17 @@ impl Validation {
             && let Some(row) = self.observed.iter_mut().find(|row| &row.url == facts.url())
         {
             row.terminal |= facts.stops_issuance();
-            if row.read == facts.observed_by() {
-                row.valid = facts.status() == &AuthorizationStatus::Valid;
-                row.suspended = facts.suspends_issuance();
-                row.expires = facts.expires().or(row.expires);
+            let current = row.read == Some(facts.observed_by());
+            if let Some(end) = facts.expires() {
+                row.expiry.observe(current, end);
             }
-            if row.read == facts.observed_by() && facts.status() == &AuthorizationStatus::Pending {
+            if facts.suspends_issuance() {
+                row.suspend();
+            } else if current {
+                row.valid = facts.status() == &AuthorizationStatus::Valid;
+                row.suspended = false;
+            }
+            if current && !row.suspended && facts.status() == &AuthorizationStatus::Pending {
                 row.pending = facts
                     .challenges()
                     .iter()
@@ -202,9 +216,9 @@ impl Validation {
             && let Some(row) = self
                 .observed
                 .iter_mut()
-                .find(|row| row.url == *reference.url() && row.read.attempt() == attempt.id)
+                .find(|row| row.url == *reference.url())
         {
-            row.suspended = true;
+            row.suspend();
         }
         if let Some(challenge) = attempt.issuance.challenge() {
             let parent = match settlement.plan().issuance() {
@@ -219,8 +233,9 @@ impl Validation {
                     .find(|row| &row.url == parent.url())
             {
                 row.terminal |= challenge.details().status() == &ChallengeStatus::Invalid;
-                row.suspended |= row.read == challenge.authorization()
-                    && matches!(challenge.details().status(), ChallengeStatus::Unknown(_));
+                if matches!(challenge.details().status(), ChallengeStatus::Unknown(_)) {
+                    row.suspend();
+                }
             }
         }
         // An independent host can reconcile with both reads plus evidence that excludes a

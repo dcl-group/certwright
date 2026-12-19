@@ -14,6 +14,8 @@ use certwright::{
 
 pub(super) struct Journal {
     pub(super) pause: Arc<AtomicBool>,
+    pub(super) before_debit: Arc<AtomicBool>,
+    pub(super) after_debit: Arc<AtomicBool>,
     pub(super) inner: VolatileObserver,
     pub(super) log: Arc<Mutex<Log>>,
 }
@@ -72,8 +74,13 @@ impl Log {
     }
 
     pub(super) fn check_totals(&self, requests: usize) {
-        assert_eq!(self.debits.len(), requests);
-        assert!(self.debits == self.heads && self.heads == self.settlements);
+        self.check_debits(requests, requests);
+    }
+
+    pub(super) fn check_debits(&self, requests: usize, debits: usize) {
+        assert_eq!(self.debits.len(), debits);
+        assert_eq!(self.heads.len(), requests);
+        assert!(self.heads.is_subset(&self.debits) && self.debits == self.settlements);
     }
 }
 
@@ -114,9 +121,11 @@ impl Observer for Journal {
 
     async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
         let id = request.plan().attempt();
+        super::peer::pause_once(&self.before_debit).await;
         let result = self.inner.dispatch(request).await?;
         if matches!(result, Dispatch::Recorded(_)) {
             assert!(self.log.lock().unwrap().debits.insert(id));
+            super::peer::pause_once(&self.after_debit).await;
         }
         Ok(result)
     }
@@ -148,6 +157,7 @@ impl Observer for Journal {
     async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
         let row = settlement.attempt();
         let id = row.id;
+        let handed_off = row.handed_off();
         let facts = (row.purpose == Purpose::ReadOrder).then(|| {
             assert_eq!(row.body_bytes, Some(settlement.body_charge()));
             (id, settlement.failure(), row.issuance.clone())
@@ -158,7 +168,8 @@ impl Observer for Journal {
         }
         self.inner.settle(settlement).await?;
         let mut log = self.log.lock().unwrap();
-        assert!(log.heads.contains(&id) && log.settlements.insert(id));
+        assert!(log.debits.contains(&id) && log.settlements.insert(id));
+        assert_eq!(log.heads.contains(&id), handed_off);
         if let Some(result) = facts {
             log.results.push(result);
         }

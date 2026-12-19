@@ -506,8 +506,10 @@ and finalization. Ordering concurrent replies is a local decision. Ignoring ever
 can lose an earlier expiry or a reason to suspend. Accepting every reply as current could revive a
 stale permission. Keep the earliest overlapping deadline per member and invalidate finalization
 plans that used a longer authorization window. An ambiguous observation requires a separate refresh,
-even if a concurrent read then succeeds. This adds one optional timestamp per member and may cost
-another read. It changes no stored record or public type.
+even if a concurrent read then succeeds. The client and the isolated journal each keep one extra
+optional timestamp per member. The journal applies this rule in settlement order and never treats a
+delayed positive answer as fresh permission. This may cost another read. It changes no stored record
+or public type.
 
 ## 16.21 Ready orders and unread authorizations
 

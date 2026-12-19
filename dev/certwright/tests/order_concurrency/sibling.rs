@@ -31,6 +31,114 @@ fn pending_apex(
     (selected.value, challenge)
 }
 
+fn pending_wildcard(p: &Peer) -> (String, String) {
+    let challenge = format!(
+        r#"{{"type":"dns-01","url":"{}","status":"pending","token":"synthetic-star-token_123"}}"#,
+        p.url("/challenge/star")
+    );
+    let pending = format!(
+        r#"{{"identifier":{{"type":"dns","value":"leaf.test"}},"wildcard":true,"status":"pending","challenges":[{challenge}]}}"#
+    );
+    (pending, challenge)
+}
+
+#[test]
+fn an_overlapping_unknown_sibling_retires_the_prior_approval() {
+    overlap(
+        r#"{"identifier":{"type":"dns","value":"leaf.test"},"wildcard":true,"status":"other","challenges":[]}"#,
+        FailureKind::BindingMismatch,
+    );
+}
+
+#[test]
+fn overlapping_siblings_retain_elapsed_expiry_through_an_omission() {
+    overlap(
+        r#"{"identifier":{"type":"dns","value":"leaf.test"},"wildcard":true,"status":"valid","expires":"2001-01-02T00:00:00Z","challenges":[]}"#,
+        FailureKind::Deadline,
+    );
+}
+
+// Design §7.2. Complete the restrictive reply first, varying which read
+// started first and whether the caller acts before or after the second reply.
+fn overlap(restriction: &str, refusal: FailureKind) {
+    for older in [true, false] {
+        for after_both in [false, true] {
+            with_account(9, &[3, 5], |p, account| {
+                let order = p.create(account, &OrderStatus::Pending);
+                let [_, wildcard] = order.authorizations() else {
+                    panic!("expected two authorizations")
+                };
+                let (apex, _) = pending_apex(p, account, &order);
+                let material = || {
+                    p.client
+                        .dns01(&p.op(), p.signer.public().unwrap(), &order, &apex)
+                };
+                let held = material().unwrap().value;
+                let value = held.value().to_owned();
+                let approval = held.approve("_acme-challenge.leaf.test", &value).unwrap();
+                let (pending, _) = pending_wildcard(p);
+                let (left, right) = if older {
+                    (restriction, pending.as_str())
+                } else {
+                    (pending.as_str(), restriction)
+                };
+                p.post(WILDCARD, "BQ", "", left, None);
+                p.nonce("Bg");
+                p.post(WILDCARD, "Bg", "", right, None);
+                let a = p.op();
+                let b = p.op();
+                let mut first = pin!(p.client.read_authorization(&a, account, wildcard));
+                let mut second = pin!(p.client.read_authorization(&b, account, wildcard));
+                p.park(Cut::Body, first.as_mut());
+                p.park(Cut::Body, second.as_mut());
+                let (restricted, other) = if older {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                let observed = p.run(restricted);
+                if older {
+                    let error = observed.unwrap_err();
+                    assert_eq!(error.kind, FailureKind::BindingMismatch);
+                    let row = error.evidence.decisive_attempt().unwrap();
+                    assert!(row.settled && row.issuance.authorization().is_some());
+                } else {
+                    assert!(observed.is_ok());
+                }
+                let finish = || {
+                    let updated = p.run(other);
+                    if older && refusal == FailureKind::Deadline {
+                        assert_eq!(
+                            updated.unwrap().value.status(),
+                            &AuthorizationStatus::Pending
+                        );
+                    } else {
+                        assert_eq!(updated.unwrap_err().kind, FailureKind::BindingMismatch);
+                    }
+                };
+                let check = || {
+                    assert_eq!(material().unwrap_err().kind, refusal);
+                    let failed = p
+                        .run(p.client.acknowledge(&p.op(), account, approval))
+                        .unwrap_err();
+                    assert_eq!(
+                        (failed.kind, failed.stage, failed.effect),
+                        (refusal, Stage::Local, Certainty::Unsent)
+                    );
+                    assert!(failed.evidence.attempts.is_empty());
+                };
+                if after_both {
+                    finish();
+                    check();
+                } else {
+                    check();
+                    finish();
+                }
+            });
+        }
+    }
+}
+
 #[test]
 fn a_delayed_unknown_challenge_pauses_siblings_after_a_parent_refresh() {
     with_account(11, &[3, 5], |p, account| {
@@ -39,13 +147,7 @@ fn a_delayed_unknown_challenge_pauses_siblings_after_a_parent_refresh() {
             panic!("expected two authorizations")
         };
         let (apex, _) = pending_apex(p, account, &order);
-        let challenge = format!(
-            r#"{{"type":"dns-01","url":"{}","status":"pending","token":"synthetic-star-token_123"}}"#,
-            p.url("/challenge/star")
-        );
-        let pending = format!(
-            r#"{{"identifier":{{"type":"dns","value":"leaf.test"}},"wildcard":true,"status":"pending","challenges":[{challenge}]}}"#
-        );
+        let (pending, challenge) = pending_wildcard(p);
         p.post(WILDCARD, "BQ", "", &pending, Some("Bg"));
         let parent = p
             .run(p.client.read_authorization(&p.op(), account, wildcard))

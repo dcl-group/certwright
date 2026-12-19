@@ -274,7 +274,8 @@
   deadlines even when the issuer reuses an authorization from another order.
 - Keep the earliest expiry across overlapping authorization reads. Withdraw affected DNS approvals
   and signed finalization plans. Require an independent refresh after an unknown status or malformed
-  authorization, even when its response was delayed.
+  authorization, even when its response was delayed. Apply the same restrictions in the isolated
+  journal at settlement.
 - Preserve checked order evidence when a required route is denied. A disallowed certificate origin
   no longer leaves an earlier ready order eligible for submission.
 - Recheck shared search and download credit before nonce acquisition and each signature. An
