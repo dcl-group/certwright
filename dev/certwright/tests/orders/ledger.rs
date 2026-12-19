@@ -1,0 +1,373 @@
+//! Observe public journal transactions without replacing the order fence (design §§4.1 and 7.4).
+
+use std::sync::{Arc, Mutex};
+
+use aws_lc_rs::digest::{SHA256, digest};
+use certwright::{
+    AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptId,
+    AttemptOrigin, AttemptSummary, BindingConflict, Certainty, CloseRequest, CollectionBudget,
+    Dispatch, DispatchRequest, Evidence, ExclusionWitness, FinalizeRetry, Issuance, JournalId,
+    Observation, ObservationId, ObservationKind, Observer, OperationId, PinId, PinPurpose, Plan,
+    Purpose, Settlement, Stage, UnsentProof, VolatileObserver,
+};
+
+pub(super) struct Journal {
+    pub(super) inner: VolatileObserver,
+    pub(super) log: Arc<Mutex<Log>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Fact {
+    Allocate(OperationId, AttemptOrigin, bool),
+    Admit(AttemptId, Purpose, bool),
+    Dispatch(AttemptId, Option<PinId>, Option<usize>),
+    Observe(AttemptId, u16, ObservationKind),
+    Settle(
+        AttemptId,
+        Stage,
+        Certainty,
+        Option<usize>,
+        Option<ObservationId>,
+        Option<BindingConflict>,
+    ),
+    Close(AttemptId),
+}
+
+impl Fact {
+    fn settlement(row: &AttemptSummary) -> Self {
+        Self::Settle(
+            row.id,
+            row.stage,
+            row.effect,
+            row.body_bytes,
+            row.issuance.creation(),
+            row.issuance.binding_conflict(),
+        )
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Log {
+    facts: Vec<Fact>,
+    pub(super) collection: Option<CollectionBudget>,
+    pub(super) before_dispatch: Option<(Purpose, Box<dyn FnOnce() + Send>)>,
+}
+
+impl Log {
+    // The parent is admitted first, then its nonce children complete before its own dispatch.
+    // These scripts use no durable retries or concurrent operations.
+    pub(super) fn check(&self, evidence: &Evidence) {
+        let mut expected = Vec::new();
+        let rows = &evidence.attempts;
+        for row in rows {
+            assert_eq!(row.dispatched(), row.body_grant.is_some());
+            let origin = row
+                .parent
+                .map_or(AttemptOrigin::Initial, AttemptOrigin::NonceFor);
+            expected.push(Fact::Allocate(
+                evidence.operation,
+                origin,
+                row.pin.is_some(),
+            ));
+            expected.push(Fact::Admit(
+                row.id,
+                row.purpose,
+                row.stage != Stage::Allocated,
+            ));
+            if row.parent.is_some() {
+                completed(&mut expected, row);
+            }
+        }
+        if let Some(parent) = rows.first() {
+            if parent.dispatched() {
+                completed(&mut expected, parent);
+            } else if parent.stage == Stage::Signed {
+                expected.push(Fact::Dispatch(
+                    parent.id,
+                    parent.pin.as_ref().and_then(|p| p.id),
+                    None,
+                ));
+            } else {
+                expected.push(Fact::Close(parent.id));
+            }
+        }
+        assert_eq!(self.facts, expected);
+    }
+}
+
+fn completed(expected: &mut Vec<Fact>, row: &AttemptSummary) {
+    assert!(row.handed_off() && row.settled);
+    expected.push(Fact::Dispatch(
+        row.id,
+        row.pin.as_ref().and_then(|p| p.id),
+        row.body_grant,
+    ));
+    assert_eq!(row.headers_recorded, row.status.is_some());
+    if let Some(status) = row.status {
+        let mut observed = |kind| expected.push(Fact::Observe(row.id, status, kind));
+        observed(ObservationKind::Headers);
+        if let Some(rejection) = row.rejection {
+            assert!(rejection.acknowledged);
+            observed(ObservationKind::Rejected(rejection.reason));
+        }
+        if row.body_limit_recorded {
+            observed(ObservationKind::BodyLimit);
+        }
+        if row.issuance.binding_conflict() == Some(BindingConflict::Confirmed) {
+            observed(ObservationKind::Quarantine(
+                row.issuance.creation().unwrap(),
+            ));
+        }
+    }
+    expected.push(Fact::settlement(row));
+}
+
+// Design §8.3. Only the download parent consumes a path slot. Every child shares its budget.
+fn check_collection(plan: &Plan, expected: Option<CollectionBudget>) {
+    assert_eq!(plan.download().map(|request| *request.budget()), expected);
+    if let Some(request) = plan.download() {
+        let certificate = request.certificate();
+        let order = certificate.order();
+        assert_eq!(order.details().certificate(), Some(certificate.url()));
+        assert_eq!(
+            plan.expires_at(),
+            Some(
+                request
+                    .budget()
+                    .expires()
+                    .min(order.details().expires().unwrap())
+            )
+        );
+        assert_eq!(request.formats(), certwright::Formats::PemChain);
+        assert!(plan.binding().is_none());
+        if plan.purpose() == Purpose::Download {
+            assert!(matches!(plan.issuance(), Some(Issuance::Download(_))));
+            assert_eq!(plan.target(), certificate.url());
+            assert_eq!(
+                plan.account_url(),
+                Some(order.reference().intent().account().url())
+            );
+        } else {
+            assert_eq!(plan.purpose(), Purpose::NewNonce);
+        }
+    }
+}
+
+// Design §§5.5 and 7.4. The parent owns the exact leaf and DER. Nonce children have no pin.
+fn check_plan(plan: &Plan) {
+    match plan.purpose() {
+        Purpose::NewNonce => {
+            assert!(plan.issuance().is_none() && plan.binding().is_none());
+            assert!(plan.claim().is_none() && plan.account_url().is_none());
+        }
+        Purpose::NewOrder => {
+            assert!(matches!(plan.issuance(), Some(Issuance::Create(_))));
+            assert!(plan.account_url().is_some() && plan.binding().is_none());
+        }
+        Purpose::ReadOrder => {
+            let Some(Issuance::ReadOrder(saved)) = plan.issuance() else {
+                panic!("missing read binding")
+            };
+            assert_eq!(plan.target(), saved.url());
+            assert_eq!(plan.account_url(), Some(saved.intent().account().url()));
+            assert!(plan.binding().is_none());
+        }
+        Purpose::ReadAuthorization => {
+            let Some(Issuance::ReadAuthorization(reference)) = plan.issuance() else {
+                panic!("missing authorization binding")
+            };
+            let order = reference.order();
+            assert!(order.details().authorizations().contains(plan.target()));
+            assert_eq!(
+                plan.account_url(),
+                Some(order.reference().intent().account().url())
+            );
+            assert_eq!(plan.target(), reference.url());
+            assert_eq!(plan.expires_at(), order.details().expires());
+            assert!(plan.binding().is_none());
+        }
+        Purpose::Acknowledge | Purpose::ReadChallenge => {
+            let selected = match (plan.purpose(), plan.issuance()) {
+                (Purpose::Acknowledge, Some(Issuance::Acknowledge(proof))) => proof.challenge(),
+                (Purpose::ReadChallenge, Some(Issuance::ReadChallenge(reference))) => reference,
+                _ => panic!("missing challenge binding"),
+            };
+            let order = selected.authorization().order();
+            let auth = selected.authorization_observation();
+            assert_eq!(auth.creation(), order.reference().intent().creation());
+            assert_eq!(auth.url(), selected.authorization().url());
+            assert!(order.details().authorizations().contains(auth.url()));
+            assert_eq!(
+                plan.account_url(),
+                Some(order.reference().intent().account().url())
+            );
+            assert_eq!(plan.target(), selected.url());
+            assert_eq!(
+                plan.expires_at(),
+                order
+                    .details()
+                    .expires()
+                    .into_iter()
+                    .chain(auth.expires())
+                    .min()
+            );
+            assert!(plan.binding().is_none());
+        }
+        Purpose::Finalize => {
+            let Some(Issuance::Finalize { order, csr }) = plan.issuance() else {
+                panic!("missing finalization binding")
+            };
+            let ready = order.observation();
+            let binding = plan.binding().unwrap();
+            assert_eq!(binding.attempt(), plan.attempt());
+            assert_eq!(binding.journal(), plan.journal());
+            let intent = binding.intent();
+            assert_eq!(intent.operation(), plan.operation());
+            assert_eq!(Some(intent.claim()), plan.claim());
+            let PinPurpose::Finalize(pin) = intent.purpose() else {
+                panic!("expected a leaf reservation")
+            };
+            assert_eq!(Some(pin.account()), plan.account_url());
+            assert_eq!(pin.account(), ready.reference().intent().account().url());
+            assert_eq!(pin.order(), ready.reference().url());
+            assert_eq!(pin.target(), ready.details().finalize());
+            assert_eq!(pin.target(), plan.target());
+            assert_eq!(pin.revision(), ready.revision());
+            assert_eq!(plan.expires_at(), ready.details().expires());
+            assert!(pin.retry_of().is_none());
+            assert_ne!(pin.leaf_fingerprint(), intent.claim().fingerprint());
+            assert!(
+                pin.leaf_fingerprint().as_bytes()
+                    == digest(&SHA256, csr.public_key().spki_der()).as_ref()
+            );
+            assert!(pin.csr_digest().as_bytes() == digest(&SHA256, csr.der()).as_ref());
+        }
+        _ => {}
+    }
+}
+
+impl Observer for Journal {
+    fn namespace(&self) -> JournalId {
+        self.inner.namespace()
+    }
+
+    fn supports_issuance(&self) -> bool {
+        self.inner.supports_issuance()
+    }
+
+    async fn allocate(&self, request: AllocationRequest<'_>) -> AdapterResult<Allocation> {
+        let fact = Fact::Allocate(
+            request.operation(),
+            request.origin(),
+            request.pin_intent().is_some(),
+        );
+        let result = self.inner.allocate(request).await?;
+        self.log.lock().unwrap().facts.push(fact);
+        Ok(result)
+    }
+
+    async fn admit<'a>(&self, request: AdmissionRequest<'a>) -> AdapterResult<Admission<'a>> {
+        let plan = request.plan();
+        check_plan(plan);
+        check_collection(plan, self.log.lock().unwrap().collection);
+        let id = plan.attempt();
+        let purpose = plan.purpose();
+        let result = self.inner.admit(request).await?;
+        self.log.lock().unwrap().facts.push(Fact::Admit(
+            id,
+            purpose,
+            matches!(result, Admission::Grant(_)),
+        ));
+        Ok(result)
+    }
+
+    async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
+        let plan = request.plan();
+        check_plan(plan);
+        check_collection(plan, self.log.lock().unwrap().collection);
+        let id = plan.attempt();
+        assert_eq!(
+            plan.binding(),
+            request.witness().map(ExclusionWitness::binding)
+        );
+        let pin = request.witness().map(ExclusionWitness::pin);
+        {
+            let mut log = self.log.lock().unwrap();
+            if log
+                .before_dispatch
+                .as_ref()
+                .is_some_and(|(purpose, _)| *purpose == plan.purpose())
+            {
+                let (_, action) = log.before_dispatch.take().unwrap();
+                drop(log);
+                action();
+            }
+        }
+        let result = self.inner.dispatch(request).await?;
+        let grant = match &result {
+            Dispatch::Recorded(receipt) => Some(receipt.body_limit()),
+            _ => None,
+        };
+        self.log
+            .lock()
+            .unwrap()
+            .facts
+            .push(Fact::Dispatch(id, pin, grant));
+        Ok(result)
+    }
+
+    async fn close_unsent(&self, request: CloseRequest<'_>) -> AdapterResult<UnsentProof> {
+        let id = request.plan().attempt();
+        let proof = self.inner.close_unsent(request).await?;
+        self.log.lock().unwrap().facts.push(Fact::Close(id));
+        Ok(proof)
+    }
+
+    async fn observe(&self, event: Observation<'_>) -> AdapterResult<()> {
+        let fact = Fact::Observe(
+            event.plan().attempt(),
+            event.receipt().status(),
+            event.kind(),
+        );
+        self.inner.observe(event).await?;
+        self.log.lock().unwrap().facts.push(fact);
+        Ok(())
+    }
+
+    async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
+        let fact = Fact::settlement(settlement.attempt());
+        assert_eq!(settlement.finalize_retry(), FinalizeRetry::NoReservation);
+        let plan = settlement.plan();
+        let id = ObservationId::new(plan.journal(), plan.attempt());
+        let response = &settlement.attempt().issuance;
+        let grant = settlement.attempt().body_grant.unwrap();
+        assert_eq!(settlement.body_limit(), grant);
+        assert_eq!(
+            settlement.body_charge(),
+            settlement.attempt().body_bytes.unwrap_or(grant)
+        );
+        if let Some(primary) = response.primary() {
+            assert_eq!(plan.purpose(), Purpose::Download);
+            assert_eq!(primary.source(), plan.target());
+            assert_eq!(primary.budget(), plan.download().unwrap().budget());
+            assert_eq!(primary.observed_by(), id);
+            assert_eq!(settlement.body_charge(), primary.pem().len());
+        }
+        if let Some(auth) = response.authorization() {
+            assert_eq!(plan.purpose(), Purpose::ReadAuthorization);
+            assert_eq!(auth.url(), plan.target());
+            assert_eq!(auth.observed_by(), id);
+        }
+        if let Some(challenge) = response.challenge() {
+            assert!(matches!(
+                plan.purpose(),
+                Purpose::Acknowledge | Purpose::ReadChallenge
+            ));
+            assert_eq!(challenge.details().url(), plan.target());
+            assert_eq!(challenge.observed_by(), id);
+        }
+        self.inner.settle(settlement).await?;
+        self.log.lock().unwrap().facts.push(fact);
+        Ok(())
+    }
+}

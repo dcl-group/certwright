@@ -1,0 +1,381 @@
+//! Independently scheduled order reads (RFC 8555 §§6.3, 7.1.3, 7.1.6 and 7.4).
+
+use certwright::{
+    AccountClaim, AccountId, AccountReference, BindingConflict, Certainty, FailureKind, JournalId,
+    LocationStatus, ObservationId, OrderIntent, OrderOrigin, OrderReference, OrderStatus, Purpose,
+    Stage,
+};
+
+use super::{
+    APEX, CERTIFICATE, CREATE, ECHO, FINALIZE, NEW_ORDER, ORDER, PROFILE, Reply, both, cold, head,
+    located,
+    peer::{delay, local},
+    post,
+};
+
+// Design §§3.1 and 10.1. Sharing the provider, public key and URL cannot replace the account,
+// creation journal or original intent. Refuse mismatched saved records before identity access.
+#[test]
+fn restored_references_remain_bound_to_the_original_account_journal_and_names() {
+    both(5, &[3, 5], |p, account| {
+        let created = p.created(account, "ready");
+        let known = created.reference();
+        let intent = known.intent();
+        let limits = p.client.limits();
+        let other_claim = AccountClaim::new(
+            p.claim.registry(),
+            p.client.scope(),
+            AccountId::new([7; 16]).unwrap(),
+            p.claim.fingerprint(),
+        );
+        let other_account =
+            AccountReference::from_trusted(&p.routes, &other_claim, intent.account().url(), limits)
+                .unwrap();
+        let other_journal = ObservationId::new(
+            JournalId::new([8; 16]).unwrap(),
+            intent.creation().attempt(),
+        );
+        let other_names = certwright::DnsNames::parse(["other.test"], limits).unwrap();
+        let before = p.identities();
+        for (parent, creation, names, selection) in [
+            (&other_account, intent.creation(), intent.names(), None),
+            (intent.account(), other_journal, intent.names(), None),
+            (intent.account(), intent.creation(), &other_names, None),
+            (
+                intent.account(),
+                intent.creation(),
+                intent.names(),
+                Some(PROFILE),
+            ),
+        ] {
+            let saved = OrderIntent::from_trusted(
+                parent,
+                intent.operation(),
+                creation,
+                names.clone(),
+                selection,
+                limits,
+            )
+            .unwrap();
+            let changed =
+                OrderReference::from_trusted(saved, known.url(), &p.routes, limits).unwrap();
+            let denied = p
+                .run(p.client.read_order(&p.op(), account, &changed))
+                .unwrap_err();
+            local(
+                &denied,
+                FailureKind::BindingMismatch,
+                Certainty::NotApplicable,
+            );
+        }
+        assert_eq!(p.identities(), before);
+        assert!(created.ready().is_some());
+    });
+}
+
+// RFC 8555 §7.1.3 and design §§3.2 and 7.1. The authoritative immutable set survives
+// rereading with a previously saved Location that does not contain a complete order body.
+#[test]
+fn immutable_disagreement_quarantines_the_original_creation_and_withdraws_ready() {
+    for (from, to) in [
+        ("LEAF.TEST", "other.test"),
+        (APEX, "/authz/apex?x=%2f"),
+        (FINALIZE, "/issue/%61?ref=%2f&ref=%2F"),
+        ("2030-01-01T00:00:00Z", "2030-01-01T00:00:01Z"),
+        ("2030-02-01T00:00:00Z", "2030-02-01T00:00:01Z"),
+        (ORDER, "/order/other"),
+    ] {
+        both(7, &[3, 5], |p, account| {
+            let created = p.created(account, "ready");
+            assert!(created.ready().is_some());
+            let known = created.reference();
+            let saved = OrderReference::from_trusted(
+                known.intent().clone(),
+                known.url(),
+                &p.routes,
+                p.client.limits(),
+            )
+            .unwrap();
+            assert!(saved.details().is_none());
+            let body = p.order("ready", "").replace(from, to);
+            let location = if from == ORDER { to } else { ORDER };
+            p.nonce("BA");
+            let reply = Reply::json(200, &body).field("Location", location);
+            p.queue(p.kid(ORDER, "BA", "", &reply));
+            let failed = p
+                .run(p.client.read_order(&p.op(), account, &saved))
+                .unwrap_err();
+            let row = post(
+                &failed.evidence,
+                Purpose::ReadOrder,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(
+                (failed.kind, failed.effect),
+                (FailureKind::BindingMismatch, Certainty::NotApplicable)
+            );
+            assert_eq!(
+                failed.evidence.binding_conflict,
+                Some(BindingConflict::Confirmed)
+            );
+            assert_eq!(row.issuance.creation(), Some(known.intent().creation()));
+            assert_ne!(row.id, known.intent().creation().attempt());
+            assert!(failed.evidence.provisional_order.is_none() && row.issuance.order().is_none());
+            assert_eq!(created.status(), &OrderStatus::Ready);
+            assert!(created.ready().is_none());
+            let before = p.identities();
+            for reference in [known, &saved] {
+                let denied = p
+                    .run(p.client.read_order(&p.op(), account, reference))
+                    .unwrap_err();
+                local(
+                    &denied,
+                    FailureKind::BindingMismatch,
+                    Certainty::NotApplicable,
+                );
+            }
+            assert_eq!(p.identities(), before);
+        });
+    }
+}
+
+// ACME Profiles draft 03 §4 and design §6.1. A default is absent from the creation request
+// and bound on later reads. A changed echo withdraws the old view while allowing reconciliation.
+#[test]
+fn a_server_selected_default_stays_bound_across_independent_reads() {
+    both(8, &[3, 5], |p, account| {
+        p.nonce("Aw");
+        let body = p.order("ready", ECHO);
+        p.queue(
+            p.kid(NEW_ORDER, "Aw", CREATE, &located(&body).nonce("BA"))
+                .effect(),
+        );
+        let created = p
+            .run(p.client.new_order(&p.op(), account, p.input()))
+            .unwrap();
+        p.check_order(&created, OrderOrigin::Created);
+        let known = created.value.reference();
+        assert!(known.intent().requested_profile().is_none());
+        assert!(
+            created
+                .value
+                .observation()
+                .details()
+                .selected_profile()
+                .is_some_and(|name| name == PROFILE)
+        );
+        assert!(created.value.ready().is_some());
+
+        let changed = p.order("ready", r#","profile":"private-other""#);
+        p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &changed).nonce("BQ")));
+        let failed = p
+            .run(p.client.read_order(&p.op(), account, known))
+            .unwrap_err();
+        post(
+            &failed.evidence,
+            Purpose::ReadOrder,
+            200,
+            Certainty::NotApplicable,
+        );
+        assert_eq!(failed.kind, FailureKind::BindingMismatch);
+        assert_eq!(
+            failed.evidence.binding_conflict,
+            Some(BindingConflict::Provisional)
+        );
+        assert!(created.value.ready().is_none());
+
+        p.nonce("Bg");
+        p.queue(p.kid(ORDER, "Bg", "", &Reply::json(200, &body)));
+        let read = p.run(p.client.read_order(&p.op(), account, known)).unwrap();
+        cold(&read.evidence);
+        p.check_order(&read, OrderOrigin::Read);
+        assert!(read.value.ready().is_some() && created.value.ready().is_none());
+        assert!(
+            read.value
+                .observation()
+                .details()
+                .selected_profile()
+                .is_some_and(|name| name == PROFILE)
+        );
+    });
+}
+
+// RFC 8555 §§6.7 and 7.1.6. An embedded problem is diagnostic even when its type
+// on a top-level error response would have had operational significance.
+#[test]
+fn unknown_and_terminal_states_are_observations_without_progression() {
+    for status in ["opaque-future", "invalid"] {
+        both(7, &[3, 5], |p, account| {
+            let created = p.created(account, "ready");
+            let body = p.order(status, r#","error":{"type":"urn:ietf:params:acme:error:badNonce","detail":"remote-reason"}"#);
+            p.nonce("BA");
+            p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &body).nonce("BQ")));
+            let read = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap();
+            p.check_order(&read, OrderOrigin::Read);
+            let row = read.evidence.decisive_attempt().unwrap();
+            assert!(row.rejection.is_none() && row.problem.is_none());
+            assert!(
+                read.value
+                    .error()
+                    .unwrap()
+                    .detail()
+                    .is_some_and(|value| value == "remote-reason")
+            );
+            assert!(read.value.ready().is_none() && read.value.certificate().is_none());
+            assert!(created.ready().is_none());
+            if status == "invalid" {
+                assert_eq!(read.value.status(), &OrderStatus::Invalid);
+            } else {
+                assert!(
+                    matches!(read.value.status(), OrderStatus::Unknown(value) if value == status)
+                );
+            }
+        });
+    }
+}
+
+// Design §7.1. An early issuance is an anomaly. Only the separately authorized
+// POST-as-GET supplies a live certificate reference, which is tied to that observation.
+#[test]
+fn early_processing_or_valid_requires_reconciliation_before_certificate_access() {
+    for status in ["processing", "valid"] {
+        both(8, &[3, 5], |p, account| {
+            let created = p.created(account, status);
+            assert!(created.observation().requires_reconciliation());
+            assert!(created.certificate().is_none() && created.ready().is_none());
+
+            p.nonce("BA");
+            let body = p.order("valid", "");
+            p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &body).nonce("BQ")));
+            let read = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap();
+            p.check_order(&read, OrderOrigin::Read);
+            assert!(!read.value.observation().requires_reconciliation());
+            let certificate = read.value.certificate().unwrap();
+            assert!(certificate.url().as_str().eq(&p.url(CERTIFICATE)));
+            assert_eq!(
+                certificate.order().observed_by(),
+                read.value.observation().observed_by()
+            );
+
+            let changed = body.replace(CERTIFICATE, "/other-chain");
+            p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &changed)));
+            let failed = p
+                .run(
+                    p.client
+                        .read_order(&p.op(), account, read.value.reference()),
+                )
+                .unwrap_err();
+            post(
+                &failed.evidence,
+                Purpose::ReadOrder,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(
+                failed.evidence.binding_conflict,
+                Some(BindingConflict::Confirmed)
+            );
+            assert!(read.value.certificate().is_none());
+        });
+    }
+}
+
+// RFC 8555 §§7.1.3 and 7.4. A 201 on a read, a pending object lacking expires, or
+// a valid object lacking a certificate cannot replace the order or create a new handle.
+#[test]
+fn unusable_read_responses_never_replace_the_saved_location() {
+    for (status, observed, missing) in [
+        (201, "ready", None),
+        (202, "ready", None),
+        (200, "pending", Some("expires")),
+        (200, "valid", Some("certificate")),
+    ] {
+        both(7, &[3, 5], |p, account| {
+            let created = p.created(account, "pending");
+            let mut body = p.order(observed, "");
+            if let Some(field) = missing {
+                body = body.replace(&format!(r#""{field}":"#), r#""ignored":"#);
+            }
+            let reply = Reply::json(status, &body).field("Location", "/order/other");
+            p.nonce("BA");
+            p.queue(p.kid(ORDER, "BA", "", &reply));
+            let failed = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap_err();
+            let row = post(
+                &failed.evidence,
+                Purpose::ReadOrder,
+                status,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(failed.kind, FailureKind::InvalidResponse);
+            assert_eq!(failed.effect, Certainty::NotApplicable);
+            assert_eq!(
+                failed.stage,
+                if status == 200 {
+                    Stage::BodyComplete
+                } else {
+                    Stage::Headers
+                }
+            );
+            assert!(
+                failed.evidence.provisional_order.is_none()
+                    && failed.evidence.binding_conflict.is_none()
+            );
+            assert_eq!(head(row).info().location_status(), LocationStatus::Valid);
+            assert!(created.reference().url().as_str().eq(&p.url(ORDER)));
+        });
+    }
+}
+
+// RFC 8555 §6.6 and RFC 9110 §10.2.3. A body-only hold and a 503 both stop
+// the next independently identified operation before any nonce or signature.
+#[test]
+fn rate_limited_and_unavailable_reads_record_the_hold_before_returning() {
+    for status in [400, 503] {
+        both(7, &[3, 5], |p, account| {
+            let created = p.created(account, "pending");
+            p.nonce("BA");
+            let body = if status == 400 {
+                r#"{"type":"urn:ietf:params:acme:error:rateLimited"}"#
+            } else {
+                r#"{"type":"urn:ietf:params:acme:error:serverInternal"}"#
+            };
+            let reply = Reply::problem(status, body).field("Retry-After", "120");
+            p.queue(p.kid(ORDER, "BA", "", &reply));
+            let failed = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap_err();
+            let row = post(
+                &failed.evidence,
+                Purpose::ReadOrder,
+                status,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(row.body_limit_recorded, status == 400);
+            assert_eq!(
+                failed.kind,
+                if status == 400 {
+                    FailureKind::RateLimited
+                } else {
+                    FailureKind::Unavailable
+                }
+            );
+            delay(row, 120);
+            let deferred = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap_err();
+            assert!(matches!(deferred.kind, FailureKind::Deferred(_)));
+            assert_eq!(
+                (deferred.stage, deferred.effect),
+                (Stage::Allocated, Certainty::NotApplicable)
+            );
+            assert_ne!(failed.evidence.operation, deferred.evidence.operation);
+        });
+    }
+}

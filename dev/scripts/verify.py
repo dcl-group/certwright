@@ -680,7 +680,7 @@ def verify_pair(output, roots, package, cargo, locked):
     consumer = output / name
     tests = consumer / "tests"
     tests.mkdir(parents=True)
-    suites = ("accounts", "account_recovery", "order_recovery")
+    suites = ("accounts", "account_recovery", "orders", "order_recovery")
     for suite in suites:
         directory = WORKSPACE / CLIENT / "tests"
         shutil.copyfile(directory / f"{suite}.rs", tests / f"{suite}.rs")
@@ -739,6 +739,9 @@ def verify_pair(output, roots, package, cargo, locked):
             "an_accepted_dns01_trigger_survives_fresh_reads_and_new_propagation_evidence: test",
             "a_later_ready_read_cannot_release_an_interrupted_csr_submission: test",
             "losing_the_quarantine_reply_cannot_restore_the_original_location: test",
+            "dns::apex_and_wildcard_share_a_txt_set_through_distinct_signed_challenges_and_issuance: test",
+            "download::an_unread_or_interrupted_primary_forfeits_the_entire_grant: test",
+            "finalize::an_unknown_submission_survives_a_fresh_ready_observation: test",
         }
         <= names,
         "Expected the public workflow and recovery suites",
@@ -874,6 +877,8 @@ def main():
             "account_recovery",
             "--test",
             "order_recovery",
+            "--test",
+            "orders",
         )
 
         dirty_flag = ["--allow-dirty"] if options.allow_dirty else []
