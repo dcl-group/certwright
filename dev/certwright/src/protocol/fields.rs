@@ -143,6 +143,24 @@ impl ResponseInfo {
         &self.links.terms
     }
 
+    /// The sole applicable, displayable terms link for an operator decision (RFC 8555 §7.3.3).
+    ///
+    /// An unusable competing link prevents a decision even when it also carries the index
+    /// relation. The returned reference grants no consent or authority to make a request.
+    #[must_use]
+    pub fn unique_terms_of_service(&self) -> Option<&DisplayReference> {
+        match self.terms_of_service_links() {
+            [terms]
+                if !self.links.unusable_terms
+                    && self.link_status() == LinkStatus::Valid
+                    && terms.display_url().is_some() =>
+            {
+                Some(terms)
+            }
+            _ => None,
+        }
+    }
+
     /// Sensitive, non-index relation observations in order of first appearance.
     #[must_use]
     pub fn links(&self) -> &[Link] {

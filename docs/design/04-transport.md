@@ -227,13 +227,16 @@ Record one bounded diagnostic per head. Distinguish a match, absence, malformed 
 distinct competing targets and a well-formed mismatch. Repeated identical references count once for
 comparison and separately toward the Link limit. Expose only the already known directory on a match.
 Keep foreign or invalid targets out of index evidence. A valid target can independently provide
-inert `help` or `terms-of-service` metadata under [section 6](06-directory-accounts.md). This
-diagnostic alone cannot fail a valid response, authorize a request, change the scope or replace the
-directory. Apply independent constraints on other relations. Never promote an index target into an
-actionable next, up or alternate link. A single link combining index with an actionable relation is
-ambiguous and grants no authority. Do not require an index on the directory itself. For the
-diagnostic, unsafe or malformed index data takes precedence over ambiguity, then mismatch. An
-otherwise well-formed HTTPS reference to another directory is a mismatch, even on a different host.
+inert `help` or `terms-of-service` metadata under [section 6](06-directory-accounts.md). If an
+applicable index target cannot be retained, keep only the presence of its competing terms relation.
+An operator challenge cannot use another terms link as unique in that case. An unrelated invalid
+index cannot invalidate a separate terms link. This diagnostic alone cannot fail a valid response,
+authorize a request, change the scope or replace the directory. Apply independent constraints on
+other relations. Never promote an index target into an actionable next, up or alternate link. A
+single link combining index with an actionable relation is ambiguous and grants no authority. Do not
+require an index on the directory itself. For the diagnostic, unsafe or malformed index data takes
+precedence over ambiguity, then mismatch. An otherwise well-formed HTTPS reference to another
+directory is a mismatch, even on a different host.
 
 ### Address policy
 

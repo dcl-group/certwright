@@ -84,6 +84,7 @@ pub(super) struct Links {
     pub items: Vec<Link>,
     pub help: Vec<DisplayReference>,
     pub terms: Vec<DisplayReference>,
+    pub unusable_terms: bool,
 }
 
 pub(super) fn inspect(fields: &ResponseFields, context: &Context<'_>) -> Links {
@@ -100,6 +101,7 @@ pub(super) fn inspect(fields: &ResponseFields, context: &Context<'_>) -> Links {
             items: Vec::new(),
             help: Vec::new(),
             terms: Vec::new(),
+            unusable_terms: false,
         },
     };
     for field in fields.values("link") {
@@ -176,6 +178,9 @@ impl List {
     fn record(&mut self, raw: &[u8], rels: Relations, context: &Context<'_>) {
         if rels.index {
             let target = context.resolve(raw);
+            // An unresolvable index must stay out of public evidence. Keep only the
+            // fact that a competing terms relation exists (RFC 8288 §3.3).
+            self.result.unusable_terms |= rels.terms && target.is_none();
             let human = target.is_some() && (rels.help || rels.terms);
             self.index(target, !rels.resources.is_empty(), context);
             if !human {

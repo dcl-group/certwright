@@ -439,3 +439,24 @@ fn an_account_location_needs_a_read_route_after_registration_or_lookup() {
         }
     }
 }
+
+#[test]
+fn an_unusable_index_does_not_hide_competing_terms_or_block_unrelated_links() {
+    // RFC 8288 §3.3 and RFC 8555 §7.3.3. Count applicable relations independently.
+    let safe = "</terms>; rel=terms-of-service";
+    let related = "<http://other.example/unsafe>; rel=\"index terms-of-service\"";
+    let separate = "<http://other.example/unsafe>; rel=index";
+    for pair in [[safe, related], [related, safe]] {
+        let reply = links(&pair);
+        assert_eq!(reply.index(), IndexStatus::Invalid);
+        assert_eq!(reply.link_status(), LinkStatus::Valid);
+        assert!(reply.unique_terms_of_service().is_none());
+        assert_eq!(reply.terms_of_service_links().len(), 1);
+    }
+    let reply = links(&[safe, separate]);
+    assert_eq!(reply.index(), IndexStatus::Invalid);
+    assert!(reply.unique_terms_of_service().is_some());
+    let other = "<http://other.example/unsafe>; rel=\"index terms-of-service\"; anchor=\"/other\"";
+    assert!(links(&[safe, other]).unique_terms_of_service().is_some());
+    assert!(links(&[safe, safe]).unique_terms_of_service().is_none());
+}

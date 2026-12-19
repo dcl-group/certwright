@@ -194,3 +194,5 @@
 - The one-account volatile observer blocks another registration across an uncertain reply, an
   observed lookup hit and the caller's confirmation step. A lookup miss cannot reopen a possible
   creation.
+- An invalid index target with a simultaneous terms relation now prevents a competing terms link
+  from appearing unique. The rejected index URL remains unavailable.
