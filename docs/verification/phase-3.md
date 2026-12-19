@@ -166,6 +166,21 @@ acknowledgment and released pin. For the lost reply require no acknowledged head
 unresolved pin even after settlement. The synthetic resources are sufficient for wire verification
 only. The script does not implement ACME account policy or issue a certificate.
 
+### Empty paths and the header receipt
+
+[The signed peer](../../dev/certwright/tests/support/signed_peer.rs) also tests an empty path with
+no query, an empty query and repeated query keys with mixed-case escapes. The HTTP origin-form gains
+one slash. The ES256 and nested HS256 protected URLs keep the absolute spelling, including the
+absence of that slash. See [RFC 9112 §3.2.1](https://www.rfc-editor.org/rfc/rfc9112#section-3.2.1)
+and [RFC 8555 §6.4](https://www.rfc-editor.org/rfc/rfc8555#section-6.4).
+
+Send the whole short registration response in one scripted TLS write. Pause the observer before it
+acknowledges the POST headers. The peer finishes with three requests and one effect. The only call
+to the connector's body reader so far belongs to directory discovery. Dropping the operation at this
+point leaves the POST unsettled. Releasing the observer permits one more read and settlement. Repeat
+both branches for all three targets over both TLS versions. This counts explicit body reads. It does
+not measure bytes buffered inside TLS or the HTTP decoder.
+
 ### Nonce GET body limits
 
 Separate TLS cases serve a problem document of 65,535, 65,536 or 65,537 bytes, once with

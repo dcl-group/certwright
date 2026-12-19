@@ -3,9 +3,11 @@
 
 use std::{
     collections::HashSet,
-    future::ready,
+    future::{poll_fn, ready},
     net::{IpAddr, Ipv4Addr},
+    pin::pin,
     sync::Arc,
+    task::Poll,
     time::Duration,
 };
 
@@ -19,11 +21,12 @@ use tokio::runtime::Builder;
 use zeroize::Zeroizing;
 
 use crate::{
-    AccountClaim, AccountId, AdapterResult, AwsLcCrypto, AwsLcSigner, Certainty, Client,
-    CorrelationToken, DirectorySnapshot, DirectoryUrl, EabHandle, Evidence, FailureKind,
-    HttpsTransport, IsolatedRegistry, Limits, Method, NeverCancel, OperationContext, OperationId,
-    ProductVersion, ProviderId, Purpose, RegistryId, ReleaseKind, ResolvedAddresses, Resolver,
-    RoutingPolicy, Scope, Signer, Target, TokioClock, TransportIdentity,
+    AccountClaim, AccountId, AdapterResult, AwsLcCrypto, AwsLcSigner, BodyBytes, BodyLimits,
+    Certainty, Client, CorrelationToken, DirectorySnapshot, DirectoryUrl, Dispatched, EabHandle,
+    Evidence, FailureKind, FramingPolicy, HttpsBody, HttpsTransport, IsolatedRegistry, Limits,
+    Method, NeverCancel, OperationContext, OperationId, ProductVersion, ProviderId, Purpose,
+    Received, RegistryId, ReleaseKind, ResolvedAddresses, Resolver, RoutingPolicy, Scope, Signer,
+    Target, TokioClock, Transport, TransportIdentity,
     exchange::signed::{self, Access, Request},
 };
 
@@ -50,7 +53,7 @@ impl Resolver for Loopback {
     }
 }
 
-type Host = Client<HttpsTransport<Loopback>, Journal, TokioClock, AwsLcCrypto>;
+type Host<T = HttpsTransport<Loopback>> = Client<T, Journal, TokioClock, AwsLcCrypto>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -86,6 +89,14 @@ fn step(peer: &MockServer, method: &str, path: &str, head: &str, body: &[u8]) ->
 }
 
 fn client(peer: &MockServer, log: Arc<Log>) -> Host {
+    with_connector(peer, log, std::convert::identity)
+}
+
+fn with_connector<T: Transport>(
+    peer: &MockServer,
+    log: Arc<Log>,
+    wrap: impl FnOnce(HttpsTransport<Loopback>) -> T,
+) -> Host<T> {
     let limits = Limits::new(WAIT, WAIT)
         .unwrap()
         .with_concurrency(1)
@@ -103,7 +114,7 @@ fn client(peer: &MockServer, log: Arc<Log>) -> Host {
     }
     let https = HttpsTransport::new(routes.clone(), Loopback, &[peer.root_der()]).unwrap();
     Client::new(
-        https,
+        wrap(https),
         Journal(log),
         TokioClock::new(),
         limits,
@@ -113,7 +124,11 @@ fn client(peer: &MockServer, log: Arc<Log>) -> Host {
     .with_crypto(AwsLcCrypto)
 }
 
-fn operation<'a>(client: &'a Host, tag: &'a CorrelationToken, id: u8) -> OperationContext<'a> {
+fn operation<'a>(
+    client: &'a Host<impl Transport>,
+    tag: &'a CorrelationToken,
+    id: u8,
+) -> OperationContext<'a> {
     OperationContext {
         scope: client.scope(),
         operation: OperationId::new([id; 16]).unwrap(),
@@ -126,10 +141,18 @@ fn operation<'a>(client: &'a Host, tag: &'a CorrelationToken, id: u8) -> Operati
 }
 
 async fn discover(client: &Host, peer: &MockServer) -> DirectorySnapshot {
+    discover_at(client, peer, ACCOUNT).await
+}
+
+async fn discover_at(
+    client: &Host<impl Transport>,
+    peer: &MockServer,
+    registration: &str,
+) -> DirectorySnapshot {
     // RFC 8555 §7.1.1. Require the exact advertised case-sensitive registration URI.
     let origin = peer.origin();
     let body = format!(
-        r#"{{"newNonce":"{origin}{NONCE}","newAccount":"{origin}{ACCOUNT}","newOrder":"{origin}/order","meta":{{"externalAccountRequired":true}}}}"#
+        r#"{{"newNonce":"{origin}{NONCE}","newAccount":"{origin}{registration}","newOrder":"{origin}/order","meta":{{"externalAccountRequired":true}}}}"#
     );
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
@@ -337,7 +360,7 @@ struct Registration {
 }
 
 impl Registration {
-    fn new(client: &Host, url: &Target) -> Self {
+    fn new(client: &Host<impl Transport>, url: &Target) -> Self {
         let signer =
             AwsLcSigner::new(EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap())
                 .unwrap();
@@ -680,6 +703,170 @@ fn volatile_rejection_and_lost_delivery_stop() {
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         for mode in [Mode::Volatile, Mode::Lost] {
             runtime.block_on(exercise(version, mode));
+        }
+    }
+}
+
+// Count calls at the connector boundary, including the read of an already buffered body.
+// The existing cases above still use HttpsTransport directly.
+struct CountReads {
+    inner: HttpsTransport<Loopback>,
+    log: Arc<Log>,
+}
+
+impl Transport for CountReads {
+    type Body = HttpsBody;
+
+    fn framing_policy(&self) -> FramingPolicy {
+        self.inner.framing_policy()
+    }
+
+    fn supports(&self, routing: &RoutingPolicy) -> bool {
+        self.inner.supports(routing)
+    }
+
+    fn preflight(&self) -> AdapterResult<()> {
+        self.inner.preflight()
+    }
+
+    fn start(
+        &self,
+        request: Dispatched<'_>,
+    ) -> impl Future<Output = AdapterResult<Received<Self::Body>>> + Send {
+        self.inner.start(request)
+    }
+
+    fn read(
+        &self,
+        body: Self::Body,
+        limits: BodyLimits,
+    ) -> impl Future<Output = AdapterResult<BodyBytes>> + Send {
+        self.log.note(Mark::Body).unwrap();
+        self.inner.read(body, limits)
+    }
+}
+
+fn script_empty_path(
+    peer: &MockServer,
+    suffix: &str,
+    registration: &Registration,
+) -> (usize, usize) {
+    let absolute = format!("{}{suffix}", peer.origin());
+    let key = registration.signer.public().unwrap();
+    let body = expected(&absolute, key.jwk());
+    let issued = "HTTP/1.1 204 No Content\r\nReplay-Nonce: AQ\r\nCache-Control: no-store\r\n\r\n";
+    peer.enqueue(
+        step(peer, "HEAD", NONCE, issued, &[])
+            .issue_nonce("AQ")
+            .unwrap(),
+    )
+    .unwrap();
+    let head = format!(
+        "HTTP/1.1 201 Created\r\nLocation: {}/acct/1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        peer.origin(),
+        REGISTERED.len()
+    );
+    let id = peer
+        .enqueue(
+            step(peer, "POST", &format!("/{suffix}"), &head, REGISTERED)
+                .expect_jwk(
+                    &absolute,
+                    key.public_key().key_bytes(),
+                    "AQ",
+                    body.as_bytes(),
+                )
+                .unwrap()
+                .expect_eab(EXTERNAL, credential(), 32)
+                .unwrap()
+                .effect(),
+        )
+        .unwrap();
+    (id, head.len().checked_add(REGISTERED.len()).unwrap())
+}
+
+async fn empty_path(version: TlsVersion, suffix: &str, acknowledge: bool) {
+    // RFC 8555 sections 6.4, 7.3.4 and RFC 9112 §3.2.1. The slash belongs only to origin-form.
+    // The independently constructed outer and inner expectations both use the absolute URL.
+    let peer = MockServer::start_with(version).unwrap();
+    let log = Arc::new(Log {
+        pause_signed_observation: Some(Mark::Head),
+        permit_lifetime: Some(WAIT),
+        ..Log::default()
+    });
+    let client = with_connector(&peer, log.clone(), |inner| CountReads {
+        inner,
+        log: log.clone(),
+    });
+    let directory = discover_at(&client, &peer, suffix).await;
+    assert_eq!(log.count(Mark::Body), 1);
+    let account = directory.data().new_account();
+    let registration = Registration::new(&client, account);
+    let (id, response_bytes) = script_empty_path(&peer, suffix, &registration);
+    let tag = CorrelationToken::new("one-write").unwrap();
+    let op = operation(&client, &tag, 2);
+    {
+        let mut future = pin!(signed::execute(
+            &client,
+            &op,
+            registration.request(&directory),
+            |metadata, bytes| {
+                assert_eq!(metadata.status(), 201);
+                assert!(bytes == REGISTERED);
+                Ok(())
+            }
+        ));
+        poll_fn(|cx| {
+            assert!(future.as_mut().poll(cx).is_pending());
+            if log.count(Mark::Head) == 3 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        // The entire scripted response fits in one write. Even when the peer has finished,
+        // the client may not resume the message before its header receipt is acknowledged.
+        let observed = peer.wait_done(id, WAIT).unwrap();
+        assert_eq!(observed.outcome, PeerResult::Complete);
+        assert!(observed.effect && observed.request);
+        assert_eq!(observed.tls, Some(version));
+        assert_eq!(observed.response_bytes, response_bytes);
+        assert_eq!(observed.body_bytes, REGISTERED.len());
+        assert_eq!(log.count(Mark::Body), 1);
+        assert_eq!(log.count(Mark::Settle), 2);
+        if acknowledge {
+            log.control.release();
+            let result = future.await.unwrap();
+            let attempt = result.evidence.decisive_attempt().unwrap();
+            assert!(attempt.headers_recorded && attempt.settled);
+            assert_eq!(attempt.body_bytes, Some(REGISTERED.len()));
+            assert_eq!(attempt.effect, Certainty::Confirmed);
+            assert_eq!(
+                attempt.pin.as_ref().unwrap().released,
+                Some(ReleaseKind::Settled)
+            );
+        }
+    }
+    let expected = if acknowledge { (2, 3) } else { (1, 2) };
+    assert_eq!((log.count(Mark::Body), log.count(Mark::Settle)), expected);
+    for marker in [Mark::Allocate, Mark::Admit, Mark::Debit] {
+        assert_eq!(log.count(marker), 3);
+    }
+    let closed = peer.shutdown().unwrap();
+    assert_eq!(
+        (closed.requests, closed.connections, closed.effects),
+        (3, 3, 1)
+    );
+}
+
+#[test]
+fn empty_paths_preserve_signed_bytes_and_wait_for_the_receipt() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        for suffix in ["", "?", "?x=%2f&x=%2F&x="] {
+            for acknowledge in [false, true] {
+                runtime.block_on(empty_path(version, suffix, acknowledge));
+            }
         }
     }
 }
