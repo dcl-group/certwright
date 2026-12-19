@@ -146,13 +146,17 @@ These tests establish no consent, account, order or certificate lifecycle.
 
 For signed interruption tests, run
 `cargo test -p certwright --locked --lib exchange::tests::signing::recovery` from the same
-directory. This separate test uses an in-memory wire script and a file-backed projection for a
-single synthetic operation. It forces worker exit at 12 boundaries from the initial reservation
-through settlement of a signed retry. It compares every committed marker with a fixed prefix, then
-reopens the journal and attempts the same operation in another process. The journal must refuse it
-before a new reservation, signature or dispatch. The fixture never persists keys, nonces, protected
-fields or payloads. It proves refusal after process loss. Storage authentication, power loss and
-distributed reconciliation need separate evidence.
+directory. The test uses an in-memory wire script and a file-backed journal for one synthetic
+operation. It kills the worker after each of 28 events from the first allocation through release of
+the retry pin. It compares the committed events to the expected prefix, then attempts the same
+operation in two successive new processes. The journal must refuse both before another reservation,
+signature or dispatch. The file contains no keys, nonces, protected fields or payloads.
+
+A separate case keeps the inventory in the parent process. Kill the worker after the parent pins the
+key and before the worker gets the reply. Verify the pending role, the unchanged witness and the
+refusal of competing claims after each restart. The parent stays alive throughout. Storage
+authentication, loss of the inventory, power loss and distributed reconciliation need separate
+evidence.
 
 ## Fresh certificate requests
 

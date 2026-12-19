@@ -126,8 +126,9 @@
 - Connected the bounded JOSE encoder, nonce pool and registry to the private exchange path.
   Automatic retries require durable badNonce acknowledgment, settlement and any required pin
   release.
-- Added 12 process-interruption boundaries for signed work. Reopened each test journal in a fresh
-  worker and required refusal before another reservation, signature or dispatch.
+- Interrupted a signed operation after each of 28 recorded events and before a separate registry
+  replied. Reopened each journal twice and required refusal before another reservation, signature or
+  dispatch.
 - Reserved the exact badNonce replacement across settlement and key cleanup. A full nonce pool now
   reports the local capacity limit and retains the acknowledged refusal.
 - Tested nonce cache expiry and endpoint changes during signed work. Covered a registry

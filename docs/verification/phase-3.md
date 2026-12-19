@@ -124,9 +124,20 @@ verification only. The script does not implement ACME account policy or issue a 
 ## Worker loss
 
 The [signed interruption test](../../dev/certwright/src/exchange/tests/signing/recovery.rs) uses a
-file-backed event prefix and an in-memory wire script. Kill the worker at each of 12 boundaries,
-verify the exact prefix, then reopen in a separate process. The store rejects a previously allocated
-intent before a new reservation, signature or dispatch. This covers refusal to repeat uncertain
-work. It does not resolve a remote outcome, simulate power loss or implement an authenticated
-durable registry. The [nine discovery scenarios](phase-2.md#worker-loss) remain separate and keep
-their TLS peer alive across worker loss.
+file-backed event prefix and an in-memory wire script. At each of 28 events, kill the worker after
+the append and sync. Check the exact prefix before and after the kill and reopen it in two
+successive processes. The trace spans the initial allocation and pin, nonce acquisition, signed
+POST, definitive badNonce rejection, settlement and release, then a new allocation and pin, a second
+signed POST and its terminal release. Each restart must refuse the prior intent before another
+reservation, signature or dispatch.
+
+A 29th scenario tests a lost reservation reply. The worker asks the parent to pin a single
+predefined binding. The parent commits the reservation in its isolated inventory and kills the
+worker before acknowledging it. Only the allocation has reached the journal. Both restarts leave the
+pin in force. Repeating the original reservation in the inventory returns the same witness, a new
+attempt for that owner defers and a different owner receives `KeyConflict`.
+
+The inventory stays in a live process throughout this last test. It provides no evidence of
+inventory restoration, remote reconciliation, storage authentication or power loss tolerance. The
+[nine discovery scenarios](phase-2.md#worker-loss) remain separate and keep their TLS peer alive
+across worker loss.

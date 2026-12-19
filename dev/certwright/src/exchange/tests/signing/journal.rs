@@ -148,6 +148,9 @@ impl Registry for Inventory {
         claim: &AccountClaim,
         binding: &PinBinding,
     ) -> RegistryResult<PinReservation> {
+        if let Some(disk) = &self.log.disk {
+            disk.before_reservation(claim, binding);
+        }
         let result = self.isolated.reserve_account_key(claim, binding).await?;
         self.log
             .note(Mark::Reserve)

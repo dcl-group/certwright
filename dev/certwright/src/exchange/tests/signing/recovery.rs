@@ -13,9 +13,12 @@ use std::{
     time::Duration,
 };
 
-use crate::{FailureKind, OperationId};
+use crate::{
+    AccountClaim, AccountId, AccountRole, AttemptId, FailureKind, IsolatedRegistry, OperationId,
+    PinBinding, PinIntent, PinReservation, Registry, RegistryError,
+};
 
-use super::{Log, Mark, Reply, setup};
+use super::{ENDPOINTS, Fixture, Log, Mark, Reply, Script, claim, delay, drive, journal_id, setup};
 
 const RECORD: &str = "signed.events";
 const CHILD: &str = "CERTWRIGHT_TEST_SIGNED_PREFIX";
@@ -25,16 +28,67 @@ const WORKER: &str = "exchange::tests::signing::recovery::worker";
 // The signed parent is allocated first. HEAD spends the first credit. Each POST
 // spends one more. A new reservation requires rejection, settlement and release.
 const TRACE: &[u8] = b"APGAGDHSKVDWHBRSLAPGKVDWHBSL";
-const CUTS: [usize; 12] = [2, 6, 9, 11, 12, 15, 16, 17, 19, 23, 24, 27];
+const PAUSED: &str = "AT-SIGNED-CUT";
+const PIN_REQUEST: &str = "RESERVE-FIXTURE-ONE";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Cut {
+    Recorded(usize),
+    LostPinReply,
+}
+
+impl Cut {
+    fn argument(self) -> String {
+        match self {
+            Self::Recorded(n) => n.to_string(),
+            Self::LostPinReply => String::from("pin"),
+        }
+    }
+
+    fn prefix(self) -> &'static [u8] {
+        match self {
+            Self::Recorded(n) => &TRACE[..n],
+            Self::LostPinReply => b"A",
+        }
+    }
+
+    fn signal(self) -> &'static str {
+        match self {
+            Self::Recorded(_) => PAUSED,
+            Self::LostPinReply => PIN_REQUEST,
+        }
+    }
+}
+
+fn pause(signal: &str) -> ! {
+    let mut out = io::stdout().lock();
+    writeln!(out, "\n{signal}").unwrap();
+    out.flush().unwrap();
+    drop(out);
+    loop {
+        thread::park();
+    }
+}
 
 pub(super) struct Disk {
-    cut: usize,
+    cut: Cut,
     prior: Vec<u8>,
 }
 
 impl Disk {
     pub(super) fn fenced(&self, operation: OperationId) -> bool {
         operation.as_bytes() == &1_u128.to_be_bytes() && self.prior.starts_with(b"A")
+    }
+
+    pub(super) fn before_reservation(&self, claim: &AccountClaim, binding: &PinBinding) {
+        if self.cut == Cut::LostPinReply {
+            // The one possible request has an exact shared definition. No sensitive field
+            // crosses stdout. The parent owns the selected inventory and withholds its reply.
+            assert_eq!(self.prior.len(), 0);
+            assert_eq!(binding, &first_request());
+            assert_eq!(binding.intent().claim(), claim);
+            pause(PIN_REQUEST);
+        }
     }
 
     pub(super) fn record(&self, mark: Mark) {
@@ -57,14 +111,9 @@ impl Disk {
         let mut file = OpenOptions::new().append(true).open(RECORD).unwrap();
         file.write_all(&[byte]).unwrap();
         file.sync_all().unwrap();
-        if file.metadata().unwrap().len() == u64::try_from(self.cut).unwrap() {
-            let mut out = io::stdout().lock();
-            out.write_all(b"\nAT-SIGNED-CUT\n").unwrap();
-            out.flush().unwrap();
-            drop(out);
-            loop {
-                thread::park();
-            }
+        let size = usize::try_from(file.metadata().unwrap().len()).unwrap();
+        if self.cut == Cut::Recorded(size) {
+            pause(PAUSED);
         }
     }
 }
@@ -78,12 +127,17 @@ fn read(file: File) -> Vec<u8> {
 #[test]
 fn worker() {
     let Ok(value) = env::var(CHILD) else { return };
-    let cut = value.parse::<usize>().unwrap();
-    assert!(CUTS.contains(&cut));
+    let cut = if value == "pin" {
+        Cut::LostPinReply
+    } else {
+        let n = value.parse::<usize>().unwrap();
+        assert!((1..=TRACE.len()).contains(&n));
+        Cut::Recorded(n)
+    };
     let prior = read(File::open(RECORD).unwrap());
     let reopen = env::var_os(REOPEN).is_some();
     let replies = if reopen {
-        assert_eq!(prior.as_slice(), &TRACE[..cut]);
+        assert_eq!(prior.as_slice(), cut.prefix());
         vec![]
     } else {
         assert_eq!(prior.len(), 0);
@@ -112,7 +166,10 @@ fn worker() {
     assert_eq!(h.log.marks.lock().unwrap().len(), 0);
 }
 
-struct Workspace(PathBuf);
+struct Workspace {
+    path: PathBuf,
+    cut: Cut,
+}
 struct Running(Child);
 
 impl Drop for Running {
@@ -124,29 +181,34 @@ impl Drop for Running {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join(RECORD));
-        let _ = fs::remove_dir(&self.0);
+        let _ = fs::remove_file(self.path.join(RECORD));
+        let _ = fs::remove_dir(&self.path);
     }
 }
 
 impl Workspace {
-    fn new(cut: usize) -> Self {
-        let dir = env::temp_dir().join(format!("certwright-signed-{}-{cut}", process::id()));
-        fs::create_dir(&dir).unwrap();
-        let workspace = Self(dir);
-        File::create_new(workspace.0.join(RECORD))
+    fn new(cut: Cut) -> Self {
+        let path = env::temp_dir().join(format!(
+            "certwright-signed-{}-{}",
+            process::id(),
+            cut.argument()
+        ));
+        fs::create_dir(&path).unwrap();
+        let workspace = Self { path, cut };
+        File::create_new(workspace.path.join(RECORD))
             .unwrap()
             .sync_all()
             .unwrap();
         workspace
     }
 
-    fn run(&self, cut: usize, reopen: bool) {
+    fn run(&self, reopen: bool, while_paused: impl FnOnce()) {
+        let cut = self.cut;
         let mut command = Command::new(env::current_exe().unwrap());
         command
-            .current_dir(&self.0)
+            .current_dir(&self.path)
             .args(["--exact", WORKER, "--nocapture"])
-            .env(CHILD, cut.to_string())
+            .env(CHILD, cut.argument())
             .env_remove(REOPEN)
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
@@ -159,27 +221,117 @@ impl Workspace {
         let reader = thread::spawn(move || {
             let paused = io::BufReader::new(output)
                 .lines()
-                .any(|line| line.is_ok_and(|text| text == "AT-SIGNED-CUT"));
+                .any(|line| line.is_ok_and(|text| text == cut.signal()));
             let _ = send.send(paused);
         });
         let result = receive.recv_timeout(Duration::from_secs(30));
+        if result == Ok(true) && !reopen {
+            assert_eq!(
+                read(File::open(self.path.join(RECORD)).unwrap()),
+                cut.prefix()
+            );
+            while_paused();
+        }
         if result != Ok(false) {
             let _ = running.0.kill();
         }
         let status = running.0.wait().unwrap();
         reader.join().unwrap();
-        assert_eq!(result, Ok(!reopen), "boundary {cut}");
-        assert_eq!(status.success(), reopen, "worker status at boundary {cut}");
-        let bytes = read(File::open(self.0.join(RECORD)).unwrap());
-        assert_eq!(bytes.as_slice(), &TRACE[..cut]);
+        assert_eq!(result, Ok(!reopen), "boundary {cut:?}");
+        assert_eq!(
+            status.success(),
+            reopen,
+            "worker status at boundary {cut:?}"
+        );
+        let bytes = read(File::open(self.path.join(RECORD)).unwrap());
+        assert_eq!(bytes.as_slice(), cut.prefix());
     }
 }
 
 #[test]
 fn a_new_worker_cannot_replay_an_interrupted_registration_or_its_retry() {
-    for cut in CUTS {
-        let workspace = Workspace::new(cut);
-        workspace.run(cut, false);
-        workspace.run(cut, true);
+    for index in 1..=TRACE.len() {
+        let workspace = Workspace::new(Cut::Recorded(index));
+        workspace.run(false, || {});
+        for _ in 0..2 {
+            workspace.run(true, || {});
+        }
+    }
+}
+
+// One synthetic request has the same value in the parent and the child. No private state,
+// clock or process-local reference is reconstructed. The pin lives only in the parent.
+fn first_request() -> PinBinding {
+    let source = Fixture::new(Script::default());
+    let scope = source.client.scope();
+    let target = source.client.install_fixture(ENDPOINTS).unwrap();
+    let intent = PinIntent::registration(
+        scope.clone(),
+        OperationId::new(1_u128.to_be_bytes()).unwrap(),
+        claim(scope),
+        target.data().new_account().clone(),
+    )
+    .unwrap();
+    PinBinding::new(
+        journal_id(),
+        AttemptId::new(1_u128.to_be_bytes()).unwrap(),
+        intent,
+    )
+}
+
+#[test]
+fn the_registry_keeps_its_pin_when_the_worker_dies_before_the_reply() {
+    let workspace = Workspace::new(Cut::LostPinReply);
+    let binding = first_request();
+    let intent = binding.intent();
+    let owner = intent.claim();
+    let scope = intent.scope();
+    let registry =
+        IsolatedRegistry::new(scope.clone(), owner.clone(), journal_id(), delay()).unwrap();
+    let mut reserved = None;
+    workspace.run(false, || {
+        reserved = Some(drive(registry.reserve_account_key(owner, &binding)).unwrap());
+    });
+    let Some(PinReservation::Pinned(witness)) = reserved else {
+        panic!("registration must pin the selected key");
+    };
+    assert_eq!(witness.binding(), &binding);
+    for repeat in 0..2_u128 {
+        workspace.run(true, || {});
+        assert_eq!(
+            drive(registry.account_role(scope, owner)),
+            Ok(AccountRole::Pending)
+        );
+        drive(registry.revalidate_pin(&witness)).unwrap();
+        // Rechecking the original reservation is idempotent. A new attempt cannot
+        // take over, and the same public key cannot migrate to a different owner.
+        assert_eq!(
+            drive(registry.reserve_account_key(owner, &binding)),
+            Ok(PinReservation::Pinned(witness.clone()))
+        );
+        let other = AccountClaim::new(
+            owner.registry(),
+            scope,
+            AccountId::new([10; 16]).unwrap(),
+            owner.fingerprint(),
+        );
+        for (number, candidate) in [(2_u128, owner), (4, &other)] {
+            let id = number.checked_add(repeat).unwrap().to_be_bytes();
+            let pending = PinIntent::registration(
+                scope.clone(),
+                OperationId::new(id).unwrap(),
+                candidate.clone(),
+                intent.target().clone(),
+            )
+            .unwrap();
+            let competing = PinBinding::new(journal_id(), AttemptId::new(id).unwrap(), pending);
+            let result = drive(registry.reserve_account_key(candidate, &competing));
+            if candidate == owner {
+                assert_eq!(result, Ok(PinReservation::Deferred(delay())));
+            } else {
+                assert_eq!(result, Err(RegistryError::KeyConflict));
+            }
+        }
+        drive(registry.revalidate_pin(&witness)).unwrap();
     }
 }
