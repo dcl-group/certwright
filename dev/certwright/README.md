@@ -88,6 +88,14 @@ ES256 key to the signer. An `EabHandle` binds an external account ID and opaque 
 one registration target, scope and pending key. The provisioner must check the original decoded
 secret length before constructing the handle.
 
+## Check a certificate request locally
+
+Parse the approved names with `DnsNames::parse`. Require ASCII input and use the exact same checked
+set for the order. Call `CheckedCsr::from_der(der, &names, client.crypto(), client.limits())` with
+the caller-signed PKCS #10 request. This checks the DNS set, the supported public key and signature
+syntax without traffic. The caller must verify the signature and prove key possession. Keep the DER
+and the resulting fingerprints out of routine logs.
+
 ## Planned use
 
 Choose an account key, configure trusted HTTPS roots and provide a signer. The client will expose

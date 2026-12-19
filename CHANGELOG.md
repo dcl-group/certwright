@@ -114,3 +114,5 @@
   default for observer durability and separate evidence of the acknowledgment.
 - Added checked public key, ES256 signer and scoped EAB interfaces. The optional `aws-lc-rs`
   provider is available independently and through `https`.
+- Added checked ASCII DNS names, wildcard-aware sets and local PKCS #10 validation against the exact
+  order names and supported SPKI encodings.

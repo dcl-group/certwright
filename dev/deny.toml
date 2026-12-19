@@ -18,6 +18,25 @@ confidence-threshold = 0.8
 unused-license-exception = "deny"
 # Recheck SPDX and bundled notices for these specific versions at each bump.
 exceptions = [
+    # Strict IDNA and its Unicode data. Review the upstream notices on every change.
+    { crate = "icu_collections@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_locale_core@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_normalizer@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_normalizer_data@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_properties@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_properties_data@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_provider@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "litemap@=0.8.3", allow = ["Unicode-3.0"] },
+    { crate = "potential_utf@=0.1.6", allow = ["Unicode-3.0"] },
+    { crate = "tinystr@=0.8.5", allow = ["Unicode-3.0"] },
+    { crate = "writeable@=0.6.4", allow = ["Unicode-3.0"] },
+    { crate = "yoke@=0.8.4", allow = ["Unicode-3.0"] },
+    { crate = "yoke-derive@=0.8.4", allow = ["Unicode-3.0"] },
+    { crate = "zerofrom@=0.1.8", allow = ["Unicode-3.0"] },
+    { crate = "zerofrom-derive@=0.1.8", allow = ["Unicode-3.0"] },
+    { crate = "zerotrie@=0.2.5", allow = ["Unicode-3.0"] },
+    { crate = "zerovec@=0.11.9", allow = ["Unicode-3.0"] },
+    { crate = "zerovec-derive@=0.11.7", allow = ["Unicode-3.0"] },
     { crate = "aws-lc-rs@=1.20.0", allow = ["ISC"] },
     { crate = "aws-lc-sys@=0.48.0", allow = ["ISC", "BSD-3-Clause"] },
     { crate = "rustls-webpki@=0.103.17", allow = ["ISC"] },

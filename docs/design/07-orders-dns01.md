@@ -151,6 +151,20 @@ validated `finalize` URL from the ready order using the bound account. Put the o
 as unpadded base64url. Never regenerate it. Expect HTTP 200 with an updated order, possibly already
 valid.
 
+The [local preflight](../../dev/certwright/src/csr.rs) accepts DER only. Check the original ordering
+of SET OF members before a decoder can sort them. The Common Name limit is 64 characters under
+[RFC 5280 Appendix A.1](https://www.rfc-editor.org/rfc/rfc5280#appendix-A.1). Longer names belong in
+SAN. Support UTF8String, PrintableString, the ASCII subset of TeletexString, BMPString and
+UniversalString for common names. After decoding, the same strict ASCII checks still apply. Other
+attributes and extensions receive structural checks. Unrecognized schemas cannot establish a name or
+a permission. Open values have a local nesting limit of 32 constructed elements.
+
+Require a parameter-free [ECDSA with SHA-2](https://www.rfc-editor.org/rfc/rfc5758#section-3.2)
+identifier and two minimal positive integers fitting the curve width, or the matching
+[ML-DSA](https://www.rfc-editor.org/rfc/rfc9881#section-3) identifier and signature width. Require
+zero unused bits. The caller must independently verify the signature, prove key possession and apply
+algorithm and extension policy. The client preserves the original bytes and their digest.
+
 ### Order finalization fence
 
 A `ReadyOrder` is a snapshot. A leaf pin protects the key's purpose. Neither gives exclusive

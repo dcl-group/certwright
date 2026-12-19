@@ -170,3 +170,16 @@ borrowing view would require additional lifetime parameters in stored clients. T
 preserves discovery call sites. Consumers of the original signature proposal must move the adapter
 argument to `with_crypto`. Provider replacement requires a fresh client and the usual scope and
 restoration checks.
+
+## 16.5 Reading a caller-signed request
+
+Use RustCrypto `der` with object identifiers and borrowed readers for PKCS #10. Preserve the
+original slices for ordering, SPKI validation and the digest. The typed SET OF decoder sorts its
+members on import. Relying on its decoded form would lose evidence of incorrect order. A full X.509
+object model would also add an additional SPKI interpretation. The narrower reader requires explicit
+schema checks for the subject, attributes, extensions and signature.
+
+Resolve `idna` with compiled Unicode data and process the complete base name before an exact ASCII
+round trip. A simple LDH check would accept false A-labels. The data adds Unicode-3.0 notices and
+version-specific checks in both Cargo workspaces. Requalify the name corpus after data changes.
+Applications converting Unicode input must keep that conversion separate from ACME identity checks.

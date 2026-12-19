@@ -21,11 +21,13 @@ mod client;
 mod clock;
 mod core_types;
 mod crypto;
+mod csr;
 mod evidence;
 mod exchange;
 #[cfg(feature = "https")]
 mod https;
 mod identity;
+mod names;
 mod protocol;
 mod routing;
 mod transport;
@@ -34,11 +36,13 @@ pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
 pub use core_types::*;
 pub use crypto::*;
+pub use csr::{CheckedCsr, CsrError};
 pub use evidence::*;
 pub use exchange::*;
 #[cfg(feature = "https")]
 pub use https::{HttpsBody, HttpsError, HttpsTransport, TokioClock};
 pub use identity::*;
+pub use names::{DnsName, DnsNameError, DnsNames};
 pub use protocol::*;
 pub use routing::*;
 pub use transport::{
