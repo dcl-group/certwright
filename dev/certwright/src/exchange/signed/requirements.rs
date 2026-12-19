@@ -52,7 +52,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                             r.claim.fingerprint(),
                             &client.limits,
                         )
-                        .map_err(|_| FailureKind::BindingMismatch)?;
+                        .map_err(jose::eab_binding_error)?;
                     if !client.crypto().supports_eab(handle) {
                         return Err(FailureKind::Unsupported);
                     }

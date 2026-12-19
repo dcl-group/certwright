@@ -328,3 +328,43 @@ fn required_eab_and_exact_credential_scope_are_checked_before_key_access() {
         assert_eq!(p.identities(), 0);
     });
 }
+
+// RFC 8555 §7.3.4 and design §5.1. A provisioned key can outlive a tighter ID limit.
+// Keep a mismatched credential separate from a matching one that exceeds the limit.
+#[test]
+fn a_tighter_id_limit_rejects_provisioned_input_before_signing_or_admission() {
+    use super::peer::{configured, limits};
+    let active = limits().with_eab_id_bytes(EXTERNAL.len() - 1).unwrap();
+    configured(&active, None, 1, &[], |p| {
+        let directory = p.discover(REQUIRED);
+        let identity = p.identity(&directory);
+        for (fingerprint, expected) in [
+            (p.claim.fingerprint(), FailureKind::InvalidInput),
+            (
+                KeyFingerprint::from_v1([9; 32]),
+                FailureKind::BindingMismatch,
+            ),
+        ] {
+            let mac = hmac::Key::generate(HMAC_SHA256, &SystemRandom::new()).unwrap();
+            let handle = EabHandle::new(
+                p.client.scope().clone(),
+                directory.data().new_account().clone(),
+                fingerprint,
+                EXTERNAL,
+                Arc::new(mac),
+                32,
+                &limits(),
+            )
+            .unwrap();
+            let denied = p
+                .run(p.client.register_account(
+                    &p.op(),
+                    &PendingAccount::new(&identity).with_eab(&handle),
+                    Registration::new(),
+                ))
+                .unwrap_err();
+            local(&denied, expected, Certainty::Unsent);
+            assert_eq!(p.identities(), 0);
+        }
+    });
+}

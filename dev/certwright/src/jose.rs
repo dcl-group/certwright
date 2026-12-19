@@ -136,10 +136,7 @@ pub(crate) async fn eab(
     let fingerprint = key.fingerprint(crypto).map_err(|_| FailureKind::Crypto)?;
     handle
         .check_binding(scope, target, fingerprint, limits)
-        .map_err(|error| match error {
-            KeyError::BindingMismatch => FailureKind::BindingMismatch,
-            _ => FailureKind::InvalidInput,
-        })?;
+        .map_err(eab_binding_error)?;
     let prepared = wire::Prepared::binding(handle.external_id(), target, key, limits)?;
     if !crypto.supports_eab(handle) {
         return Err(FailureKind::Unsupported);
@@ -151,4 +148,13 @@ pub(crate) async fn eab(
             .map_err(|_| FailureKind::Crypto)?,
     );
     prepared.finish(&mac)
+}
+
+// Apply the same distinction at request preflight and immediately before the MAC.
+// A tighter identifier limit changes eligibility without changing the credential's owner.
+pub(crate) const fn eab_binding_error(error: KeyError) -> FailureKind {
+    match error {
+        KeyError::BindingMismatch => FailureKind::BindingMismatch,
+        _ => FailureKind::InvalidInput,
+    }
 }

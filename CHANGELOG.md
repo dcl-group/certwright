@@ -222,3 +222,5 @@
   header diagnostic and the original authenticated URL.
 - Reject an expired directory observation before checking whether a valid profile name is
   advertised.
+- Classify an external credential that exceeds a tightened identifier limit as invalid input. Keep
+  credential binding errors distinct.

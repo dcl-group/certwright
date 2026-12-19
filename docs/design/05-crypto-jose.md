@@ -38,9 +38,11 @@ Reject incorrectly sized inputs. A required zero is part of the coordinate.
 For [EAB](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.4), use HS256, the external key ID and
 the exact registration URL in a separate protected header without nonce. The CA-provided external
 `kid` must be ASCII. Locally require 1–1,024 bytes in 0x20–0x7e. Reject controls, DEL, non-ASCII and
-out-of-range lengths before key access, admission or traffic. Preserve spaces and case exactly and
-escape only as required for JSON. This rule applies to the inner EAB identifier. The outer account
-`kid` is a validated account URL. Require at least 256 bits of decoded MAC key per
+out-of-range lengths before key access, admission or traffic. Report a changed credential binding as
+`BindingMismatch`. A matching credential over the caller's current ID limit yields `InvalidInput` at
+preflight and during MAC preparation. Preserve spaces and case exactly and escape only as required
+for JSON. This rule applies to the inner EAB identifier. The outer account `kid` is a validated
+account URL. Require at least 256 bits of decoded MAC key per
 [RFC 7518 §3.2](https://www.rfc-editor.org/rfc/rfc7518#section-3.2). Never include it in the outer
 JWK or retain it in resume data. See [vectors](../vectors/README.md).
 
