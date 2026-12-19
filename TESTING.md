@@ -27,7 +27,7 @@ npm run vectors
 cd dev
 cargo +1.100.1 fmt --all --check
 rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
-  certwright/tests/support/signed_peer.rs certwright/tests/support/jws_vectors.rs \
+  scripts/pebble/main.rs certwright/tests/support/signed_peer.rs certwright/tests/support/jws_vectors.rs \
   certwright/tests/support/jws_reference.rs
 cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
@@ -73,9 +73,9 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 2. Check each direct dependency and its default features before fetching locked dependencies. Check
    all targets and run tests under defaults, no defaults and all features. Run the client with the
    provider alone and with HTTPS, each without defaults. Include normal doctests. Rerun the minimal
-   library, account records, contact and approval tests and both HTTPS account workflows with
-   `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together. Cargo can
-   activate these features when another dependency shares the same parser.
+   library, account and issuance records, contact and approval tests and all five paired HTTPS
+   suites with `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together.
+   Cargo can activate these features when another dependency shares the same parser.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
 3. Enforce the [license gate](dev/deny.toml) against unused exceptions. Check normal, build and
@@ -110,19 +110,20 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 
 6. Build a separate test application against **both** extracted packages. The main dependency is the
    client with HTTPS. Only its tests depend on the independent mock. Check both local dependency
-   edges, exact source paths, provider selection, registry releases and checksums. Copy the
-   repository's account and worker suites to that application. Check the inventory before running
-   the tests, since an unavailable feature could otherwise select zero cases.
+   edges, exact source paths, provider selection, registry releases and checksums. Copy the account,
+   order, finalization and both worker suites to that application. Check required names before
+   running the tests, since an unavailable feature could otherwise select zero cases.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
-client and compiles a positive Rust 2024 consumer, including eight checks for `Send` futures. It
-then compiles 170 distinct invalid examples in isolation. The 75 account cases include six that
-import the locked Serde metadata to exclude automatic serialization and deserialization of an
-account record, its encoded bytes or an active authority. Each rejection needs the expected primary
-diagnostic, including the code where available. A dependency build failure cannot count as a
-rejection. Review diagnostic changes when upgrading Rust. The check uses the archive's lockfile and
-accepts a clean checkout or an exported source tree.
+client and compiles a positive Rust 2024 consumer, including 19 checks for `Send` futures. It then
+compiles 400 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 139
+issuance cases, 27 resource record cases and 64 checkpoint cases. Of these, 60 import the locked
+Serde metadata to exclude implicit serialization and deserialization of sensitive records, encoded
+bytes and active permissions. Each rejection needs the expected primary diagnostic, including the
+code where available. A dependency build failure cannot count as a rejection. Review diagnostic
+changes when upgrading Rust. The check uses the archive's lockfile and accepts a clean checkout or
+an exported source tree.
 
 The [provider consumer](dev/scripts/test_provider_consumer.py) builds another application with both
 freshly extracted crates and a direct AWS-LC dependency. It checks the archive inventories and
@@ -131,8 +132,11 @@ independently of the mock's transport. The [application](dev/scripts/provider_co
 provisions ephemeral keys, verifies a local signature, checks the credential binding and builds a
 signed mock step. Its [account workflow](dev/scripts/provider_consumer/account.rs) expects seven
 in-memory exchanges. It covers registration, original-key lookup, inventory activation, local
-restoration, authenticated refresh, contact replacement and a refusal after retirement. The signed
-peer runner separately verifies wire behavior.
+restoration, authenticated refresh, contact replacement and a refusal after retirement. A further 12
+exchanges exercise [issuance and investigation](dev/scripts/provider_consumer/issuance.rs). The
+[checkpoint tests](dev/scripts/provider_consumer/checkpoints.rs) verify the original order,
+challenge, certificate, target digest, fetched body, cursor and budget joins without extra traffic.
+The signed peer runner separately verifies wire behavior.
 
 For uncommitted local changes only, append `--allow-dirty` to each `verify.py` invocation. This mode
 is a preview. Require a clean checkout for release evidence. The metadata check runs locally.
@@ -176,6 +180,24 @@ version and SNI, without session resumption.
 The supervisor's memory survives the worker. These checks cover no supervisor crash, power loss,
 storage authentication or concurrent production writers. Synchronous pipe acknowledgments belong
 only to this test. Never log the pipe contents.
+
+Run the order suites from the same directory. Both workers and the standalone mock run locally.
+
+```sh
+cargo test --locked -p certwright --test order_reference --test issuance_records
+cargo test --locked -p certwright --features https --test orders --test order_recovery --test finalization
+```
+
+- The [order suite](dev/certwright/tests/orders.rs) uses the public account, order, DNS-01, listing
+  and primary download operations. Check every dispatch against the independent peer. Distinguish
+  HTTP credit, reserved body bytes and delivered representations.
+- The [worker suite](dev/certwright/tests/order_recovery.rs) keeps the journal and peer alive,
+  terminates the worker at a selected boundary, then starts another process. Preserve an observed
+  Location or a quarantine. Reconcile a lost trigger and a lost finalization by reads. Neither a new
+  operation ID nor another ready view authorizes a duplicate effect.
+- The [coordination suite](dev/certwright/tests/finalization.rs) tests two submitters, a change in
+  ready revision, a rejected attempt with an exclusive successor, a failed release and lost
+  acknowledgments. It models durable decisions in test memory. No production store is bundled.
 
 For real ES256 and EAB checks on loopback, use the
 [signed peer runner](dev/scripts/test_signed_peer.py) above. The typed account operations share the
@@ -257,6 +279,16 @@ self-signature. A separate [Rust consumer](dev/scripts/csr_interop.rs) uses only
 SHA-256 digests against the corresponding public values and requires a different DNS set to fail.
 All inputs are synthetic and local. The temporary project and generated inputs are removed on exit.
 
+## Isolated DNS-01 issuance
+
+Use the [local Pebble instructions](dev/scripts/pebble/README.md) with preloaded images and a pinned
+source revision. The driver requires a local Docker Engine and an offline build environment. Keep
+this opt-in run separate from CI. It uses no public service or external DNS. Require actual issuer
+TXT lookups, an incorrect-answer rejection, a shared apex and wildcard owner, authorization reuse
+and independent verification of every successful certificate with OpenSSL. The runner also checks
+strict rejection of a fixture-specific media parameter before an explicit second read. Never enable
+unconditional authorization success.
+
 ## Parser fuzzing
 
 The [isolated harness](dev/fuzz/README.md) runs under AddressSanitizer. Follow its setup and run
@@ -265,6 +297,12 @@ targets and runs each for at least 60 seconds. Keep unsuccessful corpus entries 
 minimized synthetic regression is available. The
 [full gate](docs/design/15-testing.md#152-failure-injection) requires additional targets as their
 parsers land and longer campaigns before release.
+
+The [order target](dev/fuzz/src/issuance/order.rs) exercises creation, authorization and
+reconciliation over a synthetic in-memory exchange. The
+[chain target](dev/fuzz/src/issuance/chain.rs) checks PEM boundaries, ordered DER preservation and a
+generated two-block response. They supplement the seven earlier targets. No fuzzer verifies a trust
+path.
 
 The [CSR target](dev/fuzz/src/csr.rs) compares original request and public key bytes, exact DNS sets
 and external digest inputs. Its generated requests exercise syntax only. Run the independent

@@ -38,7 +38,8 @@ jobs:
       - run: |
           rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs \
             scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
-            certwright/tests/support/signed_peer.rs certwright/tests/support/jws_vectors.rs \
+            scripts/pebble/main.rs certwright/tests/support/signed_peer.rs \
+            certwright/tests/support/jws_vectors.rs \
             certwright/tests/support/jws_reference.rs
       - run: cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
       - run: cargo +1.100.1 doc --workspace --locked --all-features --no-deps
