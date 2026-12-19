@@ -28,6 +28,7 @@ seconds per target. Use `--seconds 1800` for each pre-release campaign.
 cargo +1.100.1 fmt --manifest-path fuzz/Cargo.toml --all --check
 cargo +1.100.1 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D warnings
 cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
+cargo +1.100.1 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
 python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 ```
 
@@ -53,6 +54,24 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   names. The oracle shares URI syntax checks and the client's general URL parser. The profile lowers
   both body and record limits to 64 KiB. The public integration suite covers the full 1 MiB record
   ceiling.
+- [`order`](src/issuance/order.rs) sends the input separately as an order creation response and an
+  [authorization](src/issuance/order/authorization.rs) on a known pending order. Each script starts
+  with a fresh, explicitly confirmed synthetic account. Compare accepted fields with a separate
+  Serde value tree, including exact URL spellings, the apex and wildcard set, status, challenge
+  order and eligibility for local DNS-01 material. Direct byte tests cover escaped duplicate names
+  that the tree cannot distinguish. A generated sequence varies the order status, profile and URL
+  echoes, challenge status and position, wildcard flag, expiry and literal token. Check original
+  creation and later observation IDs, quarantine, ready and certificate handles and the exact digest
+  input for [literal tokens](../../docs/vectors/tokens.json). Distinct sentinel digests distinguish
+  the public JWK from the SPKI. The script never publishes DNS or acknowledges a challenge.
+- [`chain`](src/issuance/chain.rs) reconciles a valid order before passing the input to
+  `Client::download` as an ordinary PEM response. Inputs starting with the DER SEQUENCE tag through
+  48,000 bytes also get a strict PEM wrapper. Compare accepted PEM and the digest input byte for
+  byte and independently re-encode every returned DER block in order. Each input must also produce
+  an accepted two-block chain with varied line endings, separator and opaque signature bytes. The
+  runner also wraps the public leaf and issuer from [the signed flow](../../docs/vectors/flow.json).
+  This checks [ordinary envelope syntax](../../docs/design/08-certificates.md#81-primary-candidate)
+  and preservation. No certificate, signature or trust path is verified.
 - [`url`](src/references.rs) checks exact spelling, reference resolution, route authorization and
   lowered limits. A separate RFC 3986 comparison covers dot-segment-free paths, including empty
   queries and network-path references. It also requires acceptance for a known-valid subset. The
@@ -94,10 +113,14 @@ revision, target, time, execution count, digest and peak RSS with the result.
 The single-threaded parser checks count cumulative Rust allocations after test setup, including
 positive growth by reallocation. Enforce 16 MiB per exchange and 8 MiB from body delivery through
 validation, settlement and publication, per direct field inspection, for URL checks or for a
-complete account projection case. The same 8 MiB limit applies separately to each CSR preflight.
-These intervals include client bookkeeping. They exclude corpus construction, libFuzzer and the
-surrounding process. Wire and object limits apply independently. libFuzzer sets separate ceilings of
-1,024 MiB process RSS, 64 MiB per allocation and two seconds per input.
+complete account projection case. The same 8 MiB limit applies separately to each CSR preflight and
+each measured public issuance operation, including the local DNS-01 calculation. The
+[issuance scripts](src/issuance.rs) cap response bodies at 65,536 bytes and accept inputs through
+65,537 bytes to check refusal before body delivery. They construct separate comparison trees and PEM
+encodings outside the measured calls. These intervals include client bookkeeping. They exclude
+corpus construction, libFuzzer and the surrounding process. Wire and object limits apply
+independently. libFuzzer sets separate ceilings of 1,024 MiB process RSS, 64 MiB per allocation and
+two seconds per input.
 
 A failing run leaves its corpus, log and any reproducer inside the printed directory under
 `target/`. Minimize there, reproduce without instrumentation and add a synthetic regression in the

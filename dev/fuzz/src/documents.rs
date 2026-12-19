@@ -18,7 +18,7 @@ fn text<'a>(fields: &'a Object, key: &str) -> Option<&'a str> {
 
 // Avoid printing decoded fields in failure messages.
 #[track_caller]
-fn exact(actual: Option<&str>, expected: Option<&str>) {
+pub(crate) fn exact(actual: Option<&str>, expected: Option<&str>) {
     assert!(actual == expected, "different decoded text or presence");
 }
 
@@ -175,7 +175,7 @@ fn details(
     display(instance, text(source, "instance"));
 }
 
-fn problem(problem: &Problem, source: &Object) -> bool {
+pub(crate) fn problem(problem: &Problem, source: &Object) -> bool {
     assert!(!source.contains_key("identifier"));
     details(
         source,

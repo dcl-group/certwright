@@ -1,0 +1,177 @@
+//! Scripted responses for the public issuance APIs. No input chooses a request destination.
+
+use certwright::{
+    AdapterResult, Certainty, Dispatched, DnsNames, Method, ObservationId, OrderInput,
+    OrderSnapshot, Outcome, Purpose, Received, Stage,
+};
+use serde_json::{Value, json};
+
+use crate::{
+    account::{
+        MAX_INPUT,
+        wire::{Session, run},
+    },
+    measured,
+};
+
+mod chain;
+mod order;
+
+pub use chain::chain;
+pub use order::order;
+
+// RFC 8555 §§6.4 and 7.1.3. Distinct authorization targets differ by just one octet.
+const NAMES: [&str; 2] = ["unit.example", "*.unit.example"];
+const LOCATION: &str = "https://CA.example:443/order?x=%2f&x=%2F";
+const AUTH: &str = "https://ca.example/auth?x=%2F";
+const OTHER: &str = "https://ca.example/auth?x=%2f";
+const FINALIZE: &str = "https://ca.example/finish?";
+const CERTIFICATE: &str = "https://CA.example:443/cert?x=%2f&x=%2F";
+const EXPIRES: &str = "2026-12-19T00:00:00Z";
+
+// RFC 8555 §§7.1.3 and 7.4. Deliberately reverse the requested order and vary ASCII case.
+fn document(status: &str) -> Value {
+    json!({
+        "status": status, "expires": EXPIRES,
+        "identifiers": [{"type":"dns","value":"*.Unit.example"},{"type":"dns","value":"UNIT.example"}],
+        "authorizations": [AUTH, OTHER], "finalize": FINALIZE
+    })
+}
+
+pub(crate) struct Reply<'a> {
+    purpose: Purpose,
+    pub(crate) body: &'a [u8],
+}
+
+impl<'a> Reply<'a> {
+    fn new(purpose: Purpose, body: &'a [u8]) -> Self {
+        Self { purpose, body }
+    }
+
+    // RFC 8555 §§6.3–6.5, 7.4, 7.4.2, 7.5 and 9.1. Supply a fresh nonce per
+    // response and check exact spelling before any simulated body delivery.
+    pub(crate) fn respond(
+        &self,
+        request: Dispatched<'_>,
+        index: usize,
+    ) -> AdapterResult<Received<&'a [u8]>> {
+        let target = request.target().clone();
+        assert_eq!(request.purpose(), self.purpose);
+        let expected = match self.purpose {
+            Purpose::NewOrder => "https://ca.example/o",
+            Purpose::ReadOrder => LOCATION,
+            Purpose::ReadAuthorization => AUTH,
+            Purpose::Download => CERTIFICATE,
+            _ => panic!("unscripted operation"),
+        };
+        assert!(target.as_str().eq(expected), "wrong issuance target");
+        assert_eq!(request.body_limit(), MAX_INPUT);
+        let accept =
+            (self.purpose == Purpose::Download).then_some("application/pem-certificate-chain");
+        assert_eq!(request.accept(), accept);
+        let length = self.body.len().to_string();
+        let fields = [
+            (
+                "Content-Type",
+                accept.unwrap_or("application/json").as_bytes(),
+            ),
+            ("Replay-Nonce", ["Ag", "Aw", "BA"][index].as_bytes()),
+            ("Content-Length", length.as_bytes()),
+        ];
+        if self.purpose == Purpose::NewOrder {
+            let location = ("Location", LOCATION.as_bytes());
+            request.respond(
+                &target,
+                201,
+                fields.into_iter().chain([location]),
+                self.body,
+            )
+        } else {
+            request.respond(&target, 200, fields, self.body)
+        }
+    }
+
+    fn check<T>(&self, outcome: &Outcome<T>) -> ObservationId {
+        let evidence = match outcome {
+            Ok(observed) => &observed.evidence,
+            Err(failure) => &*failure.evidence,
+        };
+        let creation = self.purpose == Purpose::NewOrder;
+        let post = evidence.decisive_attempt().unwrap();
+        assert_eq!(evidence.attempts.len(), 1 + usize::from(creation));
+        if creation {
+            let nonce = &evidence.attempts[1];
+            assert_eq!(nonce.parent, Some(post.id));
+            assert_eq!(
+                (nonce.method, nonce.purpose),
+                (Method::Head, Purpose::NewNonce)
+            );
+            assert!(nonce.settled && nonce.stage == Stage::Validated);
+        }
+        let delivered = self.body.len() <= MAX_INPUT;
+        assert_eq!(evidence.decisive, Some(post.id));
+        assert_eq!((post.method, post.purpose), (Method::Post, self.purpose));
+        assert_eq!(post.status, Some(if creation { 201 } else { 200 }));
+        assert!(post.handed_off() && post.headers_recorded && post.settled);
+        assert_eq!(post.body_bytes, delivered.then_some(self.body.len()));
+        assert_eq!(post.issuance.binding_conflict(), evidence.binding_conflict);
+        if !creation {
+            assert_eq!(post.effect, Certainty::NotApplicable);
+        }
+        let id = ObservationId::new(evidence.journal.unwrap(), post.id);
+        if outcome.is_ok() {
+            assert!(delivered && post.stage == Stage::Validated);
+            assert!(evidence.binding_conflict.is_none());
+            if creation {
+                assert_eq!(post.effect, Certainty::Confirmed);
+            }
+            // The journal and caller must agree on the response that supplied the facts.
+            let recorded = match self.purpose {
+                Purpose::NewOrder | Purpose::ReadOrder => {
+                    let order = post.issuance.order().unwrap();
+                    assert_eq!(
+                        post.issuance.creation(),
+                        Some(order.reference().intent().creation())
+                    );
+                    order.observed_by()
+                }
+                Purpose::ReadAuthorization => post.issuance.authorization().unwrap().observed_by(),
+                Purpose::Download => post.issuance.primary().unwrap().observed_by(),
+                _ => panic!("unscripted observation"),
+            };
+            assert_eq!(recorded, id);
+        } else {
+            assert_eq!(
+                post.stage,
+                if delivered {
+                    Stage::BodyComplete
+                } else {
+                    Stage::Headers
+                }
+            );
+            assert!(
+                post.issuance.order().is_none()
+                    && post.issuance.authorization().is_none()
+                    && post.issuance.primary().is_none()
+            );
+        }
+        id
+    }
+}
+
+fn create(s: &Session<'_>) -> Outcome<OrderSnapshot> {
+    let names = DnsNames::parse(NAMES, s.client.limits()).unwrap();
+    measured(|| {
+        run(s
+            .client
+            .new_order(&s.op(3, 2), &s.account, OrderInput::new(names)))
+    })
+}
+
+fn reread(s: &Session<'_>, prior: &OrderSnapshot) -> Outcome<OrderSnapshot> {
+    measured(|| {
+        run(s
+            .client
+            .read_order(&s.op(5, 1), &s.account, prior.reference()))
+    })
+}

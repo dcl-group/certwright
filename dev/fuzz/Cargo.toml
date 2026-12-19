@@ -79,3 +79,17 @@ path = "fuzz_targets/framing.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "order"
+path = "fuzz_targets/order.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chain"
+path = "fuzz_targets/chain.rs"
+test = false
+doc = false
+bench = false

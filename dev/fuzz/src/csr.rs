@@ -49,7 +49,7 @@ impl Crypto for Fixture<'_> {
 }
 
 // X.690 §§8.1.3 and 10.1. Encode minimal definite lengths independently of the reader.
-fn tlv(tag: u8, contents: impl AsRef<[u8]>) -> Vec<u8> {
+pub(crate) fn tlv(tag: u8, contents: impl AsRef<[u8]>) -> Vec<u8> {
     let value = contents.as_ref();
     let mut der = vec![tag];
     if value.len() < 128 {
@@ -64,7 +64,7 @@ fn tlv(tag: u8, contents: impl AsRef<[u8]>) -> Vec<u8> {
     der
 }
 
-fn sequence<const N: usize>(values: [Vec<u8>; N]) -> Vec<u8> {
+pub(crate) fn sequence<const N: usize>(values: [Vec<u8>; N]) -> Vec<u8> {
     tlv(0x30, values.into_iter().flatten().collect::<Vec<_>>())
 }
 

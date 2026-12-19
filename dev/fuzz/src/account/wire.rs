@@ -1,22 +1,22 @@
-//! One public registration per independent, in-memory account representation.
+//! One in-memory registration, optionally followed by a fixed list of issuance responses.
 
 use std::{
     future::ready,
     pin::pin,
-    sync::{Arc, atomic::Ordering::Relaxed},
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
     task::{Context, Poll, Waker},
 };
 
 use certwright::{
-    AccountClaim, AccountIdentity, AccountKey, AccountOrigin, AccountRole, AccountSnapshot,
-    AdapterResult, BodyBytes, BodyLimits, Certainty, Client, Clock, Contacts, CorrelationToken,
-    Crypto, Deferral, Digest, Dispatched, ExternalAssociation, FailureKind, FramingPolicy,
-    IsolatedRegistry, JournalId, Method, NeverCancel, OperationContext, OperationId, Outcome,
-    PendingAccount, ProductVersion, PublicKey, Purpose, Received, Registration, Registry,
+    Account, AccountClaim, AccountIdentity, AccountKey, AccountOrigin, AccountRole,
+    AccountSnapshot, AdapterResult, BodyBytes, BodyLimits, Certainty, Client, Clock, Contacts,
+    CorrelationToken, Crypto, Deferral, Digest, Dispatched, ExternalAssociation, FailureKind,
+    FramingPolicy, IsolatedRegistry, JournalId, Method, NeverCancel, OperationContext, OperationId,
+    Outcome, PendingAccount, ProductVersion, PublicKey, Purpose, Received, Registration, Registry,
     RoutingPolicy, Signature, Signer, Stage, Transport, TransportIdentity, VolatileObserver,
 };
 
-use crate::{Counts, DIRECTORY as ENDPOINTS, Frozen, SECOND};
+use crate::{Counts, DIRECTORY as ENDPOINTS, Frozen, SECOND, issuance::Reply};
 
 use super::{ACCOUNT, DIRECTORY, MAX_INPUT, Store};
 
@@ -27,11 +27,30 @@ const PUBLIC: &str = concat!(
     r#""y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}"#,
 );
 
-struct Inert;
+pub(crate) struct Inert<'a>(Option<&'a DigestInputs<'a>>);
 
-impl Crypto for Inert {
-    fn sha256(&self, _: &[u8]) -> AdapterResult<Digest> {
-        Ok(Digest::new([0xf9; 32]))
+struct DigestInputs<'a> {
+    spki: &'a [u8],
+    final_input: Mutex<Option<Vec<u8>>>,
+}
+
+impl Crypto for Inert<'_> {
+    fn sha256(&self, bytes: &[u8]) -> AdapterResult<Digest> {
+        // Distinguish the claim, JWK thumbprint and final DNS or PEM digest. Record
+        // only the latter input for byte comparisons, never for diagnostics.
+        let Some(inputs) = self.0 else {
+            return Ok(Digest::new([0xf9; 32]));
+        };
+        let marker = if bytes == inputs.spki {
+            0xf9
+        } else if bytes == PUBLIC.as_bytes() {
+            0
+        } else {
+            let previous = inputs.final_input.lock().unwrap().replace(bytes.to_vec());
+            assert!(previous.is_none(), "unexpected second digest input");
+            0xff
+        };
+        Ok(Digest::new([marker; 32]))
     }
 
     fn validate_key(&self, _: &PublicKey) -> AdapterResult<()> {
@@ -44,7 +63,7 @@ impl Crypto for Inert {
     }
 }
 
-struct Key(AccountKey);
+pub(crate) struct Key(AccountKey);
 
 impl Signer for Key {
     fn public(&self) -> AdapterResult<&AccountKey> {
@@ -56,11 +75,12 @@ impl Signer for Key {
     }
 }
 
-struct Peer<'a> {
+pub(crate) struct Peer<'a> {
     routes: &'a RoutingPolicy,
     counts: &'a Counts,
     status: u16,
     body: &'a [u8],
+    replies: &'a [Reply<'a>],
 }
 
 impl<'a> Transport for Peer<'a> {
@@ -88,13 +108,17 @@ impl<'a> Transport for Peer<'a> {
                 assert!(target.as_str().eq(DIRECTORY));
                 request.respond(&target, 200, [json], ENDPOINTS)
             }
-            (1, Method::Head, Purpose::NewNonce) => {
+            // The confirmed account has its own nonce partition (design §5.2).
+            (1 | 3, Method::Head, Purpose::NewNonce) => {
                 assert!(
                     target.as_str().eq("https://ca.example/n"),
                     "wrong nonce target"
                 );
                 let fields = [
-                    ("Replay-Nonce", b"AA".as_slice()),
+                    (
+                        "Replay-Nonce",
+                        if step == 1 { b"AA".as_slice() } else { b"BQ" },
+                    ),
                     ("Cache-Control", b"no-store"),
                 ];
                 request.respond(&target, 204, fields, b"".as_slice())
@@ -114,7 +138,10 @@ impl<'a> Transport for Peer<'a> {
                 ];
                 request.respond(&target, self.status, fields, self.body)
             }
-            _ => panic!("unexpected account exchange"),
+            (4.., Method::Post, _) => self.replies[step - 4].respond(request, step - 4),
+            (_, method, purpose) => {
+                panic!("unexpected account exchange {step} {method:?} {purpose:?}")
+            }
         };
         ready(reply)
     }
@@ -128,13 +155,17 @@ impl<'a> Transport for Peer<'a> {
         match self.counts.reads.fetch_add(1, Relaxed) {
             0 => assert!(body.eq(ENDPOINTS)),
             1 => assert_eq!(grant.declared_length(), Some(self.body.len())),
-            _ => panic!("unexpected body read"),
+            n => {
+                let expected = self.replies[n - 2].body;
+                assert!(body == expected);
+                assert_eq!(grant.declared_length(), Some(expected.len()));
+            }
         }
         ready(grant.finish(body.to_vec()))
     }
 }
 
-fn run<T>(future: impl Future<Output = T>) -> T {
+pub(crate) fn run<T>(future: impl Future<Output = T>) -> T {
     let Poll::Ready(value) = pin!(future).poll(&mut Context::from_waker(Waker::noop())) else {
         panic!("in-memory account operation blocked");
     };
@@ -147,12 +178,73 @@ pub(super) fn register(
     body: &[u8],
     require_association: bool,
 ) -> Option<AccountSnapshot> {
+    exchange(store, status, body, require_association, &[], |_| {})
+}
+
+/// Fresh, explicitly confirmed account for a short script of local responses.
+pub(crate) struct Session<'a> {
+    pub(crate) client: &'a Client<Peer<'a>, VolatileObserver, Frozen, Inert<'a>>,
+    pub(crate) account: Account<'a, Key, IsolatedRegistry>,
+    pub(crate) key: &'a AccountKey,
+    inputs: &'a DigestInputs<'a>,
+    tag: &'a CorrelationToken,
+}
+
+impl Session<'_> {
+    pub(crate) fn check_digest(&self, expected: Option<&[u8]>) {
+        let captured = self.inputs.final_input.lock().unwrap();
+        assert!(
+            captured.as_deref() == expected,
+            "different digest input or presence"
+        );
+    }
+
+    pub(crate) fn op(&self, id: u8, attempt_limit: u32) -> OperationContext<'_> {
+        OperationContext {
+            scope: self.client.scope(),
+            operation: OperationId::new([id; 16]).unwrap(),
+            correlation: self.tag,
+            deadline: self.client.deadline_after(SECOND).unwrap(),
+            cancellation: &NeverCancel,
+            attempt_limit,
+            commit_timeout: SECOND,
+        }
+    }
+}
+
+pub(crate) fn issuance<R>(replies: &[Reply<'_>], check: impl FnOnce(&Session<'_>) -> R) -> R {
+    // RFC 8555 §§7.1.2 and 7.3. Never confirm an account supplied by the input.
+    assert!(!replies.is_empty());
+    let mut result = None;
+    exchange(
+        &Store::new(),
+        201,
+        br#"{"status":"valid"}"#,
+        false,
+        replies,
+        |session| {
+            result = Some(check(&session));
+        },
+    )
+    .expect("fixed registration refused");
+    result.unwrap()
+}
+
+fn exchange(
+    store: &Store,
+    status: u16,
+    body: &[u8],
+    require_association: bool,
+    replies: &[Reply<'_>],
+    check: impl FnOnce(Session<'_>),
+) -> Option<AccountSnapshot> {
     let counts = Counts::default();
     let peer = Peer {
         routes: &store.routes,
         counts: &counts,
         status,
         body,
+        replies,
     };
     let scope = store.routes.scope();
     let claim = store.reference.claim();
@@ -166,6 +258,11 @@ pub(super) fn register(
         )
         .unwrap(),
     );
+    let key = Key(AccountKey::from_jwk(PUBLIC, &Inert(None)).unwrap());
+    let inputs = DigestInputs {
+        spki: key.0.public_key().spki_der(),
+        final_input: Mutex::new(None),
+    };
     let client = Client::new(
         peer,
         VolatileObserver::for_account(Arc::clone(&registry)).unwrap(),
@@ -174,7 +271,7 @@ pub(super) fn register(
         store.routes.clone(),
         TransportIdentity::new(ProductVersion::new("fuzz/1").unwrap(), None),
     )
-    .with_crypto(Inert);
+    .with_crypto(Inert((!replies.is_empty()).then_some(&inputs)));
     let tag = CorrelationToken::new("offline").unwrap();
     let op = |id, attempt_limit| OperationContext {
         scope,
@@ -188,7 +285,6 @@ pub(super) fn register(
     let directory = run(client.directory(&op(1, 1), scope.directory()))
         .unwrap()
         .value;
-    let key = Key(AccountKey::from_jwk(PUBLIC, &Inert).unwrap());
     let mut identity = AccountIdentity::new(&directory, &key, registry.as_ref(), claim);
     if require_association {
         identity = identity.require_external_association();
@@ -211,6 +307,36 @@ pub(super) fn register(
     );
     check_attempts(&reply, claim, status, body.len());
     let snapshot = reply.ok()?.value;
+    check_snapshot(store, &snapshot, status, require_association);
+    if !replies.is_empty() {
+        registry
+            .record_confirmation(scope, claim, snapshot.reference().reference().url())
+            .unwrap();
+        check(Session {
+            client: &client,
+            account: Account::new(&identity, snapshot.usable().unwrap()),
+            key: &key.0,
+            inputs: &inputs,
+            tag: &tag,
+        });
+        assert_eq!(counts.calls.load(Relaxed), 4 + replies.len());
+        let reads = replies
+            .iter()
+            .filter(|reply| reply.body.len() <= MAX_INPUT)
+            .count();
+        assert_eq!(counts.reads.load(Relaxed), 2 + reads);
+    }
+    Some(snapshot)
+}
+
+fn check_snapshot(
+    store: &Store,
+    snapshot: &AccountSnapshot,
+    status: u16,
+    require_association: bool,
+) {
+    let scope = store.routes.scope();
+    let claim = store.reference.claim();
     let origin = if status == 201 {
         AccountOrigin::Created
     } else {
@@ -232,7 +358,6 @@ pub(super) fn register(
         assert_eq!(active.listing(), snapshot.listing());
         assert_eq!(active.as_unconfirmed().reference().url(), reference.url());
     }
-    Some(snapshot)
 }
 
 fn check_attempts(reply: &Outcome<AccountSnapshot>, claim: &AccountClaim, status: u16, len: usize) {

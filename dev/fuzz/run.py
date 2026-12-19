@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VECTORS = HERE.parents[1] / "docs" / "vectors"
-TARGETS = ("url", "json", "link", "retry", "framing", "account", "csr")
+TARGETS = ("url", "json", "link", "retry", "framing", "account", "csr", "order", "chain")
 ENV = {
     **os.environ,
     "CARGO_NET_OFFLINE": "true",
@@ -248,18 +248,19 @@ def account_contexts():
         yield json.dumps(record).encode().ljust(size)
 
 
+def decode_base64url(text):
+    """RFC 4648 §5. Decode only the checked-in public flow inputs."""
+    return base64.b64decode(
+        text + "=" * (-len(text) % 4), altchars=b"-_", validate=True
+    )
+
+
 def csr_contexts():
     """RFC 2986 §4, RFC 8555 §7.4 and design §4.3. Reuse the public P-384 fixture."""
-
-    def decode(text):
-        return base64.b64decode(
-            text + "=" * (-len(text) % 4), altchars=b"-_", validate=True
-        )
-
     source = json.loads((VECTORS / "flow.json").read_bytes())
-    payload = json.loads(decode(source["requests"]["finalize"]["payload"]))
-    request = decode(payload["csr"])
-    if hashlib.sha256(request).digest() != decode(source["csrDigest"]):
+    payload = json.loads(decode_base64url(source["requests"]["finalize"]["payload"]))
+    request = decode_base64url(payload["csr"])
+    if hashlib.sha256(request).digest() != decode_base64url(source["csrDigest"]):
         raise SystemExit("Unexpected request fixture digest")
     yield request
     # X.690 §8.19.4. Cover both root transitions and the base-128 width change.
@@ -267,6 +268,101 @@ def csr_contexts():
         yield number.to_bytes(2, "big")
     for size in (524287, 524288, 524289):
         yield request.ljust(size, b"\x00")
+
+
+def order_contexts():
+    """RFC 8555 §§7.1.3–7.1.6, 7.4, 7.5 and 8.4 and design §§4.3 and 7.1–7.3."""
+
+    def encode(value):
+        return json.dumps(value, separators=(",", ":")).encode()
+
+    name = {"type": "dns", "value": "Unit.Example"}
+    order = {
+        "status": "pending",
+        "expires": "2026-12-19T00:00:00Z",
+        "identifiers": [name | {"value": "*.unit.example"}, name],
+        "authorizations": [
+            "https://ca.example/auth?x=%2F",
+            "https://ca.example/auth?x=%2f",
+        ],
+        "finalize": "https://ca.example/finish?",
+    }
+    for change in (
+        {},
+        {"status": "ready", "authorizations": []},
+        {"status": "processing", "profile": "Default-Case"},
+        {"status": "valid", "certificate": "https://ca.example/cert?"},
+        {"status": "invalid", "error": {"type": "urn:example:diagnostic"}},
+        {"status": "Future"},
+        {"identifiers": [name]},
+        {"authorizations": ["https://ca.example/z"] * 2},
+        {"finalize": "https://other.example/finish"},
+        {"replaces": "unsolicited"},
+    ):
+        yield encode(order | change)
+    for count in (127, 128, 129):
+        urls = [f"https://ca.example/z/{index}" for index in range(count)]
+        yield encode(order | {"authorizations": urls})
+
+    # RFC 8555 §8.4. Use the literal strings, including non-octet and rejected cases.
+    tokens = json.loads((VECTORS / "tokens.json").read_bytes())["cases"]
+    dns = {
+        "token": tokens[0]["value"],
+        "type": "dns-01",
+        "url": "https://ca.example/validate?x=%2f",
+        "status": "pending",
+    }
+    other = {"type": "other", "url": "https://ca.example/inert", "status": "pending"}
+    auth = {"identifier": name, "status": "pending", "challenges": [other, dns]}
+    for case in tokens:
+        yield encode(auth | {"challenges": [dns | {"token": case["value"]}]})
+    for change in (
+        {"wildcard": True},
+        {"wildcard": False},
+        {"status": "valid", "expires": order["expires"], "challenges": []},
+        {"challenges": [other]},
+        {"challenges": [dns, dns]},
+        {"challenges": [dns, other | {"url": dns["url"]}]},
+        {"challenges": [dns | {"status": "processing"}]},
+        {"challenges": [dns | {"status": "invalid"}]},
+    ):
+        yield encode(auth | change)
+    for count in (31, 32, 33):
+        yield encode(auth | {"challenges": [other] * (count - 1) + [dns]})
+    for body in (encode(order), encode(auth)):
+        yield b'{"ext":{"a":1,"\\u0061":2},' + body[1:]
+        for size in (65535, 65536, 65537):
+            yield body.ljust(size)
+    for flags in (0, 1, 2, 3, 4, 5, 160, 192, 224):
+        yield bytes([flags, flags, 234])
+
+
+def chain_contexts():
+    """RFC 5280 §4.1, RFC 7468 §§3 and 5.1 and RFC 8555 §9.1 with erratum 5983."""
+
+    def pem(der, eol=b"\n"):
+        text = base64.b64encode(der)
+        rows = [text[i : i + 64] for i in range(0, len(text), 64)]
+        return eol.join(
+            [b"-----BEGIN CERTIFICATE-----", *rows, b"-----END CERTIFICATE-----", b""]
+        )
+
+    source = json.loads((VECTORS / "flow.json").read_bytes())
+    leaf = decode_base64url(source["leafDer"])
+    issuer = decode_base64url(source["issuerDer"])
+    for der in (leaf, issuer, leaf[:-1], leaf + b"\0", leaf + issuer, b"\x30\x80\0\0"):
+        yield der
+        yield pem(der)
+    first = pem(leaf)
+    for eol in (b"\r", b"\n", b"\r\n"):
+        for gap in (b"", eol, eol * 2, b" " + eol):
+            yield first + gap + pem(issuer, eol)
+    yield first[:-1]
+    yield first.replace(b"CERTIFICATE", b"CERTIFICATE REQUEST")
+    for count in (15, 16, 17):
+        yield first * count
+    for size in (65535, 65536, 65537):
+        yield first.ljust(size, b"\0")
 
 
 def seeds():
@@ -279,6 +375,8 @@ def seeds():
     directory += b'"newOrder":"https://ca.example/o"'
     batches = {
         "csr": list(csr_contexts()),
+        "order": list(order_contexts()),
+        "chain": list(chain_contexts()),
         "account": list(account_contexts()),
         "url": [
             b"../a?x=%2f&x=%2F&y=",

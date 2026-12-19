@@ -14,13 +14,13 @@ use serde_json::{Value, json};
 
 use crate::{limits, measured};
 
-mod wire;
+pub(crate) mod wire;
 
 // Design §§6.2 and 10.1. Preserve all URI bytes, including case and the empty query.
 const DIRECTORY: &str = "https://CA.example:443/directory?x=%2f";
 const ACCOUNT: &str = "https://CA.example:443/account%41?x=%2F&x=%2f";
 const ORDERS: &str = "https://ca.example/orders?";
-const MAX_INPUT: usize = 65_536;
+pub(crate) const MAX_INPUT: usize = 65_536;
 
 /// Check contacts, v1 records and received accounts with a generated example of each representation.
 pub fn account(input: &[u8]) {
