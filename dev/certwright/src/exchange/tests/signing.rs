@@ -26,6 +26,7 @@ use super::{
 
 mod cases;
 mod journal;
+mod recovery;
 mod wire;
 
 use self::wire::{Reply, Wire};
@@ -65,6 +66,7 @@ struct Log {
     control: Arc<Control>,
     public: AtomicUsize,
     pending: bool,
+    disk: Option<recovery::Disk>,
 }
 
 impl Log {
@@ -79,6 +81,9 @@ impl Log {
 
     fn note(&self, mark: Mark) -> AdapterResult<()> {
         self.marks.lock().unwrap().push(mark);
+        if let Some(disk) = &self.disk {
+            disk.record(mark);
+        }
         if self.stop == Some(mark) {
             self.control.cancel();
         }

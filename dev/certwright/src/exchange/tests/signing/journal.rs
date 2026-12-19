@@ -28,6 +28,14 @@ impl Observer for Journal {
         &self,
         request: AllocationRequest<'_>,
     ) -> impl Future<Output = AdapterResult<Allocation>> + Send {
+        if self
+            .0
+            .disk
+            .as_ref()
+            .is_some_and(|disk| disk.fenced(request.operation()))
+        {
+            return ready(Err(crate::AdapterError::PolicyDenied));
+        }
         let result = self.0.note(Mark::Allocate).map(|()| {
             let id = if self.0.repeat_id {
                 1

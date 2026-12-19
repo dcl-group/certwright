@@ -100,6 +100,16 @@ fresh intent for 60 seconds from restart. This fixture value is separate from th
 120-second advice. Deployments need their own recovery policy and an authenticated, fenced and
 nonblocking store.
 
+For signed interruption tests, run
+`cargo test -p certwright --locked --lib exchange::tests::signing::recovery` from the same
+directory. This separate test uses an in-memory wire script and a file-backed projection for a
+single synthetic operation. It forces worker exit at 12 boundaries from the initial reservation
+through settlement of a signed retry. It compares every committed marker with a fixed prefix, then
+reopens the journal and attempts the same operation in another process. The journal must refuse it
+before a new reservation, signature or dispatch. The fixture never persists keys, nonces, protected
+fields or payloads. It proves refusal after process loss. Storage authentication, power loss and
+distributed reconciliation need separate evidence.
+
 ## Parser fuzzing
 
 The [isolated harness](dev/fuzz/README.md) runs under AddressSanitizer. Follow its setup and run
