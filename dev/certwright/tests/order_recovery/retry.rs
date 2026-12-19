@@ -85,6 +85,16 @@ impl Ledger {
             return false;
         }
         channel.reply(true);
+        if run == Run::Retry {
+            // Repeat the exact registry message after transfer, before the next signature.
+            let committed = self.facts.clone();
+            channel.expect(Fact::Release(SUBMISSION, ReleaseKind::Settled));
+            self.release(SUBMISSION, ReleaseKind::Settled);
+            assert_eq!(self.facts, committed);
+            assert_eq!(self.owner.as_ref().unwrap().exchange, SUCCESSOR);
+            self.check_pin(SUCCESSOR);
+            channel.reply(true);
+        }
         true
     }
 

@@ -1,5 +1,6 @@
 //! Public worker adapters for one serial client. All grants, debits and key custody stay
-//! in the supervisor. The registry caches only its own current, non-revocable witness.
+//! in the supervisor. The registry caches its current witness. The live retry control
+//! also retains one release message to repeat after ownership transfers.
 
 use std::{
     future::ready,
@@ -33,6 +34,7 @@ pub(super) struct Inventory {
     pub at: SystemTime,
     pub correlation: CorrelationToken,
     pub pin: Mutex<Option<ExclusionWitness>>,
+    prior_release: Mutex<Option<(PinBinding, ReleaseKind)>>,
     key: AccountKey,
     root: Zeroizing<Vec<u8>>,
 }
@@ -49,6 +51,7 @@ impl Inventory {
                 .unwrap(),
             correlation: CorrelationToken::new("order-interruption").unwrap(),
             pin: Mutex::new(None),
+            prior_release: Mutex::new(None),
             key: start.key,
             root: start.root,
         }
@@ -148,6 +151,25 @@ impl Inventory {
         assert_eq!(binding.attempt(), x.id());
         x
     }
+
+    fn release(&self, binding: &PinBinding, kind: ReleaseKind) {
+        // The supervisor checks the committed transition even if this process has
+        // already discarded the witness or a different attempt owns the current pin.
+        pipe::commit(Fact::Release(self.check_binding(binding), kind));
+        self.pin
+            .lock()
+            .unwrap()
+            .take_if(|pin| pin.binding() == binding);
+    }
+
+    pub fn repeat_predecessor_release(&self) {
+        let (prior, kind) = self.prior_release.lock().unwrap().take().unwrap();
+        let current = self.pin.lock().unwrap().clone().unwrap();
+        assert_eq!(self.check_binding(current.binding()), SUCCESSOR);
+        assert_eq!(self.check_binding(&prior), SUBMISSION);
+        self.release(&prior, kind);
+        assert_eq!(self.pin.lock().unwrap().as_ref(), Some(&current));
+    }
 }
 
 impl Signer for Inventory {
@@ -207,20 +229,13 @@ impl Registry for Inventory {
         binding: &PinBinding,
         proof: &ReleaseProof,
     ) -> impl Future<Output = RegistryResult<()>> + Send {
-        let x = self.check_binding(binding);
-        assert_eq!(proof.binding(), binding);
-        let kind = if matches!(x, SUBMISSION | SUCCESSOR) || x.1 == Call::Approved {
-            ReleaseKind::Settled
-        } else {
-            ReleaseKind::Fenced
-        };
-        assert_eq!(proof.kind(), kind);
-        assert_eq!(
-            self.pin.lock().unwrap().as_ref().unwrap().binding(),
-            binding
-        );
-        pipe::commit(Fact::Release(x, proof.kind()));
-        self.pin.lock().unwrap().take();
+        if proof.binding() != binding {
+            return ready(Err(RegistryError::InvalidBinding));
+        }
+        self.release(binding, proof.kind());
+        if self.run == Run::Retry && binding.attempt() == SUBMISSION.id() {
+            *self.prior_release.lock().unwrap() = Some((binding.clone(), proof.kind()));
+        }
         ready(Ok(()))
     }
 }

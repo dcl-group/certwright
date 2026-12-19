@@ -326,6 +326,23 @@ fn retry_identity_matches_the_settled_predecessor_and_checked_submission() {
     let second = retry(7, 2);
     let handoff = pinned(&registry, &second);
     assert_ne!(old.pin(), handoff.pin());
+    // Design §5.5. Replaying a predecessor release cannot touch the live successor,
+    // even though they have the same operation, key and CSR.
+    settle(&registry, &first);
+    for (binding, proof) in [
+        (&first, ReleaseProof::fenced(first.clone())),
+        (&second, ReleaseProof::settled(first.clone())),
+    ] {
+        assert_eq!(
+            drive(registry.release_pin(binding, &proof)),
+            Err(RegistryError::InvalidBinding)
+        );
+    }
+    assert_eq!(pinned(&registry, &second), handoff);
+    assert_eq!(
+        drive(registry.revalidate_pin(&old)),
+        Err(RegistryError::InvalidBinding)
+    );
     settle(&registry, &second);
     let third = retry(8, 7);
     assert_ne!(pinned(&registry, &third).pin(), handoff.pin());

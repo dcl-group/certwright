@@ -14,7 +14,7 @@ use certwright::{
 };
 
 use super::{
-    BUDGET, CREATION, Call, Exchange, Fact, Head, SUBMISSION, SUCCESSOR,
+    BUDGET, CREATION, Call, Exchange, Fact, Head, Run, SUBMISSION, SUCCESSOR,
     adapters::Inventory,
     dns,
     fixture::{authorization_expiry, expiry},
@@ -270,6 +270,9 @@ impl Observer for Journal<'_> {
         let x = self.plan(request.plan());
         ready(Ok(
             if Self::authorize(Fact::Admit(x), request.plan().issuance()) {
+                if self.0.run == Run::Retry && x == SUCCESSOR {
+                    self.0.repeat_predecessor_release();
+                }
                 request.grant()
             } else if x.submission() {
                 Admission::Defer(busy())
