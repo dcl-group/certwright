@@ -5,7 +5,8 @@ use serde::de::{Error as _, MapAccess};
 use zeroize::Zeroizing;
 
 use crate::{
-    Digest, Limits, ResumeError,
+    Digest, Limits, PathRecord, RecordVersion, ResumeError,
+    certificate::graph::MAX_EDGES,
     protocol::json::{Array, Object, Text, object},
     resume::{
         HASH_CHARS, ID_CHARS,
@@ -14,7 +15,7 @@ use crate::{
     },
 };
 
-use super::{CollectionSnapshot, decode};
+use super::{Input, decode};
 
 #[derive(Default)]
 struct Reference {
@@ -29,7 +30,7 @@ impl Object for Reference {
             match key.as_str() {
                 "id" => row.id = Some(text(&mut map, ID_CHARS)?),
                 "revision" => row.revision = Some(map.next_value()?),
-                _ => return Err(M::Error::custom("unknown artifact reference field")),
+                _ => return Err(M::Error::custom("unknown collection reference field")),
             }
         }
         Ok(row)
@@ -44,7 +45,7 @@ pub(super) struct Saved {
     byte_limit: Option<u64>,
     path_limit: Option<u16>,
     targets: Option<Zeroizing<Vec<String>>>,
-    edges: bool,
+    edges: Option<Vec<Reference>>,
     pending: bool,
     artifacts: Option<Vec<Reference>>,
     ledger: Option<Zeroizing<String>>,
@@ -67,13 +68,12 @@ impl decode::Fields for Saved {
             "path_limit" => self.path_limit = Some(map.next_value()?),
             "targets" => {
                 self.targets = Some(Zeroizing::new(
-                    map.next_value_seed(Array(1, || Text(HASH_CHARS)))?,
+                    map.next_value_seed(Array(limits.collection_paths(), || Text(HASH_CHARS)))?,
                 ));
             }
-            // Only the primary is supported. Never truncate an alternate graph.
             "edges" => {
-                map.next_value_seed(Array(0, || Text(0)))?;
-                self.edges = true;
+                self.edges =
+                    Some(map.next_value_seed(Array(MAX_EDGES, || object::<Reference>(limits)))?);
             }
             "pending" => {
                 map.next_value_seed(Array(0, || Text(0)))?;
@@ -81,7 +81,9 @@ impl decode::Fields for Saved {
             }
             "artifacts" => {
                 self.artifacts =
-                    Some(map.next_value_seed(Array(1, || object::<Reference>(limits)))?);
+                    Some(map.next_value_seed(Array(limits.collection_paths(), || {
+                        object::<Reference>(limits)
+                    }))?);
             }
             "ledger" => self.ledger = Some(text(map, ID_CHARS)?),
             "ledger_revision" => self.ledger_revision = Some(map.next_value()?),
@@ -92,8 +94,9 @@ impl decode::Fields for Saved {
 }
 
 impl Saved {
-    pub(super) fn check(&self, snapshot: &CollectionSnapshot<'_>) -> Result<(), ResumeError> {
-        if !self.pending || !self.edges {
+    pub(super) fn check(&self, input: &Input<'_>) -> Result<(), ResumeError> {
+        let snapshot = input.snapshot;
+        if !self.pending {
             return Err(ResumeError::InvalidRecord);
         }
         let budget = snapshot.budget;
@@ -114,23 +117,48 @@ impl Saved {
         {
             return Err(ResumeError::VersionMismatch);
         }
-        match (required(self.artifacts.as_deref())?, snapshot.artifact) {
-            ([], None) => Ok(()),
-            ([saved], Some(row))
-                if matches_binary(required(saved.id.as_ref())?, row.version.id().as_bytes())
-                    && required(saved.revision)? == row.version.revision() =>
-            {
-                Ok(())
-            }
-            _ => Err(ResumeError::VersionMismatch),
-        }
+        let edges = input.paths().map_or(&[][..], |paths| paths.paths);
+        let alternates = input.paths().map_or(&[][..], |paths| paths.alternates);
+        references(
+            required(self.edges.as_deref())?,
+            edges.iter().map(PathRecord::version),
+        )?;
+        let expected = snapshot.artifact.map(|row| row.version).into_iter().chain(
+            alternates
+                .iter()
+                .map(|completed| completed.artifact.version),
+        );
+        references(required(self.artifacts.as_deref())?, expected)
     }
 
-    pub(super) fn check_target(&self, target: Option<Digest>) -> Result<(), ResumeError> {
-        match (required(self.targets.as_ref())?.as_slice(), target) {
-            ([], None) => Ok(()),
-            ([saved], Some(expected)) if matches_binary(saved, expected.as_bytes()) => Ok(()),
-            _ => Err(ResumeError::BindingMismatch),
+    pub(super) fn check_targets(&self, targets: &[Digest]) -> Result<(), ResumeError> {
+        let saved = required(self.targets.as_ref())?;
+        if saved.len() != targets.len()
+            || saved
+                .iter()
+                .zip(targets)
+                .any(|(value, expected)| !matches_binary(value, expected.as_bytes()))
+        {
+            return Err(ResumeError::BindingMismatch);
+        }
+        Ok(())
+    }
+}
+
+fn references(
+    saved: &[Reference],
+    mut expected: impl Iterator<Item = RecordVersion>,
+) -> Result<(), ResumeError> {
+    for entry in saved {
+        let version = expected.next().ok_or(ResumeError::VersionMismatch)?;
+        if !matches_binary(required(entry.id.as_ref())?, version.id().as_bytes())
+            || required(entry.revision)? != version.revision()
+        {
+            return Err(ResumeError::VersionMismatch);
         }
     }
+    if expected.next().is_some() {
+        return Err(ResumeError::VersionMismatch);
+    }
+    Ok(())
 }

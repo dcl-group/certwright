@@ -7,12 +7,12 @@ use crate::{
     Limits, Purpose, RecordVersion, ResumeError, RoutingPolicy, Target, resume::issuance::authorize,
 };
 
-use super::{CertificateRecord, CollectionOperation};
+use super::{CertificateRecord, History};
 
 pub(super) fn check(
     parent: &CertificateRecord,
     nonce: Option<&Target>,
-    history: &[CollectionOperation<'_>],
+    history: History<'_>,
     routing: &RoutingPolicy,
     limits: &Limits,
 ) -> Result<(), ResumeError> {
@@ -26,7 +26,7 @@ pub(super) fn check(
     if let Some(target) = nonce {
         authorize(routing, Purpose::NewNonce, target, limits)?;
     }
-    for operation in history {
+    for operation in history.bindings() {
         if let Some(target) = operation.nonce {
             authorize(routing, Purpose::NewNonce, target, limits)?;
         }

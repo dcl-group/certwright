@@ -25,7 +25,7 @@ macro_rules! redacted {
     };
 }
 
-mod graph;
+pub(crate) mod graph;
 
 pub use graph::PathRef;
 
@@ -250,6 +250,10 @@ struct Candidate {
 macro_rules! candidate_accessors {
     ($name:ident) => {
         impl $name {
+            pub(crate) fn order_observation(&self) -> &crate::OrderObservation {
+                self.0.candidate.certificate.order()
+            }
+
             /// Authenticated order used for this download, without live submission authority.
             #[must_use]
             pub fn order(&self) -> &OrderReference {
@@ -332,12 +336,6 @@ macro_rules! candidate_accessors {
 
 candidate_accessors!(Primary);
 candidate_accessors!(Alternate);
-
-impl Primary {
-    pub(crate) fn order_observation(&self) -> &crate::OrderObservation {
-        self.0.candidate.certificate.order()
-    }
-}
 
 impl Candidate {
     fn from_response(

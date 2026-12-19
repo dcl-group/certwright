@@ -4,13 +4,13 @@
 use std::time::SystemTime;
 
 use crate::{
-    Crypto, Digest, Formats, Limits, MediaType, ObservationId, Primary, RecordId, RecordVersion,
-    ResumeError, certificate::pem, protocol::PEM_CHAIN, resume::utc,
+    Alternate, Crypto, Digest, Formats, Limits, MediaType, ObservationId, Primary, ReceiptMetadata,
+    RecordId, RecordVersion, ResumeError, certificate::pem, protocol::PEM_CHAIN, resume::utc,
 };
 
-use super::{CertificateRecord, CollectionSnapshot, ledger::Totals};
+use super::{CertificateRecord, CollectionSnapshot, Input, ledger::Totals};
 
-/// Receipt fields from the authenticated fetch Attempt which committed a primary.
+/// Receipt fields from an authenticated fetch Attempt that committed an ordinary representation.
 /// A 200 head alone is insufficient. Supply these only after the artifact commit.
 #[derive(Clone, Copy)]
 pub struct PrimaryReceipt {
@@ -28,9 +28,9 @@ pub struct PrimaryReceipt {
 
 redacted!(PrimaryReceipt);
 
-/// Protected metadata for a single committed ordinary primary. The host authenticates the
+/// Protected metadata for a committed primary or ordinary alternate. The host authenticates the
 /// complete row, every reference and any external acceptance decision in the same snapshot.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub struct PrimaryArtifact<'a> {
     /// Artifact ID and revision.
     pub version: RecordVersion,
@@ -84,107 +84,236 @@ impl PrimaryArtifact<'static> {
         if primary.source() != parent.url() || primary.budget().issuance() != parent.issuance() {
             return Err(ResumeError::BindingMismatch);
         }
-        let observed_at = primary.metadata().observed_at();
+        Self::prepare(
+            version,
+            parent,
+            body,
+            primary.metadata(),
+            (
+                primary.observed_by(),
+                primary.budget().collection(),
+                primary.pem().len(),
+                primary.digest(),
+            ),
+            crypto,
+        )
+    }
+
+    /// Prepare a committed ordinary alternate using its actual destination, fetch and
+    /// media type. Preserve the [advertising attempt](Alternate::advertised_by) separately
+    /// in the immutable [source receipt](crate::PathReceipt).
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent order or issuance bindings, a primary destination, an
+    /// unavailable digest or an unrepresentable response timestamp.
+    pub fn from_alternate(
+        version: RecordVersion,
+        parent: &CertificateRecord,
+        body: RecordVersion,
+        alternate: &Alternate,
+        crypto: &impl Crypto,
+    ) -> Result<(Self, PrimaryReceipt), ResumeError> {
+        parent
+            .order
+            .compare_observation(alternate.order_observation())?;
+        if alternate.formats() != Formats::PemChain || alternate.media_type() != MediaType::PemChain
+        {
+            return Err(ResumeError::Unsupported);
+        }
+        if alternate.source() == parent.url() || alternate.budget().issuance() != parent.issuance()
+        {
+            return Err(ResumeError::BindingMismatch);
+        }
+        Self::prepare(
+            version,
+            parent,
+            body,
+            alternate.metadata(),
+            (
+                alternate.observed_by(),
+                alternate.budget().collection(),
+                alternate.pem().len(),
+                alternate.digest(),
+            ),
+            crypto,
+        )
+    }
+
+    fn prepare(
+        version: RecordVersion,
+        parent: &CertificateRecord,
+        body: RecordVersion,
+        head: &ReceiptMetadata,
+        (fetch, collection, size, digest): (ObservationId, RecordId, usize, Digest),
+        crypto: &impl Crypto,
+    ) -> Result<(Self, PrimaryReceipt), ResumeError> {
+        let observed_at = head.observed_at();
         utc::observation(observed_at)?;
         let target = crypto
-            .sha256(primary.source().as_str().as_bytes())
+            .sha256(head.target().as_str().as_bytes())
             .map_err(|_| ResumeError::Crypto)?;
         let artifact = Self {
             version,
             certificate: parent.version(),
             issuance: parent.issuance(),
-            collection: primary.budget().collection(),
+            collection,
             target,
-            fetch: primary.observed_by(),
+            fetch,
             observed_at,
             media_type: PEM_CHAIN,
-            size: primary.pem().len(),
-            digest: primary.digest(),
+            size,
+            digest,
             body,
             acceptance: None,
         };
         let receipt = PrimaryReceipt {
             artifact: version,
-            status: primary.metadata().status(),
+            status: head.status(),
             observed_at,
-            media_type: primary.media_type(),
-            digest: primary.digest(),
+            media_type: head.info().media_type(),
+            digest,
         };
         Ok((artifact, receipt))
     }
 }
 
-/// A historical artifact reparsed from a protected, byte-exact ordinary body.
+/// A historical primary reparsed from a protected, byte-exact ordinary body.
 /// Always recheck the certificate, identity, trust and revocation before use.
-pub struct RecoveredPrimary {
-    artifact: PrimaryArtifact<'static>,
-    chain: Vec<Vec<u8>>,
+pub struct RecoveredPrimary(pub(super) Material);
+
+/// A historical alternate with the original primary's exact leaf. Its incoming
+/// edges, intermediates, acceptance and current trust are independent observations.
+pub struct RecoveredAlternate {
+    pub(super) material: Material,
+    pub(super) advertised_by: ObservationId,
 }
 
-redacted!(RecoveredPrimary);
+pub(super) struct Material {
+    pub(super) artifact: PrimaryArtifact<'static>,
+    pub(super) url: crate::Target,
+    pub(super) pem: Box<[u8]>,
+    pub(super) chain: Vec<Vec<u8>>,
+}
 
-impl RecoveredPrimary {
-    /// Compared metadata including the past external decision reference, if any.
+macro_rules! recovered {
+    ($name:ident, $field:tt) => {
+        redacted!($name);
+
+        impl $name {
+            /// Compared metadata including the past external decision reference, if any.
+            #[must_use]
+            pub const fn artifact(&self) -> &PrimaryArtifact<'static> {
+                &self.$field.artifact
+            }
+
+            /// Exact URL that served this completed representation.
+            #[must_use]
+            pub const fn source(&self) -> &crate::Target {
+                &self.$field.url
+            }
+
+            /// Original authenticated representation, with every delimiter and line ending.
+            #[must_use]
+            pub fn pem(&self) -> &[u8] {
+                &self.$field.pem
+            }
+
+            /// The original DER blocks in response order. No path validation is implied.
+            pub fn certificates(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+                self.$field.chain.iter().map(Vec::as_slice)
+            }
+        }
+    };
+}
+
+recovered!(RecoveredPrimary, 0);
+recovered!(RecoveredAlternate, material);
+
+impl RecoveredAlternate {
+    /// The particular advertising attempt selected for this fetch. Later incoming edges
+    /// can reference the same completed destination without changing this attempt.
     #[must_use]
-    pub const fn artifact(&self) -> &PrimaryArtifact<'static> {
-        &self.artifact
+    pub const fn advertised_by(&self) -> ObservationId {
+        self.advertised_by
     }
+}
 
-    /// The original DER blocks in response order. No path validation is implied.
-    pub fn certificates(&self) -> impl ExactSizeIterator<Item = &[u8]> {
-        self.chain.iter().map(Vec::as_slice)
-    }
+pub(super) struct Fetch {
+    pub(super) id: ObservationId,
+    pub(super) url: crate::Target,
+    pub(super) target: Digest,
+    pub(super) size: usize,
+    pub(super) receipt: PrimaryReceipt,
 }
 
 pub(super) fn check(
-    parent: &CertificateRecord,
-    snapshot: &CollectionSnapshot<'_>,
+    input: &Input<'_>,
     totals: &Totals,
     limits: &Limits,
     crypto: &impl Crypto,
 ) -> Result<Option<RecoveredPrimary>, ResumeError> {
-    let (row, body, fetch, size, receipt) = match (snapshot.artifact, snapshot.body, totals.primary)
-    {
-        (None, None, None) => return Ok(None),
-        (Some(row), Some((version, bytes)), Some((id, len, receipt))) if version == row.body => {
-            (row, bytes, id, len, receipt)
-        }
-        _ => return Err(ResumeError::BindingMismatch),
-    };
+    let snapshot = input.snapshot;
+    match (snapshot.artifact.as_ref(), snapshot.body, &totals.primary) {
+        (None, None, None) => Ok(None),
+        (Some(row), Some(body), Some(fetch)) => recover(input, row, body, fetch, limits, crypto)
+            .map(RecoveredPrimary)
+            .map(Some),
+        _ => Err(ResumeError::BindingMismatch),
+    }
+}
+
+pub(super) fn recover(
+    input: &Input<'_>,
+    row: &PrimaryArtifact<'_>,
+    (version, body): (RecordVersion, &[u8]),
+    fetch: &Fetch,
+    limits: &Limits,
+    crypto: &impl Crypto,
+) -> Result<Material, ResumeError> {
+    let snapshot = input.snapshot;
+    let receipt = fetch.receipt;
     // RFC 8555 §§7.4.2 and 9.1. The fixture-only charset extension never enters storage.
     if receipt.status != 200
         || receipt.media_type != MediaType::PemChain
         || row.media_type != PEM_CHAIN
-        || row.fetch != fetch
+        || row.fetch != fetch.id
         || row.version != receipt.artifact
-        || row.certificate != parent.version()
+        || row.certificate != input.parent.version()
         || row.issuance != snapshot.budget.issuance()
         || row.collection != snapshot.budget.collection()
-        || Some(row.target) != totals.target
+        || row.target != fetch.target
         || row.observed_at != receipt.observed_at
-        || row.size != size
-        || body.len() != size
+        || row.body != version
+        || row.size != fetch.size
+        || body.len() != fetch.size
         || row.digest != receipt.digest
     {
         return Err(ResumeError::BindingMismatch);
     }
-    distinct_ids(parent, snapshot, &row)?;
+    distinct_ids(input.parent, snapshot, row)?;
     utc::observation(row.observed_at)?;
     // The ledger already bounded size by the actual reservation and current limits.
     if crypto.sha256(body).map_err(|_| ResumeError::Crypto)? != row.digest {
         return Err(ResumeError::BindingMismatch);
     }
     let chain = pem::decode(body, limits).map_err(|_| ResumeError::InvalidRecord)?;
-    Ok(Some(RecoveredPrimary {
+    let mut pem = Vec::new();
+    pem.try_reserve_exact(body.len())
+        .map_err(|_| ResumeError::Capacity)?;
+    pem.extend_from_slice(body);
+    Ok(Material {
         artifact: PrimaryArtifact {
             media_type: PEM_CHAIN,
-            ..row
+            ..*row
         },
+        url: fetch.url.clone(),
+        pem: pem.into_boxed_slice(),
         chain,
-    }))
+    })
 }
 
-fn distinct_ids(
+pub(super) fn distinct_ids(
     parent: &CertificateRecord,
     snapshot: &CollectionSnapshot<'_>,
     row: &PrimaryArtifact<'_>,

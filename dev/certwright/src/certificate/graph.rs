@@ -15,7 +15,7 @@ use crate::{
 use super::Candidate;
 
 // Design §§4.3 and 10.1. At most 16 successful sources with 32 links each.
-const MAX_EDGES: usize = 512;
+pub(crate) const MAX_EDGES: usize = 512;
 
 /// One ordinary alternate advertised by an original, successfully retrieved chain.
 ///
@@ -59,6 +59,9 @@ impl PathRef {
     }
 
     /// Protected receipt of the actual advertising response, including its exact URL.
+    /// After recovery this is the [resource projection](crate::DownloadHead). Location and
+    /// retry diagnostics are unavailable and human links are omitted. Consult the protected
+    /// journal for the original advice and holds.
     #[must_use]
     pub fn source_metadata(&self) -> &ReceiptMetadata {
         &self.source.metadata
@@ -114,6 +117,10 @@ impl PathRef {
         let graph = self.collection.lock()?;
         graph.check_edge(self)?;
         graph.completed(self.primary(), self.url())
+    }
+
+    pub(crate) fn order_observation(&self) -> &crate::OrderObservation {
+        self.primary().certificate.order()
     }
 
     pub(super) fn primary(&self) -> &Candidate {
@@ -194,6 +201,57 @@ pub(super) fn start(primary: &Arc<Candidate>) -> Result<Arc<[PathRef]>, FailureK
     graph.publish(&collection, primary)
 }
 
+// These are verified, committed sources only. A successful reconstruction shares one
+// graph across all returned references. No historical bytes can supply the live order.
+pub(crate) struct Committed<'a> {
+    pub(crate) head: &'a ReceiptMetadata,
+    pub(crate) fetch: ObservationId,
+    pub(crate) digest: Digest,
+    pub(crate) pem: &'a [u8],
+    pub(crate) chain: &'a [Vec<u8>],
+}
+
+pub(crate) fn restore<'a>(
+    certificate: &crate::CertificateRef,
+    budget: CollectionBudget,
+    sources: impl Iterator<Item = Committed<'a>>,
+) -> Result<Vec<PathRef>, FailureKind> {
+    let mut candidates = sources.map(|source| {
+        let (leaf, rest) = source
+            .chain
+            .split_first()
+            .ok_or(FailureKind::BindingMismatch)?;
+        Ok(Arc::new(Candidate {
+            certificate: certificate.clone(),
+            budget,
+            formats: Formats::PemChain,
+            observed_by: source.fetch,
+            metadata: source.head.clone(),
+            digest: source.digest,
+            pem: source.pem.into(),
+            leaf: leaf.clone(),
+            rest: rest.to_vec(),
+        }))
+    });
+    let primary = candidates.next().ok_or(FailureKind::BindingMismatch)??;
+    let collection = Arc::new(Collection {
+        primary: Arc::clone(&primary),
+        graph: Mutex::default(),
+    });
+    let mut graph = collection.lock()?;
+    let mut paths = Vec::new();
+    for candidate in std::iter::once(Ok(primary)).chain(candidates) {
+        paths.extend(graph.publish(&collection, &candidate?)?.iter().cloned());
+    }
+    paths.retain(|path| {
+        !graph
+            .sources
+            .iter()
+            .any(|node| node.candidate.metadata.target() == path.url())
+    });
+    Ok(paths)
+}
+
 // Keep no PathRef in the graph itself. Every published source owns just its original
 // immutable candidate and the subset of destination URLs accepted for traversal.
 struct Source {
@@ -246,23 +304,6 @@ impl Graph {
         Ok(Some(node.candidate.observed_by))
     }
 
-    // Reverse reachability once per source. Only previously fetched sources
-    // have outgoing edges, so at most the path ceiling plus the new URL can appear.
-    fn ancestors<'a>(&'a self, source: &'a Target) -> Vec<&'a Target> {
-        let mut ancestors = vec![source];
-        let mut pending = vec![source];
-        while let Some(url) = pending.pop() {
-            for node in &self.sources {
-                let parent = node.candidate.metadata.target();
-                if node.edges.contains(url) && !ancestors.contains(&parent) {
-                    ancestors.push(parent);
-                    pending.push(parent);
-                }
-            }
-        }
-        ancestors
-    }
-
     fn publish(
         &mut self,
         collection: &Arc<Collection>,
@@ -282,24 +323,20 @@ impl Graph {
         }
         // Serialize cycle detection, reuse checks and insertion. The bounded RFC 8288
         // parser already merged identical destinations and rejected ambiguous lists.
-        let ancestors = self.ancestors(url);
         let mut paths = Vec::new();
         let mut edges = Vec::new();
-        let info = candidate.metadata.info();
-        if info.link_status() == LinkStatus::Valid {
-            for link in info.links() {
-                let target = link.resolved();
-                if !link.relations().contains(&Relation::Alternate) || ancestors.contains(&target) {
-                    continue;
-                }
-                self.completed(root, target)?;
-                edges.push(target.clone());
-                paths.push(PathRef {
-                    collection: Arc::clone(collection),
-                    source: Arc::clone(candidate),
-                    link: link.clone(),
-                });
-            }
+        let prior = self
+            .sources
+            .iter()
+            .map(|node| (node.candidate.metadata.target(), node.edges.as_slice()));
+        for link in accepted(&candidate.metadata, &prior) {
+            self.completed(root, link.resolved())?;
+            edges.push(link.resolved().clone());
+            paths.push(PathRef {
+                collection: Arc::clone(collection),
+                source: Arc::clone(candidate),
+                link: link.clone(),
+            });
         }
         self.add_edges(edges.len())?;
         self.sources.push(Source {
@@ -317,6 +354,35 @@ impl Graph {
             .ok_or(FailureKind::BudgetExhausted)?;
         Ok(())
     }
+}
+
+// Replay and live publication must accept precisely the same subset of a complete
+// resource receipt. Compute reverse reachability once per source, including the source
+// itself. At most the path ceiling plus one URL can become an ancestor (design §8.2).
+pub(crate) fn accepted<'a, 'b>(
+    head: &'a ReceiptMetadata,
+    prior: &(impl Iterator<Item = (&'b Target, &'b [Target])> + Clone),
+) -> Vec<&'a Link> {
+    let info = head.info();
+    if info.link_status() != LinkStatus::Valid {
+        return Vec::new();
+    }
+    let mut ancestors = vec![head.target()];
+    let mut pending = vec![head.target()];
+    while let Some(url) = pending.pop() {
+        for (parent, edges) in prior.clone() {
+            if edges.contains(url) && !ancestors.contains(&parent) {
+                ancestors.push(parent);
+                pending.push(parent);
+            }
+        }
+    }
+    info.links()
+        .iter()
+        .filter(|link| {
+            link.relations().contains(&Relation::Alternate) && !ancestors.contains(&link.resolved())
+        })
+        .collect()
 }
 
 impl Candidate {

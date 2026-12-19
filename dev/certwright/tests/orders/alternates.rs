@@ -502,6 +502,8 @@ fn a_foreign_account_or_retired_role_cannot_use_an_old_edge() {
 
 #[path = "alternates/ledger.rs"]
 mod ledger;
+#[path = "alternates/recovery.rs"]
+mod recovery;
 #[path = "alternates/retry.rs"]
 mod retry;
 

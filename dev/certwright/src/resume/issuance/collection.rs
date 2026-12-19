@@ -1,4 +1,4 @@
-//! Inert primary-only collection checkpoints (design §§8.3 and 10.1).
+//! Inert ordinary collection checkpoints (design §§8.3 and 10.1).
 //! The host authenticates the complete dispatch and debit sets independently of the
 //! portable record. Comparing the sets cannot detect a row omitted from both sources.
 
@@ -16,9 +16,13 @@ use super::{
 mod artifact;
 mod history;
 mod ledger;
+mod paths;
+mod rebind;
+mod replay;
 mod saved;
 
-pub use artifact::{PrimaryArtifact, PrimaryReceipt, RecoveredPrimary};
+pub use artifact::{PrimaryArtifact, PrimaryReceipt, RecoveredAlternate, RecoveredPrimary};
+pub use paths::*;
 
 /// Body accounting for one dispatch. Use the independent Attempt and ledger facts
 /// from the same authoritative transaction. An unresolved hold remains charged in full.
@@ -100,8 +104,9 @@ pub struct CollectionDebit {
 
 redacted!(CollectionDebit);
 
-/// Authoritative input for a primary-only checkpoint. Authenticate the original grant,
-/// the ledger revision and namespace, the complete dispatch sets, the authorized nonce
+/// Authoritative input for a primary checkpoint or the shared part of a [path snapshot](PathSnapshot).
+/// Authenticate the original grant, the ledger revision and namespace, the complete dispatch
+/// sets, the authorized nonce
 /// endpoint and all referenced rows and bytes before calling the codec. The caller also
 /// checks the original attempt ancestry, historical authorization and any trust decision.
 ///
@@ -125,7 +130,7 @@ pub struct CollectionSnapshot<'a> {
     pub attempts: &'a [CollectionDispatch<'a>],
     /// All ledger entries at this revision.
     pub debits: &'a [CollectionDebit],
-    /// One protected artifact row for a committed download.
+    /// One protected artifact row for the committed primary, if any.
     pub artifact: Option<PrimaryArtifact<'a>>,
     /// Independently authenticated blob revision and original PEM for that row.
     pub body: Option<(RecordVersion, &'a [u8])>,
@@ -137,7 +142,41 @@ redacted!(CollectionSnapshot<'_>);
 struct Input<'a> {
     parent: &'a CertificateRecord,
     snapshot: &'a CollectionSnapshot<'a>,
-    history: Option<&'a [CollectionOperation<'a>]>,
+    history: Option<History<'a>>,
+}
+
+#[derive(Clone, Copy)]
+enum History<'a> {
+    Primary(&'a [CollectionOperation<'a>]),
+    Paths(&'a PathSnapshot<'a>),
+}
+
+impl<'a> History<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Primary(history) => history.len(),
+            Self::Paths(paths) => paths.operations.len(),
+        }
+    }
+
+    fn bindings(self) -> impl Iterator<Item = &'a CollectionOperation<'a>> {
+        let (primary, paths) = match self {
+            Self::Primary(history) => (history, &[][..]),
+            Self::Paths(snapshot) => (&[][..], snapshot.operations),
+        };
+        primary
+            .iter()
+            .chain(paths.iter().map(|operation| &operation.binding))
+    }
+}
+
+impl<'a> Input<'a> {
+    fn paths(&self) -> Option<&'a PathSnapshot<'a>> {
+        match self.history {
+            Some(History::Paths(paths)) => Some(paths),
+            _ => None,
+        }
+    }
 }
 
 /// A historical ordinary collection. Rechecking it never grants a download, resets a
@@ -148,6 +187,7 @@ pub struct CollectionRecord {
     budget: CollectionBudget,
     totals: ledger::Totals,
     primary: Option<RecoveredPrimary>,
+    restored: Option<Box<replay::Restored>>,
 }
 
 record!(CollectionRecord, Collection);
@@ -214,13 +254,14 @@ impl CollectionRecord {
         Input {
             parent,
             snapshot,
-            history: Some(history),
+            history: Some(History::Primary(history)),
         }
         .project(version, observed_at, routing, limits, crypto)
     }
 
     /// Check a decrypted, authenticated v1 collection against independent protected rows.
-    /// This stage supports the ordinary primary alone. It refuses any edges or pending paths.
+    /// This primary-only entry point refuses edges and pending work. For a graph, use
+    /// [the complete path history](Self::decode_with_paths).
     /// The caller checks freshness and keeps the original evidence on any error.
     ///
     /// # Errors
@@ -269,9 +310,84 @@ impl CollectionRecord {
         Input {
             parent,
             snapshot,
-            history: Some(history),
+            history: Some(History::Primary(history)),
         }
         .decode(bytes, version, routing, limits, crypto)
+    }
+
+    /// Project a complete classic collection, including all original operations,
+    /// dispatches, protected source receipts, failed visits and pinned artifact revisions.
+    /// See [the table contract](PathSnapshot) for ordering and authentication requirements.
+    /// Projection is local and never grants trust, a retry, or permission to spend credit.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent ancestry, grants, routes, ledger entries, incoming or outgoing
+    /// links, artifact references, representations and any active limit violation.
+    pub fn new_with_paths(
+        version: RecordVersion,
+        parent: &CertificateRecord,
+        snapshot: &PathSnapshot<'_>,
+        observed_at: SystemTime,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+        crypto: &impl Crypto,
+    ) -> Result<Self, ResumeError> {
+        Input {
+            parent,
+            snapshot: &snapshot.collection,
+            history: Some(History::Paths(snapshot)),
+        }
+        .project(version, observed_at, routing, limits, crypto)
+    }
+
+    /// Check authenticated v1 bytes against the complete independently protected history.
+    /// Authenticate freshness, decrypt and check the caller's current store revision before
+    /// calling. Keep the entire prior commitment and every charge on any failure.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed or oversized input, a different grant, revision, target set, edge
+    /// sequence, pending work or artifact list and any failure of [projection](Self::new_with_paths).
+    pub fn decode_with_paths(
+        bytes: &[u8],
+        version: RecordVersion,
+        parent: &CertificateRecord,
+        snapshot: &PathSnapshot<'_>,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+        crypto: &impl Crypto,
+    ) -> Result<Self, ResumeError> {
+        Input {
+            parent,
+            snapshot: &snapshot.collection,
+            history: Some(History::Paths(snapshot)),
+        }
+        .decode(bytes, version, routing, limits, crypto)
+    }
+
+    /// Accepted incoming edges, including unfetched destinations, in publication order.
+    /// These historical records confer no permission to fetch.
+    #[must_use]
+    pub fn paths(&self) -> &[crate::PathRecord] {
+        self.restored
+            .as_ref()
+            .map_or(&[], |data| data.paths.as_slice())
+    }
+
+    /// Completed alternate representations, once per distinct destination, in publication order.
+    #[must_use]
+    pub fn alternates(&self) -> &[RecoveredAlternate] {
+        self.restored
+            .as_ref()
+            .map_or(&[], |data| data.alternates.as_slice())
+    }
+
+    pub(super) fn artifacts(&self) -> impl Iterator<Item = RecordVersion> {
+        self.primary()
+            .map(|primary| primary.artifact().version)
+            .into_iter()
+            .chain(self.alternates().iter().map(|row| row.artifact().version))
     }
 
     /// Original independent collection grant, including the absolute expiry.
@@ -316,6 +432,13 @@ impl CollectionRecord {
         self.totals.target
     }
 
+    /// All consumed path slots, including failures and outstanding visits. Each digest
+    /// occurs once, in order of first appearance in the sorted dispatch table.
+    #[must_use]
+    pub fn targets(&self) -> &[Digest] {
+        &self.totals.targets
+    }
+
     /// Locally reparsed historical material, with no live trust or signing capability.
     #[must_use]
     pub const fn primary(&self) -> Option<&RecoveredPrimary> {
@@ -334,13 +457,15 @@ impl Input<'_> {
     ) -> Result<CollectionRecord, ResumeError> {
         let meta = Metadata::new(version, self.parent.version(), observed_at, routing)?;
         let totals = ledger::check(version, self, routing, limits, crypto)?;
-        let primary = artifact::check(self.parent, self.snapshot, &totals, limits, crypto)?;
+        let primary = artifact::check(self, &totals, limits, crypto)?;
+        let restored = replay::check(self, &totals, primary.as_ref(), routing, limits, crypto)?;
         CollectionRecord {
             meta,
             ledger: self.snapshot.ledger,
             budget: self.snapshot.budget,
             totals,
             primary,
+            restored,
         }
         .measured(limits)
     }
@@ -362,9 +487,9 @@ impl Input<'_> {
             routing,
             limits,
         )?;
-        fields.check(self.snapshot)?;
+        fields.check(self)?;
         let record = self.project(version, observed_at, routing, limits, crypto)?;
-        fields.check_target(record.totals.target)?;
+        fields.check_targets(record.targets())?;
         Ok(record)
     }
 }

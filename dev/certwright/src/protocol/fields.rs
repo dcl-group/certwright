@@ -49,6 +49,8 @@ pub enum ContentCoding {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum LocationStatus {
+    /// A recovered download receipt does not retain Location diagnostics.
+    Unavailable,
     /// No Location was received.
     Missing,
     /// More than one field, even if identical.
@@ -77,6 +79,26 @@ pub struct ResponseInfo {
 redacted!(ResponseInfo);
 
 impl ResponseInfo {
+    // Recovery preserves the authenticated resource projection only. Display references and
+    // Location are never taken from an artifact or promoted into current authority.
+    pub(crate) fn recovered(head: &crate::DownloadHead<'_>) -> Self {
+        Self {
+            media: head.media_type,
+            coding: head.coding,
+            location_status: LocationStatus::Unavailable,
+            location: None,
+            links: Links {
+                status: head.link_status,
+                count: head.link_count,
+                index: head.index,
+                items: head.links.to_vec(),
+                help: Vec::new(),
+                terms: Vec::new(),
+                unusable_terms: true,
+            },
+        }
+    }
+
     /// Whether both fields permit decoding a JSON representation.
     #[must_use]
     pub fn accepts_json(&self) -> bool {
@@ -140,6 +162,13 @@ impl ResponseInfo {
     #[must_use]
     pub const fn link_status(&self) -> LinkStatus {
         self.links.status
+    }
+
+    /// Number of Link values before filtering or merging, including inert references.
+    /// Zero for a missing or unusable list. Check [the status](Self::link_status) separately.
+    #[must_use]
+    pub const fn link_count(&self) -> usize {
+        self.links.count
     }
 
     /// Human help references, including inert values, in occurrence order (RFC 8555 §6.6).

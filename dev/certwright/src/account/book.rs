@@ -35,6 +35,19 @@ impl AccountGuard {
 }
 
 impl AccountBook {
+    /// Recheck a read confirmation locally before rebuilding stored path references.
+    pub(crate) fn current_confirmation(
+        &self,
+        confirmed: &super::Confirmed,
+    ) -> Result<AccountGuard, FailureKind> {
+        let reference = confirmed.as_unconfirmed().reference();
+        self.begin(
+            reference.claim(),
+            Some(reference.url()),
+            Some(confirmed.revocation.guard()),
+        )
+    }
+
     /// Capture authority before the first await. The client remains the only strong owner.
     pub(super) fn begin(
         &self,

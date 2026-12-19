@@ -230,6 +230,17 @@ impl Fields for CertificateRecord {
     }
 }
 
+impl Fields for super::PathRecord {
+    fn emit(&self, output: &mut Output<'_>) -> Result<(), ResumeError> {
+        // Design §10.1. The source attempt belongs to the creation journal.
+        output.text("url", self.url().as_str())?;
+        output.binary("source_attempt", self.source_attempt().attempt().as_bytes())?;
+        output.array("relations", self.relation_names())?;
+        output.binary("issuance", self.issuance().as_bytes())?;
+        output.binary("collection", self.collection().as_bytes())
+    }
+}
+
 impl Output<'_> {
     fn hashes(&mut self, key: &str, values: &[crate::Digest]) -> Result<(), ResumeError> {
         use base64ct::{Base64UrlUnpadded, Encoding};
@@ -291,21 +302,29 @@ impl Fields for super::CollectionRecord {
             "path_limit",
             u64::try_from(grant.path_limit()).map_err(|_| ResumeError::LimitExceeded)?,
         )?;
-        output.hashes("targets", self.target().as_slice())?;
-        output.array("edges", [])?;
+        output.hashes("targets", self.targets())?;
+        output.references("edges", self.paths().iter().map(super::PathRecord::version))?;
         output.array("pending", [])?;
-        output.artifact(self.primary().map(|primary| primary.artifact().version))?;
+        output.references("artifacts", self.artifacts())?;
         output.binary("ledger", self.ledger().id().as_bytes())?;
         output.number("ledger_revision", self.ledger().revision())
     }
 }
 
 impl Output<'_> {
-    fn artifact(&mut self, version: Option<super::RecordVersion>) -> Result<(), ResumeError> {
-        self.doc.key("artifacts").map_err(capacity)?;
+    fn references(
+        &mut self,
+        key: &str,
+        versions: impl Iterator<Item = super::RecordVersion>,
+    ) -> Result<(), ResumeError> {
+        self.depth = self.depth.max(2);
+        self.doc.key(key).map_err(capacity)?;
         self.doc.write_char('[').map_err(capacity)?;
-        if let Some(version) = version {
-            // Design §10.1. The sole nested object adds itself and two scalar values.
+        for (index, version) in versions.enumerate() {
+            if index != 0 {
+                self.doc.write_char(',').map_err(capacity)?;
+            }
+            // Design §10.1. Each nested object adds itself and two scalar values.
             // Count keys globally and members per object. The root always has more than two.
             self.depth = 3;
             self.elements = self

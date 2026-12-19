@@ -63,6 +63,21 @@ pub struct ReceiptMetadata {
 }
 
 impl ReceiptMetadata {
+    // Only the completed download recovery path uses this projection, after validating
+    // all stored field limits. A past receipt cannot replay advice or supply a nonce.
+    pub(crate) fn recovered(head: &crate::DownloadHead<'_>) -> Self {
+        Self::new(
+            head.framing,
+            head.status,
+            head.observed_at,
+            crate::protocol::retry(&super::RetryEvidence::Unavailable, head.observed_at),
+            head.scope.clone(),
+            head.target.clone(),
+            ResponseInfo::recovered(head),
+        )
+        .with_nonce(head.nonce, head.no_store)
+    }
+
     pub(super) fn new(
         framing: FramingPolicy,
         status: u16,

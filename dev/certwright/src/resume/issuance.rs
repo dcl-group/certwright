@@ -18,6 +18,7 @@ enum Kind {
     Authorization,
     Challenge,
     Certificate,
+    Path,
     ListCursor,
     Collection,
 }
@@ -30,6 +31,7 @@ impl Kind {
             Self::Authorization => "authorization",
             Self::Challenge => "challenge",
             Self::Certificate => "certificate",
+            Self::Path => "path",
             Self::ListCursor => "list_cursor",
             Self::Collection => "collection",
         }
@@ -134,6 +136,9 @@ pub use cursor::ListCursorRecord;
 mod decode;
 mod encode;
 mod observed;
+mod path;
+
+pub use path::{PathRecord, PathRecordFields};
 
 pub use children::{
     AuthorizationRecord, AuthorizationRecordFields, CertificateRecord, ChallengeRecord,

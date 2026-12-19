@@ -4,7 +4,7 @@
 
 use crate::{
     Crypto, Digest, Formats, Limits, Method, ObservationId, Purpose, RecordVersion, ResumeError,
-    RoutingPolicy,
+    RoutingPolicy, Target,
     exchange::signed::MAX_POSTS,
     order::same_account,
     resume::{issuance::authorize, utc},
@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     CertificateRecord, CollectionCharge, CollectionDebit, CollectionDispatch, CollectionOperation,
-    CollectionSnapshot, Input, PrimaryReceipt, history,
+    CollectionSnapshot, History, Input, PathAttempt, artifact::Fetch, history,
 };
 
 #[derive(Default)]
@@ -22,7 +22,16 @@ pub(super) struct Totals {
     pub(super) reserved: usize,
     pub(super) outstanding: u32,
     pub(super) target: Option<Digest>,
-    pub(super) primary: Option<(ObservationId, usize, PrimaryReceipt)>,
+    pub(super) targets: Vec<Digest>,
+    pub(super) visits: Vec<Visit>,
+    pub(super) primary: Option<Fetch>,
+    pub(super) alternates: Vec<Fetch>,
+}
+
+pub(super) struct Visit {
+    pub(super) url: Target,
+    pub(super) outstanding: bool,
+    completed: bool,
 }
 
 pub(super) fn check(
@@ -51,7 +60,8 @@ pub(super) fn check(
         order.version().id(),
         parent.version().id(),
     ];
-    if ancestors.contains(&version.id())
+    if (input.paths().is_some() && ancestors.contains(&grant.issuance()))
+        || ancestors.contains(&version.id())
         || ancestors.contains(&snapshot.ledger.id())
         || snapshot.ledger.id() == grant.collection()
         || snapshot.ledger.id() == grant.issuance()
@@ -74,22 +84,30 @@ pub(super) fn check(
     if attempts > grant.attempt_limit() {
         return Err(ResumeError::LimitExceeded);
     }
+    if let Some(paths) = input.paths() {
+        paths.check_inputs(limits)?;
+    }
     let mut totals = Totals {
         attempts,
         ..Totals::default()
     };
     let mut previous = None;
-    for (row, debit) in snapshot.attempts.iter().zip(snapshot.debits) {
+    for (index, (row, debit)) in snapshot.attempts.iter().zip(snapshot.debits).enumerate() {
         if previous.is_some_and(|last| last >= row.id.attempt()) {
             return Err(ResumeError::InvalidRecord);
         }
         previous = Some(row.id.attempt());
-        compare(row, debit, snapshot, parent)?;
+        compare(row, debit, snapshot, parent, input.paths().is_some())?;
+        let extension = input.paths().and_then(|paths| paths.attempts.get(index));
+        if extension.is_some_and(|attempt| attempt.id != row.id) {
+            return Err(ResumeError::BindingMismatch);
+        }
         let target = row.target;
         let ceiling = match (row.method, row.purpose) {
             (Method::Head | Method::Get, Purpose::NewNonce) => {
                 authorize(routing, Purpose::NewNonce, target, limits)?;
-                if row.primary.is_some() {
+                if row.primary.is_some() || extension.is_some_and(|proof| proof.alternate.is_some())
+                {
                     return Err(ResumeError::BindingMismatch);
                 }
                 if row.method == Method::Head {
@@ -98,8 +116,9 @@ pub(super) fn check(
                     limits.nonce_error_bytes()
                 }
             }
-            (Method::Post, Purpose::Download) if target == parent.url() => {
-                totals.target = Some(debit.target);
+            (Method::Post, Purpose::Download) => {
+                authorize(routing, Purpose::Download, target, limits)?;
+                totals.visit(row, debit.target, parent, extension, grant.path_limit())?;
                 limits.body_bytes()
             }
             _ => return Err(ResumeError::BindingMismatch),
@@ -130,11 +149,12 @@ fn compare(
     debit: &CollectionDebit,
     snapshot: &CollectionSnapshot<'_>,
     parent: &CertificateRecord,
+    with_paths: bool,
 ) -> Result<(), ResumeError> {
-    // Historical failures may reference an earlier revision. A completed fetch and
-    // its independently checked artifact both pin the exact current parent.
+    // A revalidated completion requires the full path history, including its original
+    // artifact and operation. The primary-only API still pins the current parent.
     if row.id != ObservationId::new(snapshot.journal, debit.attempt)
-        || (row.primary.is_some() && row.certificate != parent.version())
+        || (!with_paths && row.primary.is_some() && row.certificate != parent.version())
         || !same_account(row.account, parent.order.reference().intent().account())
         || row.collection != snapshot.budget.collection()
         || row.collection != debit.collection
@@ -147,6 +167,78 @@ fn compare(
 }
 
 impl Totals {
+    fn visit(
+        &mut self,
+        row: &CollectionDispatch<'_>,
+        target: Digest,
+        parent: &CertificateRecord,
+        extension: Option<&PathAttempt<'_>>,
+        limit: usize,
+    ) -> Result<(), ResumeError> {
+        let primary = row.target == parent.url();
+        let alternate = extension.and_then(|proof| proof.alternate);
+        if primary == extension.is_some_and(|proof| proof.selection.is_some())
+            || (primary && alternate.is_some())
+            || (!primary && row.primary.is_some())
+        {
+            return Err(ResumeError::BindingMismatch);
+        }
+        let receipt = row.primary.or(alternate);
+        let outstanding = row.charge == CollectionCharge::Reserved;
+        // Never deduplicate by digest alone. Distinct spellings with the same digest
+        // cannot be represented unambiguously by the v1 target set.
+        if let Some(index) = self.targets.iter().position(|digest| *digest == target) {
+            let visit = self
+                .visits
+                .get_mut(index)
+                .ok_or(ResumeError::InvalidRecord)?;
+            if &visit.url != row.target
+                || (visit.completed && receipt.is_some())
+                || (extension.is_some()
+                    && ((visit.outstanding && (outstanding || receipt.is_some()))
+                        || (outstanding && visit.completed)))
+            {
+                return Err(ResumeError::BindingMismatch);
+            }
+            visit.outstanding |= outstanding;
+            visit.completed |= receipt.is_some();
+        } else {
+            if self.targets.len() >= limit {
+                return Err(ResumeError::LimitExceeded);
+            }
+            if self.visits.iter().any(|visit| &visit.url == row.target) {
+                return Err(ResumeError::BindingMismatch);
+            }
+            self.targets.push(target);
+            self.visits.push(Visit {
+                url: row.target.clone(),
+                outstanding,
+                completed: receipt.is_some(),
+            });
+        }
+        if primary {
+            self.target = Some(target);
+        }
+        if let Some(receipt) = receipt {
+            let CollectionCharge::Settled(size) = row.charge else {
+                return Err(ResumeError::BindingMismatch);
+            };
+            let fetch = Fetch {
+                id: row.id,
+                url: row.target.clone(),
+                target,
+                size,
+                receipt,
+            };
+            if primary {
+                self.primary = Some(fetch);
+            } else {
+                self.alternates.push(fetch);
+            }
+        }
+        Ok(())
+    }
+
     fn add(&mut self, row: &CollectionDispatch<'_>, limit: usize) -> Result<(), ResumeError> {
         let spent = match row.charge {
             CollectionCharge::Reserved => {
@@ -164,12 +256,6 @@ impl Totals {
             CollectionCharge::Settled(bytes) if bytes <= row.reserved => bytes,
             CollectionCharge::Settled(_) => return Err(ResumeError::LimitExceeded),
         };
-        if let Some(receipt) = row.primary {
-            if self.primary.is_some() || !matches!(row.charge, CollectionCharge::Settled(_)) {
-                return Err(ResumeError::BindingMismatch);
-            }
-            self.primary = Some((row.id, spent, receipt));
-        }
         self.spent = self
             .spent
             .checked_add(spent)
@@ -187,7 +273,7 @@ impl Totals {
 
 fn operations(input: &Input<'_>) -> Result<(), ResumeError> {
     let attempts = input.snapshot.attempts;
-    let mut history = input.history.map(<[_]>::iter);
+    let mut history = input.history.map(History::bindings);
     // At most one pointer per authenticated HTTP debit. No allocation based on the
     // serialized attempt_limit. Group independently of adapter-assigned ID ordering.
     let mut rows = Vec::<&CollectionDispatch<'_>>::new();
@@ -233,7 +319,7 @@ fn operations(input: &Input<'_>) -> Result<(), ResumeError> {
             return Err(ResumeError::InvalidRecord);
         }
     }
-    if history.is_some_and(|remaining| remaining.len() != 0) {
+    if history.is_some_and(|remaining| remaining.count() != 0) {
         return Err(ResumeError::BindingMismatch);
     }
     Ok(())

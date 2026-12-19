@@ -54,6 +54,28 @@ pub enum Relation {
     Up,
 }
 
+impl Relation {
+    // All resource relations the RFC 8288 parser preserves, in no precedence order.
+    pub(crate) const RESOURCES: [Self; 4] = [
+        Self::Alternate,
+        Self::OptionalAlternate,
+        Self::Up,
+        Self::Next,
+    ];
+
+    /// Canonical spelling for the protected receipt and v1 relation list.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        // RFC 8555 §§7.1, 7.1.2.1 and 7.4.2. MTC draft 09 §9.1 adds the optional relation.
+        match self {
+            Self::Alternate => "alternate",
+            Self::OptionalAlternate => "acme-optional-alternate",
+            Self::Next => "next",
+            Self::Up => "up",
+        }
+    }
+}
+
 /// Sensitive observations merged by exact resolved target in first-seen order.
 #[derive(Clone)]
 pub struct Link {
@@ -64,6 +86,10 @@ pub struct Link {
 redacted!(Link);
 
 impl Link {
+    pub(crate) fn resource(target: Target, relations: Vec<Relation>) -> Self {
+        Self { target, relations }
+    }
+
     /// The exact absolute spelling, for explicit inspection only.
     #[must_use]
     pub fn target(&self) -> &str {
@@ -84,6 +110,7 @@ impl Link {
 #[derive(Clone)]
 pub(super) struct Links {
     pub status: LinkStatus,
+    pub count: usize,
     pub index: IndexStatus,
     pub items: Vec<Link>,
     pub help: Vec<DisplayReference>,
@@ -97,6 +124,7 @@ pub(super) fn inspect(fields: &ResponseFields, context: &Context<'_>) -> Links {
         first_index: None,
         result: Links {
             status: LinkStatus::Missing,
+            count: 0,
             index: if context.purpose == Purpose::Directory {
                 IndexStatus::NotApplicable
             } else {
@@ -121,7 +149,9 @@ pub(super) fn inspect(fields: &ResponseFields, context: &Context<'_>) -> Links {
             break;
         }
     }
-    if list.result.status != LinkStatus::Valid {
+    if list.result.status == LinkStatus::Valid {
+        list.result.count = context.limits.links().saturating_sub(list.left);
+    } else {
         list.result.items.clear();
         list.result.help.clear();
         list.result.terms.clear();
@@ -254,10 +284,9 @@ impl List {
                 }
             }
         } else {
-            self.result.items.push(Link {
-                target,
-                relations: rels.resources,
-            });
+            self.result
+                .items
+                .push(Link::resource(target, rels.resources));
         }
     }
 
@@ -398,16 +427,7 @@ fn registered(name: &str) -> bool {
 }
 
 fn resource_relation(name: &str) -> Option<Relation> {
-    // RFC 8555 §§7.1, 7.1.2.1 and 7.4.2. MTC draft 09 §9.1 adds the optional relation.
-    if name.eq_ignore_ascii_case("alternate") {
-        Some(Relation::Alternate)
-    } else if name.eq_ignore_ascii_case("acme-optional-alternate") {
-        Some(Relation::OptionalAlternate)
-    } else if name.eq_ignore_ascii_case("up") {
-        Some(Relation::Up)
-    } else if name.eq_ignore_ascii_case("next") {
-        Some(Relation::Next)
-    } else {
-        None
-    }
+    Relation::RESOURCES
+        .into_iter()
+        .find(|relation| name.eq_ignore_ascii_case(relation.as_str()))
 }
