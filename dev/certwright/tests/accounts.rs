@@ -27,6 +27,29 @@ mod peer;
 
 use peer::{ACCOUNT, LOOKUP, Peer, Reply, VALID, both, head, local, masked, post};
 
+fn commit_after_lookup(p: &Peer, directory: &DirectorySnapshot) {
+    let identity = p.identity(directory);
+    // A pending-key lookup may reuse the JWK nonce. The first KID read must start cold.
+    p.queue(p.jwk(
+        "private-nonce-02",
+        LOOKUP,
+        &Reply::account(200, VALID).nonce("Aw"),
+    ));
+    let lookup = p.run(p.client.lookup_account(&p.op(), &identity)).unwrap();
+    post(
+        &lookup.evidence,
+        Purpose::NewAccount,
+        200,
+        Certainty::NotApplicable,
+    );
+    assert_eq!(lookup.evidence.attempts.len(), 1);
+    let AccountLookup::Found(hit) = lookup.value else {
+        panic!("expected an account")
+    };
+    assert!(matches!(hit.origin(), AccountOrigin::Lookup));
+    p.commit(&hit);
+}
+
 fn check_pending(p: &Peer, directory: &DirectorySnapshot, confirmed: &Confirmed) {
     let identity = p.identity(directory);
     let pending = PendingAccount::new(&identity);
@@ -97,25 +120,7 @@ fn creation_needs_an_explicit_role_commit_before_a_bound_read() {
         assert!(saved.url().as_str().eq(&p.url(ACCOUNT)));
         check_pending(p, &directory, created.value.usable().unwrap());
 
-        // A pending-key lookup may reuse the JWK nonce. The first KID read must start cold.
-        p.queue(p.jwk(
-            "private-nonce-02",
-            LOOKUP,
-            &Reply::account(200, VALID).nonce("Aw"),
-        ));
-        let lookup = p.run(p.client.lookup_account(&p.op(), &identity)).unwrap();
-        post(
-            &lookup.evidence,
-            Purpose::NewAccount,
-            200,
-            Certainty::NotApplicable,
-        );
-        assert_eq!(lookup.evidence.attempts.len(), 1);
-        let AccountLookup::Found(hit) = lookup.value else {
-            panic!("expected an account")
-        };
-        assert!(matches!(hit.origin(), AccountOrigin::Lookup));
-        p.commit(&hit);
+        commit_after_lookup(p, &directory);
 
         let resumed = p.client.resume_account(&p.op(), &p.signer, saved).unwrap();
         assert!(resumed.evidence.attempts.is_empty() && resumed.evidence.decisive.is_none());
@@ -126,7 +131,7 @@ fn creation_needs_an_explicit_role_commit_before_a_bound_read() {
             r#"{{"status":"valid","orders":"{listing}","contact":["urn:example:opaque-contact"]}}"#
         );
         p.nonce("BA");
-        p.queue(p.kid("BA", "", &Reply::json(200, &body)));
+        p.queue(p.kid("BA", "", &Reply::account(200, &body)));
         let read = p
             .run(
                 p.client
@@ -138,6 +143,12 @@ fn creation_needs_an_explicit_role_commit_before_a_bound_read() {
             Purpose::ReadAccount,
             200,
             Certainty::NotApplicable,
+        );
+        assert!(
+            head(row)
+                .info()
+                .location()
+                .is_some_and(|url| url == saved.url().as_str())
         );
         assert_eq!(read.value.observed_at(), head(row).observed_at());
         assert!(matches!(read.value.origin(), AccountOrigin::Read));

@@ -33,11 +33,17 @@ fn reordered_duplicates_confirm_the_replace_and_an_explicit_clear_is_a_distinct_
         let replaced = p
             .run(p.client.update_contacts(&p.op(), &account, update))
             .unwrap();
-        post(
+        let row = post(
             &replaced.evidence,
             Purpose::UpdateContacts,
             200,
             Certainty::Confirmed,
+        );
+        assert!(
+            super::head(row)
+                .info()
+                .location()
+                .is_some_and(|url| url == p.url(ACCOUNT))
         );
         assert!(matches!(replaced.value.origin(), AccountOrigin::Updated));
         let observed = replaced.value.contacts().unwrap();
