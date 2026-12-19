@@ -152,12 +152,12 @@ pub(super) struct Peer {
     signer: AccountSigner,
     pub(super) point: Vec<u8>,
     tag: CorrelationToken,
-    runtime: Runtime,
+    pub(super) runtime: Runtime,
     sequence: Cell<u8>,
     operations: RefCell<BTreeSet<OperationId>>,
     attempts: RefCell<BTreeSet<AttemptId>>,
-    debits: Cell<usize>,
-    log: Arc<Mutex<Log>>,
+    pub(super) debits: Cell<usize>,
+    pub(super) log: Arc<Mutex<Log>>,
 }
 
 // Totals include directory GET, nonce HEAD and registration POST (effect 3).

@@ -11,6 +11,9 @@ use certwright::{
     Plan, Purpose, Receipt, Settlement, Stage, UnsentProof, VolatileObserver,
 };
 
+#[path = "budget.rs"]
+mod budget;
+
 pub(super) struct Journal {
     pub(super) inner: VolatileObserver,
     pub(super) log: Arc<Mutex<Log>>,
@@ -51,6 +54,7 @@ type HeadAction = Box<dyn FnOnce() -> AdapterResult<()> + Send>;
 #[derive(Default)]
 pub(super) struct Log {
     facts: Vec<Fact>,
+    pause_budget: Option<budget::Pause>,
     pub(super) collection: Option<CollectionBudget>,
     pub(super) sibling_expiry: Option<std::time::SystemTime>,
     pub(super) stop_at_order_commit: Option<Arc<super::peer::Stop>>,
@@ -64,7 +68,7 @@ impl Log {
     // The parent is admitted first, then its nonce children complete before its own dispatch.
     // These scripts use no durable retries or concurrent operations.
     pub(super) fn check(&self, evidence: &Evidence) {
-        assert!(self.stop_at_order_commit.is_none());
+        assert!(self.stop_at_order_commit.is_none() && self.pause_budget.is_none());
         assert!(self.after_head.is_none() && self.budget.is_none() && self.conflict.is_none());
         let mut expected = Vec::new();
         let rows = &evidence.attempts;
@@ -308,6 +312,10 @@ impl Observer for Journal {
         if let Some(result) = reply {
             return result;
         }
+        let pause = self.log.lock().unwrap().take_budget_pause();
+        if let Some(pause) = pause {
+            return pause.check(&self.inner, plan).await;
+        }
         self.inner.check_budget(plan).await
     }
 
@@ -328,7 +336,12 @@ impl Observer for Journal {
         check_collection(plan, self.log.lock().unwrap().collection);
         let id = plan.attempt();
         let purpose = plan.purpose();
-        let result = self.inner.admit(request).await?;
+        let lifetime = self.log.lock().unwrap().permit_lifetime();
+        let result = if let Some(lifetime) = lifetime {
+            request.grant_for(lifetime)?
+        } else {
+            self.inner.admit(request).await?
+        };
         self.log.lock().unwrap().facts.push(Fact::Admit(
             id,
             purpose,
