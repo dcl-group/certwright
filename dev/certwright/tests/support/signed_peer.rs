@@ -338,6 +338,9 @@ async fn bound(
             registry,
             consent: None,
             account_guard: None,
+            // This executor-only test isolates nonce partitioning. Public creation,
+            // including the plan and journal, runs separately in tests/orders.rs.
+            issuance: None,
             target,
             purpose: Purpose::NewOrder,
             access: Access::Account {
@@ -421,6 +424,7 @@ impl Registration {
             registry: &self.inventory,
             consent: None,
             account_guard: None,
+            issuance: None,
             access: Access::Register {
                 external: Some(&self.external),
                 encode: &registration_with_eab,
