@@ -115,21 +115,21 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 6. Build a separate test application against **both** extracted packages. The main dependency is the
    client with HTTPS. Only its tests depend on the independent mock. Check both local dependency
    edges, exact source paths, provider selection, registry releases and checksums. Copy the account,
-   order, competing read, finalization and both worker suites to that application. Check required
-   names before running the tests, since an unavailable feature could otherwise select zero cases.
-   Subtract the ignored cases from the full listing. A required case must run in a normal
-   invocation.
+   order, competing read, parallel order, finalization, revocation and both worker suites to that
+   application. Check required names before running the tests, since an unavailable feature could
+   otherwise select zero cases. Subtract the ignored cases from the full listing. A required case
+   must run in a normal invocation.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
-client and compiles a positive Rust 2024 consumer, including 20 checks for `Send` futures. It then
-compiles 405 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 139
-issuance cases, 27 resource record cases and 69 checkpoint cases. Of these, 62 import the locked
-Serde metadata to exclude implicit serialization and deserialization of sensitive records, encoded
-bytes and active permissions. Each rejection needs the expected primary diagnostic, including the
-code where available. A dependency build failure cannot count as a rejection. Review diagnostic
-changes when upgrading Rust. The check uses the archive's lockfile and accepts a clean checkout or
-an exported source tree.
+client and compiles a positive Rust 2024 consumer, including 25 checks for `Send` futures. It then
+compiles 487 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 139
+issuance cases, 27 resource record cases, 69 checkpoint cases, 35 renewal cases and 47 revocation
+cases. Of these, 76 import the locked Serde metadata to exclude implicit serialization and
+deserialization of sensitive records, encoded bytes and active permissions. Each rejection needs the
+expected primary diagnostic, including the code where available. A dependency build failure cannot
+count as a rejection. Review diagnostic changes when upgrading Rust. The check uses the archive's
+lockfile and accepts a clean checkout or an exported source tree.
 
 The [provider consumer](dev/scripts/test_provider_consumer.py) builds another application with both
 freshly extracted crates and a direct AWS-LC dependency. It checks the archive inventories and
@@ -193,6 +193,7 @@ Run the order suites from the same directory. Both workers and the standalone mo
 ```sh
 cargo test --locked -p certwright --test order_reference --test issuance_records
 cargo test --locked -p certwright --features https --test orders --test order_recovery --test order_concurrency --test finalization
+cargo test --locked -p certwright --features https --test ari_identifier --test issuance_records --test revocation --test parallel_orders
 ```
 
 - The [order suite](dev/certwright/tests/orders.rs) uses the public account, order, DNS-01, listing
@@ -200,6 +201,17 @@ cargo test --locked -p certwright --features https --test orders --test order_re
   HTTP credit, reserved body bytes and delivered representations. Interrupt a
   [budget inquiry](dev/certwright/tests/orders/budget.rs) before a nonce, its fallback or a
   signature. Recheck credit after a competing operation spends the last available attempt.
+- Compare the [published identifier examples](dev/certwright/tests/ari_identifier.rs) with the
+  original AKI and serial octets. On [loopback](dev/certwright/tests/orders/renewal.rs) require an
+  unsigned GET with no credentials, independent polling advice, a shared cutoff and an explicit
+  replacement echo through submission. Interrupt nonce and signed requests after the debit. Check
+  the preceding approval and its protected v1 comparison independently.
+- Exercise [revocation](dev/certwright/tests/revocation.rs) with both an active and a locally
+  retired issuing account. Verify the original DER and reason, distinct account refresh, withdrawal
+  of approval, lost acknowledgments and refusal classifications.
+- [Run two live orders](dev/certwright/tests/parallel_orders.rs) through the same account. Keep
+  their keys, nonces and recovery decisions separate. Reverse settlement of observations shared by
+  both orders. An unrelated authorization failure must leave the other submission eligible.
 - The [worker suite](dev/certwright/tests/order_recovery.rs) keeps the journal and peer alive,
   terminates the worker at a selected boundary, then starts another process. Preserve an observed
   Location or a quarantine. Reconcile a lost trigger and a lost finalization by reads. Neither a new
@@ -346,8 +358,8 @@ parsers land and longer campaigns before release.
 The [order target](dev/fuzz/src/issuance/order.rs) exercises creation, authorization and
 reconciliation over a synthetic in-memory exchange. The
 [chain target](dev/fuzz/src/issuance/chain.rs) checks PEM boundaries, ordered DER preservation and a
-generated two-block response. They supplement the seven earlier targets. No fuzzer verifies a trust
-path.
+generated two-block response. The [ARI target](dev/fuzz/src/ari.rs) compares the original serial and
+key identifier bytes and checks renewal windows independently. No fuzzer verifies a trust path.
 
 The [CSR target](dev/fuzz/src/csr.rs) compares original request and public key bytes, exact DNS sets
 and external digest inputs. Its generated requests exercise syntax only. Run the independent

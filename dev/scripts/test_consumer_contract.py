@@ -260,6 +260,63 @@ fn collection_history(version: RecordVersion, parent: &CertificateRecord, rows: 
     }
     Ok(saved)
 }
+// RFC 9773 §§4 and 5. Historical identity and current approval have distinct roles.
+fn predecessor(issuance: &IssuanceRecord, der: &[u8], names: DnsNames,
+               expires: std::time::SystemTime, crypto: &impl Crypto, limits: &Limits)
+    -> Result<Option<Predecessor>, FailureKind> {
+    let _: Result<Option<AriIdentifier>, AriInputError> = AriIdentifier::from_leaf_der(der);
+    Predecessor::from_trusted(issuance, der, names, expires, crypto, limits)
+}
+fn renewal<T: Transport, O: Observer, C: Clock>(
+    client: &Client<T, O, C>, op: &OperationContext<'_>, directory: &DirectorySnapshot,
+    previous: &Predecessor, plan: &Plan, window: &RenewalInfo, intent: OrderIntent, input: OrderInput,
+) -> Result<OrderInput, FailureKind> {
+    let _: (&AccountReference, RecordId, Digest) =
+        (previous.account(), previous.issuance(), previous.digest());
+    let _: (&str, &DnsNames, std::time::SystemTime) =
+        (previous.identifier().as_str(), previous.names(), previous.expires());
+    let history = intent.with_replacement(previous)?;
+    let _: (Option<&Predecessor>, Option<&Predecessor>) = (history.predecessor(), plan.predecessor());
+    let approved: EligiblePredecessor = previous.approve()?;
+    let _: &Predecessor = approved.certificate();
+    send::<Outcome<RenewalInfo>>(client.renewal_info(op, directory, &approved));
+    let _: (std::time::SystemTime, std::time::SystemTime, Option<&DisplayReference>) =
+        (window.start(), window.end(), window.explanation_url());
+    let selected = input.replacing(&approved);
+    let _: Option<&EligiblePredecessor> = selected.predecessor();
+    Ok(selected)
+}
+fn stop(previous: &Predecessor) -> bool {
+    previous.withdraw();
+    previous.is_withdrawn()
+}
+// RFC 8555 §7.6. Only a narrowed issuing account or an authorized retired refresh can revoke.
+fn revocation<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
+    client: &Client<T, O, C, K>, op: &OperationContext<'_>, identity: &AccountIdentity<'_, S, G>,
+    active: &Confirmed, historical: &AccountReference, issuance: RecordId, digest: Digest,
+    retired: &RevocationOnly, der: &[u8], code: u8,
+) -> Result<(), FailureKind> {
+    let verified = IssuanceRecord::from_trusted_classic(historical, issuance, digest);
+    let _: (&AccountReference, RecordId, Digest) = (verified.account(), verified.issuance(), verified.digest());
+    let narrow: &RevocationOnly = active.as_revocation_only();
+    let issuer = Account::new(identity, narrow);
+    send::<Outcome<RevocationOutcome>>(client.revoke(op, &issuer, &verified, der, None));
+    let refresh = Account::new(identity, retired.as_unconfirmed());
+    send::<Outcome<RevocationOnly>>(client.read_account_for_revocation(op, &refresh, &verified));
+    let previous = Account::new(identity, retired);
+    let reason = RevocationReason::try_from(code)?;
+    let _: u8 = reason.code();
+    send::<Outcome<RevocationOutcome>>(client.revoke(op, &previous, &verified, der, Some(reason)));
+    Ok(())
+}
+fn approve_revocation(observer: &impl Observer, plan: &Plan) {
+    if let Some(intent) = plan.revocation() {
+        let _: (&IssuanceRecord, RevocationAccess, Purpose, &Target, Option<RevocationReason>) =
+            (intent.record(), intent.access(), intent.purpose(), intent.target(), intent.reason());
+        let _: bool = observer.supports_revocation();
+        send::<AdapterResult<bool>>(observer.check_revocation(plan));
+    }
+}
 """
 
 
@@ -1148,6 +1205,136 @@ def checkpoint_examples():
         )
 
 
+def renewal_examples():
+    """Keep local parsing, historical identity and current eligibility distinct."""
+    for kind in ("AriIdentifier", "Predecessor", "EligiblePredecessor"):
+        yield Case(
+            f"fn forge() -> {kind} {{ {kind}(Default::default()) }}",
+            "E0423",
+            "private fields",
+        )
+    yield Case("fn forge() -> RenewalInfo { RenewalInfo {} }", None, "private fields")
+    for kind in ("AriIdentifier", "Predecessor", "EligiblePredecessor", "RenewalInfo"):
+        yield no_display(kind)
+        yield from no_serde(kind)
+    yield exhaustive_match(
+        "AriInputError",
+        ("TooLarge", "InvalidCertificate", "InvalidAuthorityKeyIdentifier", "InvalidSerial"),
+    )
+    yield Case(
+        "fn invalid(value: &str) { let _ = AriIdentifier::from_canonical(value); }",
+        "E0624",
+        "associated function `from_canonical` is private",
+    )
+    for given in ("&AriIdentifier", "&Predecessor", "&IssuanceRecord", "&Target", "&str"):
+        yield wrong_argument(
+            given,
+            "&EligiblePredecessor",
+            "renewal_info(op, directory, v)",
+            ", directory: &DirectorySnapshot",
+        )
+        yield Case(
+            f"fn invalid(v: {given}, input: OrderInput) {{ let _ = input.replacing(v); }}",
+            "E0308",
+            f"expected `&EligiblePredecessor`, found `{given}`",
+        )
+    for given in ("&AriIdentifier", "&EligiblePredecessor", "&IssuanceRecord", "&str"):
+        yield Case(
+            f"fn invalid(v: {given}, intent: OrderIntent) {{ let _ = intent.with_replacement(v); }}",
+            "E0308",
+            f"expected `&Predecessor`, found `{given}`",
+        )
+    for given in ("AriIdentifier", "Predecessor", "IssuanceRecord"):
+        yield Case(
+            f"fn invalid(v: {given}) -> EligiblePredecessor {{ v.into() }}",
+            "E0277",
+            f"certwright::EligiblePredecessor: From<certwright::{given}>",
+        )
+
+
+def revocation_examples():
+    """Keep revocation-only accounts and approved classic issuances out of other operations."""
+    for kind in ("IssuanceRecord", "RevocationOnly", "RevocationIntent"):
+        yield Case(f"fn forge() -> {kind} {{ {kind} {{}} }}", None, "private fields")
+        yield no_display(kind)
+        yield from no_serde(kind)
+    for kind, variants in (
+        ("RevocationAccess", ("Active", "Retired")),
+        ("RevocationOutcome", ("Revoked", "AlreadyRevoked")),
+        (
+            "RevocationReason",
+            (
+                "Unspecified", "KeyCompromise", "CaCompromise", "AffiliationChanged",
+                "Superseded", "CessationOfOperation", "CertificateHold", "PrivilegeWithdrawn",
+                "AaCompromise",
+            ),
+        ),
+    ):
+        yield exhaustive_match(kind, variants)
+    restricted = OPERATION_SIGNATURE + "a: &Account<'_, S, G, RevocationOnly>"
+    for extra, call in (
+        ("v: OrderInput", "new_order(op, a, v)"),
+        ("v: ContactUpdate", "update_contacts(op, a, v)"),
+        ("v: DnsApproval", "acknowledge(op, a, v)"),
+        ("v: &ReadyOrder, der: &[u8]", "finalize_csr(op, a, v, der)"),
+        ("v: &OrderReference", "read_order(op, a, v)"),
+        ("v: &ChallengeRef", "read_challenge(op, a, v)"),
+        ("v: &AuthorizationRef", "read_authorization(op, a, v)"),
+        ("v: &CertificateRef, b: &CollectionBudget", "download(op, a, v, &Formats::PemChain, b)"),
+        ("v: &ListingBudget", "list_orders(op, a, None, v)"),
+    ):
+        yield Case(
+            restricted + f", {extra}) {{ drop(client.{call}); }}",
+            "E0308",
+            "expected `&Account<'_, _, _>`, found `&Account<'_, S, G, RevocationOnly>`",
+        )
+    yield Case(
+        restricted + ") { drop(client.read_account(op, a)); }",
+        "E0308",
+        "expected `&Account<'_, _, _, Unconfirmed>`",
+    )
+    for state in ("Confirmed", "Unconfirmed", "AccountReference", "IssuanceRecord"):
+        yield Case(
+            OPERATION_SIGNATURE
+            + f"a: &Account<'_, S, G, {state}>, v: &IssuanceRecord, der: &[u8]) "
+            "{ drop(client.revoke(op, a, v, der, None)); }",
+            "E0308",
+            "expected `&Account<'_, _, _, RevocationOnly>`",
+        )
+    for kind in ("&Digest", "&Primary", "&CertificateRef", "&Predecessor", "&AccountReference"):
+        yield Case(
+            restricted + f", v: {kind}, der: &[u8]) "
+            "{ drop(client.revoke(op, a, v, der, None)); }",
+            "E0308",
+            f"expected `&IssuanceRecord`, found `{kind}`",
+        )
+        yield Case(
+            OPERATION_SIGNATURE + f"a: &Account<'_, S, G, Unconfirmed>, v: {kind}) "
+            "{ drop(client.read_account_for_revocation(op, a, v)); }",
+            "E0308",
+            f"expected `&IssuanceRecord`, found `{kind}`",
+        )
+    for kind in ("u8", "Option<u8>", "RevocationReason"):
+        yield Case(
+            restricted + f", r: &IssuanceRecord, der: &[u8], v: {kind}) "
+            "{ drop(client.revoke(op, a, r, der, v)); }",
+            "E0308",
+            f"expected `Option<RevocationReason>`, found `{kind}`",
+        )
+    for given, expected in (
+        ("RevocationOnly", "Confirmed"),
+        ("IssuanceRecord", "RevocationOnly"),
+        ("Primary", "IssuanceRecord"),
+        ("RecoveredPrimary", "IssuanceRecord"),
+        ("CertificateRecord", "IssuanceRecord"),
+    ):
+        yield Case(
+            f"fn invalid(v: {given}) -> {expected} {{ v.into() }}",
+            "E0277",
+            f"certwright::{expected}: From<certwright::{given}>",
+        )
+
+
 def packaged_client(root, toolchain, env):
     """Build the archive under its own lock and return rustc's dependency flags."""
     cargo = ["cargo", f"+{toolchain}"]
@@ -1269,12 +1456,16 @@ def main():
     issuance = list(issuance_examples())
     records = list(record_examples())
     checkpoints = list(checkpoint_examples())
-    examples = legacy + accounts + issuance + records + checkpoints
+    renewals = list(renewal_examples())
+    revocations = list(revocation_examples())
+    groups = (legacy, accounts, issuance, records, checkpoints, renewals, revocations)
+    examples = [case for group in groups for case in group]
     sources = {"".join(case.source.split()) for case in examples}
-    counts = (len(legacy), len(accounts), len(issuance), len(records), len(checkpoints))
-    if counts != (95, 75, 139, 27, 69) or len(sources) != len(examples):
+    counts = tuple(map(len, groups))
+    if counts != (95, 75, 139, 27, 69, 35, 47) or len(sources) != len(examples):
         raise SystemExit(
-            "Expected 95 original, 75 account, 139 issuance, 27 record and 69 checkpoint cases, all distinct"
+            "Expected 95 original, 75 account, 139 issuance, 27 record, 69 checkpoint "
+            "35 renewal and 47 revocation cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:
         root = Path(work).resolve()
