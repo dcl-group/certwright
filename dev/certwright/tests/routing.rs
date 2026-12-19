@@ -453,7 +453,7 @@ fn routine_output_hides_synthetic_inputs_and_dependency_errors() {
 
 #[test]
 fn account_resource_routes_have_independent_permissions_and_pins() {
-    // RFC 8555 §7.3 and design §6.2. An origin can serve several account operations.
+    // RFC 8555 `7.3–7.5. The same origin may serve each resource and both challenge actions.
     let scope = scope("https://ca.example/directory");
     let account = target("https://localhost:7443/account/1");
     let local = Ipv4Addr::LOCALHOST.into();
@@ -462,6 +462,13 @@ fn account_resource_routes_have_independent_permissions_and_pins() {
         Purpose::ReadAccount,
         Purpose::UpdateContacts,
         Purpose::ListOrders,
+        Purpose::NewOrder,
+        Purpose::ReadOrder,
+        Purpose::ReadAuthorization,
+        Purpose::ReadChallenge,
+        Purpose::Acknowledge,
+        Purpose::Finalize,
+        Purpose::Download,
     ];
     for allowed in purposes {
         let policy = RoutingPolicy::new(scope.clone())

@@ -152,6 +152,16 @@ fn every_active_ceiling_can_only_decrease() {
     ceiling!(body_bytes, with_body_bytes, 1_048_576);
     ceiling!(csr_bytes, with_csr_bytes, 524_288);
     ceiling!(identifiers, with_identifiers, 128);
+    ceiling!(order_resume_bytes, with_order_resume_bytes, 1_179_648);
+    ceiling!(authorizations, with_authorizations, 128);
+    ceiling!(challenges, with_challenges, 32);
+    ceiling!(token_bytes, with_token_bytes, 256);
+    ceiling!(orders_per_page, with_orders_per_page, 256);
+    ceiling!(listing_pages, with_listing_pages, 32);
+    ceiling!(listing_candidates, with_listing_candidates, 1_024);
+    ceiling!(certificates, with_certificates, 16);
+    ceiling!(collection_bytes, with_collection_bytes, 8_388_608);
+    ceiling!(collection_paths, with_collection_paths, 16);
     ceiling!(eab_id_bytes, with_eab_id_bytes, 1_024);
     ceiling!(nonce_bytes, with_nonce_bytes, 512);
     ceiling!(partition_nonces, with_partition_nonces, 8);

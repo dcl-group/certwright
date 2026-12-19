@@ -55,10 +55,20 @@ pub enum Purpose {
     UpdateContacts,
     /// Read the authenticated account's order list or its next page (RFC 8555 §7.1.2.1).
     ListOrders,
-    /// Create an order.
+    /// Create an order (RFC 8555 §7.4).
     NewOrder,
+    /// Read a located order or inspect a listed candidate (RFC 8555 §§6.3 and 7.1.3).
+    ReadOrder,
+    /// Read an order-bound authorization (RFC 8555 §7.5).
+    ReadAuthorization,
+    /// Read an observed challenge without answering it (RFC 8555 §§6.3 and 7.5.1).
+    ReadChallenge,
+    /// Acknowledge one approved DNS-01 challenge (RFC 8555 §7.5.1).
+    Acknowledge,
     /// Submit a checked CSR at the ready order's exact endpoint (RFC 8555 §7.4).
     Finalize,
+    /// Download a certificate chain from a valid order (RFC 8555 §7.4.2).
+    Download,
     /// Revoke a certificate.
     RevokeCert,
     /// Retrieve renewal information (RFC 9773 §4).
