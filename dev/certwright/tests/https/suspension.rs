@@ -67,7 +67,12 @@ impl Observer for Paused<'_> {
 
     async fn settle(&self, request: Settlement<'_>) -> AdapterResult<()> {
         assert!(self.released.load(SeqCst));
-        assert!(request.attempt().body_bytes.is_none());
+        let bodyless = matches!(request.attempt().status, Some(204 | 304));
+        assert_eq!(request.attempt().body_bytes, bodyless.then_some(0));
+        assert_eq!(
+            request.body_charge(),
+            if bodyless { 0 } else { request.body_limit() }
+        );
         self.inner.settle(request).await
     }
 }

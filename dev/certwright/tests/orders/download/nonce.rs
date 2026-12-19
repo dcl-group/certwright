@@ -20,7 +20,7 @@ use super::{
 
 const VALID: &str = "Replay-Nonce: BQ\r\n";
 
-fn fallback(p: &Peer, get: Step) {
+pub(super) fn fallback(p: &Peer, get: Step) {
     p.queue(
         p.step("HEAD", NONCE, &Reply::json(405, ""))
             .expect_body(&[])
@@ -46,7 +46,7 @@ fn no_content(p: &Peer, fields: &str) -> Step {
     }
 }
 
-fn unsent(failed: &Failure, status: u16) -> &AttemptSummary {
+pub(super) fn unsent(failed: &Failure, status: u16) -> &AttemptSummary {
     assert_eq!(
         (failed.stage, failed.effect),
         (Stage::Headers, Certainty::NotApplicable)

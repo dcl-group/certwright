@@ -266,8 +266,9 @@
   first seen on a concurrent valid order.
 - Recheck shared search and download credit before nonce acquisition and each signature. An
   exhausted grant now stops the admitted parent before fallback or signing.
-- Charge zero bytes on an acknowledged bodyless nonce GET even if nonce validation stops. Retain
-  HTTP debits and holds while releasing completed page and candidate reads on settled HTTP errors.
+- Charge zero bytes after an acknowledged bodyless response settles, even when the status fails
+  validation. Preserve HTTP debits and visited paths. Require complete evidence to return credit.
+- Retain holds while releasing completed page and candidate reads on settled HTTP errors.
 - Allow an explicit finalization after a definitive terms refusal, complete operator confirmation
   and a fresh ready observation. Preserve the same CSR and key. Never repeat an uncertain
   submission.

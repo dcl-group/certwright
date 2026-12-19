@@ -989,7 +989,8 @@ impl Settlement<'_> {
     }
 
     /// Charge for a successful settlement (design §8.3). Only a proven no-handoff or
-    /// complete delivery can return credit. An unsettled attempt keeps its entire grant.
+    /// complete delivery can return credit. An acknowledged bodyless head proves delivery
+    /// of zero bytes. An unsettled attempt keeps its entire grant.
     #[must_use]
     pub fn body_charge(&self) -> usize {
         if self.attempt.handed_off() {

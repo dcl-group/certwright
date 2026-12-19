@@ -632,13 +632,9 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             .ok_or(FailureKind::InvalidResponse)?;
         self.observe(kind, receipt, at).await?;
         attempt.summary.headers_recorded = true;
-        // RFC 9112 §6.3 and design §8.3. Accepted 204 framing settles the nonce
-        // GET's byte count even if a stop or unusable field prevents validation.
-        if kind == ObservationKind::Headers
-            && self.plan.purpose() == Purpose::NewNonce
-            && self.plan.method() == Method::Get
-            && status == 204
-        {
+        // RFC 9112 §6.3 and design §8.3. Accepted bodyless framing proves
+        // zero consumption even when this status cannot satisfy the operation.
+        if kind == ObservationKind::Headers && transport::bodyless(self.plan.method(), status) {
             attempt.summary.body_bytes = Some(0);
         }
         comparison?;
@@ -708,9 +704,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 ) {
                     return Err(FailureKind::InvalidResponse);
                 }
-                if method == Method::Head {
-                    attempt.summary.body_bytes = Some(0);
-                } else if attempt.nonce.is_none() {
+                if method == Method::Get && attempt.nonce.is_none() {
                     return Err(FailureKind::InvalidResponse);
                 }
                 let value = decode(head, &[], &mut attempt.summary.issuance)?.value;

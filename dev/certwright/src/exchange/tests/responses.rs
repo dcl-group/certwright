@@ -299,7 +299,8 @@ fn bodyless_replies_and_redirects_do_not_raise_credit_or_poll_the_driver() {
         });
         let failure = drive(f.run(method)).unwrap_err();
         let a = failure.evidence.decisive_attempt().unwrap();
-        assert!(a.headers_recorded && a.settled && a.body_bytes.is_none());
+        assert!(a.headers_recorded && a.settled);
+        assert_eq!(a.body_bytes, (status != 307).then_some(0));
         assert_eq!(a.effect, Certainty::NotApplicable);
         assert_eq!(f.control.count(Event::Start), 1);
         assert_eq!(f.control.count(Event::Body), 0);
@@ -454,7 +455,7 @@ fn suppressed_bodies_keep_ownership_until_header_acknowledgment() {
             let failure = drive(work).unwrap_err();
             let attempt = failure.evidence.decisive_attempt().unwrap();
             assert!(attempt.headers_recorded && attempt.settled);
-            assert!(attempt.body_bytes.is_none());
+            assert_eq!(attempt.body_bytes, (fields != OVERSIZE).then_some(0));
             assert_eq!(f.control.count(Event::DriverDropped), 1);
             assert_eq!(f.control.count(Event::Body), 0);
             f.idle();

@@ -19,6 +19,12 @@ mod receipt;
 pub(crate) use fields::{ResponseFields, RetryEvidence, RetryField};
 pub use receipt::{Receipt, ReceiptMetadata, RefusalReceipt};
 
+// RFC 9112 §6.3, step 1. Only for a final head. Hypothetical GET metadata
+// affects neither permission to read nor the settled body charge.
+pub(crate) fn bodyless(method: Method, status: u16) -> bool {
+    method == Method::Head || matches!(status, 204 | 304)
+}
+
 /// One trusted, non-replaying HTTP adapter. Each dispatch permits at most one exchange.
 ///
 /// Enforce the supplied route, explicit trust, exact request target, original Host, User-Agent

@@ -139,7 +139,7 @@ impl ResponseFields {
             return Err(Refusal::Local);
         }
         // RFC 9110 §8.6 and RFC 9112 §6.1. On HEAD and 304, framing describes a hypothetical GET.
-        if method == Method::Head || matches!(status, 204 | 304) {
+        if super::bodyless(method, status) {
             return Ok(Framing::Bodyless);
         }
         Ok(match length {

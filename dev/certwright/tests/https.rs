@@ -673,7 +673,8 @@ fn bodyless_replies_and_redirects_do_not_produce_another_exchange() {
             refused
         );
         assert!(attempt.headers_recorded);
-        assert!(attempt.body_bytes.is_none());
+        let empty = !refused && matches!(status, 204 | 304);
+        assert_eq!(attempt.body_bytes, empty.then_some(0));
     }
     assert_eq!(peer.shutdown().unwrap().requests, 7);
 }

@@ -107,11 +107,13 @@ path slots. A pending poll reuses the target's slot.
 
 At dispatch reserve a response allowance keyed by collection and attempt. HEAD always reserves zero
 and never consumes a body, even on an error. A permitted Content-Length or chunked coding on HEAD is
-hypothetical metadata only. GET newNonce reserves up to 64 KiB for errors. On a completed 204,
-settle at zero and return that allowance. Apply the
-[bodyless rules](04-transport.md#framing-and-recovery) to the fields and any observable surplus
-data. Charge other GET error bodies and every path response, including optional 202 bodies, to the
-ledger. Bound each ordinary path response by 1 MiB or its smaller granted share.
+hypothetical metadata only. GET newNonce reserves up to 64 KiB for errors. Acknowledgment of an
+accepted [bodyless head](04-transport.md#framing-and-recovery) proves zero body bytes. On successful
+settlement return that byte allowance even when a 204 or 304 cannot satisfy the operation. Keep the
+HTTP debit and any visited path. A hypothetical length on 304 never consumes byte credit. Refused
+framing, a missing acknowledgment and unread body-bearing responses supply no such proof. Charge
+other GET error bodies and every path response, including optional 202 bodies, to the ledger. Bound
+each ordinary path response by 1 MiB or its smaller granted share.
 
 Reserve path slots and bytes atomically with dispatch. Settled charges plus outstanding allowances
 cannot exceed 8 MiB. When all remaining bytes are temporarily reserved, defer without a recorded

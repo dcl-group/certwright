@@ -158,7 +158,8 @@ pub struct AttemptSummary {
     /// Acknowledged allowance for this dispatch, including zero on HEAD.
     /// Reconcile an absent acknowledgment before spending the credit elsewhere.
     pub body_grant: Option<usize>,
-    /// Bytes in a complete application body. Unknown on a partial or failed read.
+    /// Bytes in a complete application body. Zero after acknowledging an accepted
+    /// bodyless head, even for an unexpected status. Unknown on a partial or failed read.
     pub body_bytes: Option<usize>,
 }
 
