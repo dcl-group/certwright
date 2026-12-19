@@ -53,6 +53,7 @@ pub(super) const EXPIRY: u64 = 1_893_542_400;
 pub(super) struct TestClock {
     timer: TokioClock,
     utc: Arc<AtomicU64>,
+    ticks: Option<Arc<AtomicU64>>,
 }
 
 impl Clock for TestClock {
@@ -63,11 +64,24 @@ impl Clock for TestClock {
     }
 
     fn now(&self) -> Duration {
-        self.timer.now()
+        self.ticks.as_ref().map_or_else(
+            || self.timer.now(),
+            |ticks| Duration::from_secs(ticks.load(Relaxed)),
+        )
     }
 
-    fn sleep_until(&self, at: Duration) -> impl Future<Output = ()> + Send {
-        self.timer.sleep_until(at)
+    async fn sleep_until(&self, at: Duration) {
+        if self.ticks.is_some() {
+            // These scripts advance only between calls or within a synchronous commit.
+            // Keep a real watchdog for a stalled socket even when policy time is frozen.
+            let remaining = at.saturating_sub(self.now());
+            self.timer
+                .sleep_until(self.timer.now().saturating_add(remaining))
+                .await;
+            assert!(self.now() >= at, "manual clock watchdog expired");
+        } else {
+            self.timer.sleep_until(at).await;
+        }
     }
 }
 
@@ -144,14 +158,49 @@ pub(super) fn with_key<T>(
     key: impl Fn() -> (EcdsaKeyPair, T),
     case: impl Fn(&Peer, &Bound<'_>, T),
 ) {
+    series(
+        requests,
+        effects,
+        |version| {
+            let (key, data) = key();
+            (Peer::new(version, key, None), data)
+        },
+        case,
+    );
+}
+
+// Use a single monotonic origin from discovery onward, independent of UTC.
+pub(super) fn timed(
+    requests: usize,
+    effects: &[usize],
+    case: impl Fn(&Peer, &Bound<'_>, Arc<AtomicU64>),
+) {
+    series(
+        requests,
+        effects,
+        |version| {
+            let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+            let ticks = Arc::default();
+            (Peer::new(version, key, Some(Arc::clone(&ticks))), ticks)
+        },
+        case,
+    );
+}
+
+fn series<T>(
+    requests: usize,
+    effects: &[usize],
+    setup: impl Fn(TlsVersion) -> (Peer, T),
+    case: impl Fn(&Peer, &Bound<'_>, T),
+) {
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
-        let (key, data) = key();
-        let p = Peer::new(version, key);
+        let (p, data) = setup(version);
         let directory = p.discover(PROFILES);
         let identity = p.identity(&directory);
         let confirmed = p.register(&identity);
         case(&p, &Account::new(&identity, &confirmed), data);
         assert!(p.log.lock().unwrap().before_dispatch.is_none());
+        assert!(p.log.lock().unwrap().after_head.is_none());
         assert_eq!(p.debits.get(), requests);
         p.server.wait_done(requests, WAIT).unwrap();
         let journal = p.server.shutdown().unwrap();
@@ -174,7 +223,7 @@ pub(super) fn with_key<T>(
 }
 
 impl Peer {
-    fn new(version: TlsVersion, key: EcdsaKeyPair) -> Self {
+    fn new(version: TlsVersion, key: EcdsaKeyPair, ticks: Option<Arc<AtomicU64>>) -> Self {
         let server = MockServer::start_with(version).unwrap();
         let limits = Limits::new(WAIT, WAIT)
             .unwrap()
@@ -230,6 +279,7 @@ impl Peer {
             TestClock {
                 timer: TokioClock::new(),
                 utc: Arc::clone(&utc),
+                ticks,
             },
             limits,
             routes.clone(),
@@ -299,6 +349,16 @@ impl Peer {
 
     pub(super) fn before_dispatch(&self, purpose: Purpose, action: impl FnOnce() + Send + 'static) {
         self.log.lock().unwrap().before_dispatch = Some((purpose, Box::new(action)));
+    }
+
+    pub(super) fn after_head(
+        &self,
+        method: Method,
+        action: impl FnOnce() -> AdapterResult<()> + Send + 'static,
+    ) {
+        let mut log = self.log.lock().unwrap();
+        assert!(log.after_head.is_none());
+        log.after_head = Some((method, Box::new(action)));
     }
 
     pub(super) fn expect_collection(&self, budget: certwright::CollectionBudget) {

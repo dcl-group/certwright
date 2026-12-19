@@ -252,3 +252,6 @@ fn invalid_next_relations_and_candidate_locations_leave_no_authorizing_evidence(
         });
     }
 }
+
+#[path = "listing/settled.rs"]
+mod settled;

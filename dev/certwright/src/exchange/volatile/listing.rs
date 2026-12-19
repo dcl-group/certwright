@@ -113,7 +113,13 @@ impl Searches {
             .get_mut(&budget.search())
             .ok_or(AdapterError::Failed)?;
         let attempt = settlement.attempt();
+        // Design §§10.2 and 10.4. A settled HTTP error cannot deliver a page or
+        // candidate. The journal enforces its hold separately from read ownership.
+        let failed_read = attempt.headers_recorded
+            && matches!(attempt.status, Some(400..=599))
+            && !settlement.may_have_lost_hold();
         let closed = !attempt.handed_off()
+            || failed_read
             || attempt.body_bytes.is_some()
             || attempt.rejection.is_some_and(|r| r.acknowledged);
         match plan.issuance() {

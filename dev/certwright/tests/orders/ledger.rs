@@ -7,8 +7,8 @@ use certwright::{
     AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptId,
     AttemptOrigin, AttemptSummary, BindingConflict, Certainty, CloseRequest, CollectionBudget,
     Dispatch, DispatchRequest, Evidence, ExclusionWitness, FinalizeRetry, Issuance, JournalId,
-    Observation, ObservationId, ObservationKind, Observer, OperationId, PinId, PinPurpose, Plan,
-    Purpose, Settlement, Stage, UnsentProof, VolatileObserver,
+    Method, Observation, ObservationId, ObservationKind, Observer, OperationId, PinId, PinPurpose,
+    Plan, Purpose, Receipt, Settlement, Stage, UnsentProof, VolatileObserver,
 };
 
 pub(super) struct Journal {
@@ -21,7 +21,7 @@ enum Fact {
     Allocate(OperationId, AttemptOrigin, bool),
     Admit(AttemptId, Purpose, bool),
     Dispatch(AttemptId, Option<PinId>, Option<usize>),
-    Observe(AttemptId, u16, ObservationKind),
+    Observe(AttemptId, u16, ObservationKind, bool),
     Settle(
         AttemptId,
         Stage,
@@ -46,17 +46,21 @@ impl Fact {
     }
 }
 
+type HeadAction = Box<dyn FnOnce() -> AdapterResult<()> + Send>;
+
 #[derive(Default)]
 pub(super) struct Log {
     facts: Vec<Fact>,
     pub(super) collection: Option<CollectionBudget>,
     pub(super) before_dispatch: Option<(Purpose, Box<dyn FnOnce() + Send>)>,
+    pub(super) after_head: Option<(Method, HeadAction)>,
 }
 
 impl Log {
     // The parent is admitted first, then its nonce children complete before its own dispatch.
     // These scripts use no durable retries or concurrent operations.
     pub(super) fn check(&self, evidence: &Evidence) {
+        assert!(self.after_head.is_none());
         let mut expected = Vec::new();
         let rows = &evidence.attempts;
         for row in rows {
@@ -102,10 +106,15 @@ fn completed(expected: &mut Vec<Fact>, row: &AttemptSummary) {
         row.pin.as_ref().and_then(|p| p.id),
         row.body_grant,
     ));
-    assert_eq!(row.headers_recorded, row.status.is_some());
+    assert_eq!(row.status, row.metadata.as_ref().map(Receipt::status));
     if let Some(status) = row.status {
-        let mut observed = |kind| expected.push(Fact::Observe(row.id, status, kind));
-        observed(ObservationKind::Headers);
+        let kind = match row.metadata {
+            Some(Receipt::Headers(_)) => ObservationKind::Headers,
+            Some(Receipt::FramingRefused(_)) => ObservationKind::FramingRefused,
+            _ => panic!("missing head evidence"),
+        };
+        expected.push(Fact::Observe(row.id, status, kind, row.headers_recorded));
+        let mut observed = |kind| expected.push(Fact::Observe(row.id, status, kind, true));
         if let Some(rejection) = row.rejection {
             assert!(rejection.acknowledged);
             observed(ObservationKind::Rejected(rejection.reason));
@@ -118,6 +127,8 @@ fn completed(expected: &mut Vec<Fact>, row: &AttemptSummary) {
                 row.issuance.creation().unwrap(),
             ));
         }
+    } else {
+        assert!(!row.headers_recorded);
     }
     expected.push(Fact::settlement(row));
 }
@@ -367,14 +378,23 @@ impl Observer for Journal {
             _ => None,
         };
         assert_eq!(event.conflicting_order_location(), expected);
-        let fact = Fact::Observe(
-            event.plan().attempt(),
-            event.receipt().status(),
-            event.kind(),
-        );
+        let id = event.plan().attempt();
+        let method = event.plan().method();
+        let status = event.receipt().status();
+        let kind = event.kind();
         self.inner.observe(event).await?;
-        self.log.lock().unwrap().facts.push(fact);
-        Ok(())
+        let action = {
+            let mut log = self.log.lock().unwrap();
+            log.after_head
+                .take_if(|(wanted, _)| kind == ObservationKind::Headers && method == *wanted)
+        };
+        let result = action.map_or(Ok(()), |(_, run)| run());
+        self.log
+            .lock()
+            .unwrap()
+            .facts
+            .push(Fact::Observe(id, status, kind, result.is_ok()));
+        result
     }
 
     async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
@@ -389,6 +409,9 @@ impl Observer for Journal {
             settlement.body_charge(),
             settlement.attempt().body_bytes.unwrap_or(grant)
         );
+        if settlement.attempt().handed_off() && !settlement.attempt().headers_recorded {
+            assert!(settlement.may_have_lost_hold());
+        }
         if let Some(page) = response.page() {
             assert_eq!(plan.purpose(), Purpose::ListOrders);
             assert_eq!(plan.listing(), Some(page.cursor().budget()));

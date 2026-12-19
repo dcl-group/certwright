@@ -372,3 +372,6 @@ fn the_nonce_can_spend_the_last_collection_attempt_without_a_path_request() {
         }
     });
 }
+
+#[path = "download/nonce.rs"]
+mod nonce;
