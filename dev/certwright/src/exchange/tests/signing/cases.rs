@@ -10,7 +10,9 @@ use crate::{
     Target, VolatileObserver,
 };
 
-use super::{Access, Log, Mark, Reply, SECOND, Zeroizing, drive, registration, scenario, setup};
+use super::{
+    Access, Log, Mark, Reply, SECOND, drive, registration, registration_with_eab, scenario, setup,
+};
 
 use Mark::{
     Admit, Allocate, Body, Close, Debit, Head, Mac, Reject, Release, Reserve, Settle, Sign, Verify,
@@ -512,19 +514,12 @@ fn credential_scope_and_embedded_binding_are_stable_across_retries() {
     assert_eq!(h.log.capability.load(SeqCst), 0);
     assert_eq!(h.log.count(Admit), 0);
     let handle = make(h.directory.data().new_account().clone());
-    let encode = |inner: Option<&[u8]>| {
-        let inner = inner.ok_or(FailureKind::InvalidInput)?;
-        let mut bytes = Zeroizing::new(br#"{"externalAccountBinding":"#.to_vec());
-        bytes.extend_from_slice(inner);
-        bytes.push(b'}');
-        Ok(bytes)
-    };
     drive(h.submit(
         2,
         3,
         Access::Register {
             external: Some(&handle),
-            encode: &encode,
+            encode: &registration_with_eab,
         },
     ))
     .unwrap();

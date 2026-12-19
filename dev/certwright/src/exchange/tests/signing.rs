@@ -29,6 +29,7 @@ mod bounds;
 mod cases;
 mod journal;
 mod lookup;
+mod privacy;
 mod recovery;
 mod volatile;
 mod wire;
@@ -306,6 +307,13 @@ impl<O: crate::Observer> Scenario<O> {
             },
         ))
     }
+}
+
+fn registration_with_eab(eab: Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>, FailureKind> {
+    let mut body = Zeroizing::new(br#"{"externalAccountBinding":"#.to_vec());
+    body.extend_from_slice(eab.ok_or(FailureKind::InvalidInput)?);
+    body.push(b'}');
+    Ok(body)
 }
 
 fn registration(inner: Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>, FailureKind> {

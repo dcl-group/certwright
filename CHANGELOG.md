@@ -139,6 +139,8 @@
   EAB, rejection, account partitioning, connection loss and the 64 KiB nonce error limit.
 - Exercised the six-POST ceiling against the independent peer on both TLS versions. Verified the
   last permitted success, six definitive rejections and a tighter operation budget.
+- Checked signed failure diagnostics in a separate caller process, including the output of an
+  application panic after a verified rejection.
 - Made signed mock expectations single-use. The verifier drops its key before any effect barrier.
   Covered ledger capacity, script budget, protected fields and EAB binding.
 - Added an offline OpenSSL cross-check for caller-signed PKCS #10 requests covering both EC curves,

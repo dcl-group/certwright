@@ -97,6 +97,17 @@ and the next reservation leaves one signature and no additional POST. The reject
 and the refused successor has a separate fence. Replacing and then restoring the same endpoint URL
 invalidates the old revision. Refreshing an identical map preserves eligible cached values.
 
+## Signed diagnostics
+
+The [application diagnostic test](../../dev/certwright/src/exchange/tests/signing/privacy.rs) runs a
+caller in its own process with a synthetic EAB and a rejected POST. Check that the caller can
+explicitly read the problem, operator reference and nested identifier. Verify that Display, both
+Debug styles and nested evidence omit the markers, and that Failure has no error source. The child
+then deliberately calls `expect` on that result. Its captured output must include the caller's stop
+message and the rejection classification. Neither output stream may include the synthetic account,
+key, grant or problem markers. The application triggers this panic. The library returns an error.
+This test does not inspect arbitrary host telemetry or memory owned by a connector.
+
 ## Independent loopback peer
 
 The [server verification tests](../../dev/mock/tests/signed.rs) use a separate TLS consumer and

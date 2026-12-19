@@ -27,7 +27,7 @@ use crate::{
     exchange::signed::{self, Access, Request},
 };
 
-use super::{Journal, Log, Mark, delay, journal_id};
+use super::{Journal, Log, Mark, delay, journal_id, registration_with_eab};
 
 const WAIT: Duration = Duration::from_secs(30);
 const IP: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -247,13 +247,6 @@ fn script(peer: &MockServer, mode: Mode, signer: &AwsLcSigner) {
     }
 }
 
-fn encode(eab: Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>, FailureKind> {
-    let mut body = Zeroizing::new(br#"{"externalAccountBinding":"#.to_vec());
-    body.extend_from_slice(eab.ok_or(FailureKind::InvalidInput)?);
-    body.push(b'}');
-    Ok(body)
-}
-
 // RFC 8555 sections 6.2 and 6.5. This checks KID signing and partition selection. The stub
 // represents accepted payloads only and has no order creation or account policy.
 async fn bound(
@@ -386,7 +379,7 @@ async fn exercise(version: TlsVersion, mode: Mode) {
         registry: &inventory,
         access: Access::Register {
             external: Some(&external),
-            encode: &encode,
+            encode: &registration_with_eab,
         },
         target: url,
         purpose: Purpose::NewAccount,
