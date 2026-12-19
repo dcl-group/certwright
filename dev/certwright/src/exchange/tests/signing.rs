@@ -67,6 +67,8 @@ enum StopAt {
 struct Log {
     marks: Mutex<Vec<Mark>>,
     failure: Option<(Mark, usize)>,
+    wire_deadline: Option<(crate::Method, Duration)>,
+    closed: Mutex<Option<FailureKind>>,
     stop: Option<Mark>,
     volatile: bool,
     repeat_id: bool,

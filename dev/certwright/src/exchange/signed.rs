@@ -140,6 +140,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 .await;
             // Each confirmed closure gets one cleanup transaction even on cooperative stop.
             let release = self.release(&exchange, &mut attempt).await;
+            // A failed parent fence or decisive registry release needs recovery by the
+            // parent ID. A settled nonce child retains its own independent HTTP facts.
+            let cleanup_failed = attempt.fence_failed
+                || (release.is_err() && !matches!(result, Err(FailureKind::Observer)));
             let result = match (result, release) {
                 (Err(FailureKind::Observer), _) => Err(FailureKind::Observer),
                 (_, Err(kind)) => Err(kind),
@@ -147,7 +151,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             };
             let retry = attempt.summary.settled && attempt.replacement_reserved;
             let nonce = attempt.nonce.take();
-            history.end(attempt, false)?;
+            history.end(attempt, cleanup_failed)?;
             if matches!(result, Err(FailureKind::Observer | FailureKind::Registry)) {
                 return result;
             }

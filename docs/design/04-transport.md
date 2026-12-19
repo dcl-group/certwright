@@ -88,7 +88,14 @@ fails or nonce acquisition ends without a usable nonce, stop, discard any checko
 unsent parent separately under [section 5.5](05-crypto-jose.md#pin-state-transitions). Preserve the
 child's charge if its outcome is uncertain. A badNonce retry uses the replacement directly.
 
-The in-process journal can be bound to a single account claim at construction. It stores a primary
+A child connection or exchange timeout returns `Deadline` while the parent permit is still live.
+Report `PermitExpired` only when that permit has expired and the operation itself remains live. An
+elapsed operation deadline takes precedence. The failed child is decisive when parent cleanup
+succeeds. If an unconfirmed parent fence or pin release determines the failure, select that parent
+for recovery. Preserve the child ID, status, stage, charge and any settlement in its own row.
+
+The in-process journal links to a single
+[shared registry](05-crypto-jose.md#55-reservation-lifetime) at construction. It stores a primary
 record and up to two independently charged nonce children per operation. Require an admitted, live
 parent and the same endpoint revision. A GET can follow only a settled eligible HEAD. The journal
 and wrapper each check the operation's credit ceiling. This isolated observer retains at most 1,024

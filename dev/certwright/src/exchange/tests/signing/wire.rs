@@ -137,6 +137,12 @@ impl Transport for Wire {
             };
             assert_eq!(request.body_limit(), budget);
         }
+        if let Some((method, when)) = self.log.wire_deadline
+            && method == reply.method
+        {
+            self.log.control.advance_to(when);
+            return ready(Err(AdapterError::Deadline));
+        }
         let mut fields = reply.extra.to_vec();
         if let Some(value) = reply.nonce {
             fields.push(("replay-nonce", value.as_bytes()));

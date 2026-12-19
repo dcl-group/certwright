@@ -57,6 +57,7 @@ struct Attempt {
     release: Option<ReleaseProof>,
     nonce: Option<(crate::nonce::Nonce, Duration)>,
     replacement_reserved: bool,
+    fence_failed: bool,
 }
 
 impl Attempt {
@@ -68,6 +69,7 @@ impl Attempt {
             release: None,
             nonce: None,
             replacement_reserved: false,
+            fence_failed: false,
         }
     }
 
@@ -325,7 +327,10 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                     self.check().err().unwrap_or(reason)
                 }
             }
-            _ => FailureKind::Observer,
+            _ => {
+                attempt.fence_failed = true;
+                FailureKind::Observer
+            }
         }
     }
 

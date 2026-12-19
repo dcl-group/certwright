@@ -65,7 +65,7 @@ impl History {
         Ok(attempt)
     }
 
-    pub(super) fn end(&mut self, attempt: Attempt, child_failed: bool) -> Result<(), FailureKind> {
+    pub(super) fn end(&mut self, attempt: Attempt, decisive: bool) -> Result<(), FailureKind> {
         let id = attempt.summary.id;
         let row = self
             .evidence
@@ -73,11 +73,12 @@ impl History {
             .iter_mut()
             .find(|row| row.id == id)
             .ok_or(FailureKind::Observer)?;
-        if attempt.summary.parent.is_none() {
-            if attempt.summary.effect != Certainty::Unsent || self.effect != Certainty::Rejected {
-                self.effect = attempt.summary.effect;
-            }
-        } else if child_failed {
+        if attempt.summary.parent.is_none()
+            && (attempt.summary.effect != Certainty::Unsent || self.effect != Certainty::Rejected)
+        {
+            self.effect = attempt.summary.effect;
+        }
+        if decisive {
             self.evidence.decisive = Some(id);
         }
         if self.evidence.decisive == Some(id) {

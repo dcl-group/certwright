@@ -92,6 +92,7 @@ impl Observer for Journal {
         &self,
         request: CloseRequest<'_>,
     ) -> impl Future<Output = AdapterResult<UnsentProof>> + Send {
+        *self.0.closed.lock().unwrap() = Some(request.reason());
         ready(self.0.note(Mark::Close).map(|()| request.closed()))
     }
 

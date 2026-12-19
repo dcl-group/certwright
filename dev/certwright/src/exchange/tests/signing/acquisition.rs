@@ -142,3 +142,80 @@ fn the_observation_guard_reaches_a_registration_and_its_own_nonce_child() {
         }
     }
 }
+
+// Design sections 4.1 and 4.4. The connector, parent permit and operation can have different deadlines.
+#[test]
+fn the_child_timeout_does_not_imply_parent_permit_expiry() {
+    use super::{OPERATION, SECOND};
+
+    for (lifetime, now, reason) in [
+        (OPERATION, SECOND, FailureKind::Deadline),
+        (SECOND, SECOND, FailureKind::PermitExpired),
+        (OPERATION, OPERATION, FailureKind::Deadline),
+    ] {
+        for method in [Method::Head, Method::Get] {
+            let replies = match method {
+                Method::Head => vec![Reply::head(200, Some("AA"))],
+                Method::Get => vec![Reply::head(405, None), Reply::get(Some("AA"))],
+                Method::Post => panic!("expected nonce acquisition"),
+            };
+            let count = replies.len();
+            let h = setup(
+                Log {
+                    permit_lifetime: Some(lifetime),
+                    wire_deadline: Some((method, now)),
+                    ..Log::default()
+                },
+                replies,
+            );
+            let failure = h.register(1, 4).unwrap_err();
+            assert_eq!((failure.kind, failure.effect), (reason, Certainty::Unsent));
+            let child = failure.evidence.decisive_attempt().unwrap();
+            assert_eq!(child.method, method);
+            assert!(child.dispatched() && child.settled);
+            assert_eq!(*h.log.closed.lock().unwrap(), Some(reason));
+            assert_eq!(h.log.count(Mark::Debit), count);
+            assert_eq!(h.log.count(Mark::Settle), count);
+            assert_eq!(h.log.count(Mark::Sign), 0);
+            assert_eq!(h.log.count(Mark::Release), 1);
+        }
+    }
+}
+
+// Design §3.2. Report the owner of the failed transaction while retaining every child row.
+#[test]
+fn the_decisive_attempt_changes_only_if_parent_cleanup_failed() {
+    use crate::{ReleaseKind, Stage};
+    for (failure, reason) in [
+        (Some((Mark::Close, 1)), FailureKind::Observer),
+        (Some((Mark::Release, 1)), FailureKind::Registry),
+        (None, FailureKind::InvalidResponse),
+    ] {
+        let h = setup(
+            Log {
+                failure,
+                ..Log::default()
+            },
+            vec![Reply::head(404, None)],
+        );
+        let result = h.register(1, 4).unwrap_err();
+        let [parent, child] = result.evidence.attempts.as_slice() else {
+            panic!("expected two attempt rows");
+        };
+        assert_eq!((result.kind, result.effect), (reason, Certainty::Unsent));
+        assert_eq!(child.status, Some(404));
+        assert!(child.settled && child.headers_recorded && child.dispatched());
+        assert!(!parent.dispatched());
+        assert_eq!(h.log.count(Mark::Sign), 0);
+        let release = parent.pin.as_ref().unwrap().released;
+        if failure.is_some() {
+            assert_eq!(result.evidence.decisive, Some(parent.id));
+            assert_eq!(result.stage, Stage::Admitted);
+            assert_eq!(release, None);
+        } else {
+            assert_eq!(result.evidence.decisive, Some(child.id));
+            assert_eq!(result.stage, Stage::Headers);
+            assert_eq!(release, Some(ReleaseKind::Fenced));
+        }
+    }
+}

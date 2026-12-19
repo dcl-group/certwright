@@ -148,3 +148,5 @@
   live registration pin are now checked together with the debit, including on nonce children.
 - Checked the account claim, journal and registry identities before the provider can inspect an EAB
   credential.
+- Separated nonce request timeouts from expired parent permits. Identified the parent in failure
+  evidence when fencing or pin release needs recovery.

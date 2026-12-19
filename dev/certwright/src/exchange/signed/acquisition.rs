@@ -25,10 +25,18 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         for method in [Method::Head, Method::Get] {
             history.credit()?;
             self.recheck(parent, attempt, state, permit).await?;
-            let result = self
-                .child(parent, state, history, permit, method)
-                .await
-                .map_err(|kind| parent.permit_error(kind))?;
+            let result = match self.child(parent, state, history, permit, method).await {
+                Err(FailureKind::Deadline) => {
+                    // A shorter connector or exchange timer can expire while both the
+                    // operation and its parent permit are still valid.
+                    self.client
+                        .time
+                        .check(&permit.expiry, self.op.cancellation)
+                        .map_err(|kind| parent.permit_error(kind))?;
+                    return Err(FailureKind::Deadline);
+                }
+                result => result?,
+            };
             self.recheck(parent, attempt, state, permit).await?;
             history.credit()?;
             if result {
