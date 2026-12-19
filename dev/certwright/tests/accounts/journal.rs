@@ -8,8 +8,8 @@ use std::{
 use certwright::{
     AdapterError, AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest,
     AttemptId, CancelSignal, Certainty, CloseRequest, Dispatch, DispatchRequest, Evidence,
-    ExclusionWitness, JournalId, Method, Observation, ObservationKind, Observer, Purpose,
-    Settlement, UnsentProof, VolatileObserver,
+    ExclusionWitness, FailureKind, JournalId, Method, Observation, ObservationKind, Observer,
+    Purpose, Settlement, Stage, UnsentProof, VolatileObserver,
 };
 
 pub(super) struct Journal {
@@ -48,6 +48,8 @@ impl CancelSignal for Stop {
     }
 }
 
+type PostCheck = Box<dyn FnOnce(Stage, Option<FailureKind>) + Send>;
+
 // Keep aliases and accounting facts only. In particular, capture certainty *at settlement*,
 // so changing an unconfirmed update to Unknown only after returning would fail the check.
 #[derive(Default)]
@@ -57,12 +59,14 @@ pub(super) struct Log {
     heads: Vec<(AttemptId, u16)>,
     settled: Vec<(AttemptId, Certainty)>,
     pub(super) lose_post_ack: bool,
+    pub(super) post_check: Option<PostCheck>,
     pub(super) after_head: Option<(Purpose, Box<dyn FnOnce() + Send>)>,
     pub(super) registration: Option<(bool, bool)>,
 }
 
 impl Log {
     pub(super) fn check(&self, evidence: &Evidence) -> usize {
+        assert!(self.post_check.is_none());
         let rows = &evidence.attempts;
         assert!(
             self.grants
@@ -188,12 +192,22 @@ impl Observer for Journal {
     async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
         let row = settlement.attempt();
         let fact = (row.id, row.effect);
-        let lookup = row.purpose == Purpose::NewAccount && row.pin.is_none();
+        let posted = row.method == Method::Post;
+        let stage = row.stage;
+        let failure = settlement.failure();
         self.inner.settle(settlement).await?;
         let mut log = self.log.lock().unwrap();
         log.settled.push(fact);
-        if lookup && log.lose_post_ack {
-            return Err(AdapterError::Failed);
+        if posted {
+            let lose = log.lose_post_ack;
+            let check = log.post_check.take();
+            drop(log);
+            if let Some(check) = check {
+                check(stage, failure);
+            }
+            if lose {
+                return Err(AdapterError::Failed);
+            }
         }
         Ok(())
     }

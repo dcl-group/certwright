@@ -20,6 +20,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// acknowledged, matching HTTP 400 problem from this POST can establish absence. Resolve
     /// a lost registration by lookup under its original key. A miss cannot authorize a replay.
     ///
+    /// The matching error settles as [`FailureKind::Acme`] at [`Stage::BodyComplete`](crate::Stage::BodyComplete).
+    /// Only then can lookup return [`AccountLookup::Absent`]. A complete account with a
+    /// disabled or unknown status yields [`AccountLookup::Found`] without a usable confirmation.
+    ///
     /// # Cancellation
     ///
     /// Stops new work. Journal and inventory transactions use their own commit timeout.
@@ -27,7 +31,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     ///
     /// # Errors
     ///
-    /// Rejects a wrong key, stale or foreign identity, changed account URL, unsupported
+    /// Rejects a wrong key, stale or foreign identity, changed account URL, malformed
     /// status or invalid account. Admission, signing, transport and observer failures retain
     /// the decisive attempt and any provisional location for comparison only.
     pub async fn lookup_account<S: Signer, G: Registry>(

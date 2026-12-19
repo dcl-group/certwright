@@ -267,8 +267,14 @@ impl Peer {
         assert_eq!(self.role().active_target().unwrap(), reference.url());
     }
 
-    pub(super) fn lose_lookup_settlement(&self) {
-        self.log.lock().unwrap().lose_post_ack = true;
+    pub(super) fn at_post_settlement(
+        &self,
+        lose_ack: bool,
+        check: impl FnOnce(certwright::Stage, Option<certwright::FailureKind>) + Send + 'static,
+    ) {
+        let mut log = self.log.lock().unwrap();
+        log.lose_post_ack = lose_ack;
+        log.post_check = Some(Box::new(check));
     }
 
     pub(super) fn after_head(&self, purpose: Purpose, action: impl FnOnce() + Send + 'static) {

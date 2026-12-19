@@ -61,9 +61,12 @@ fn an_exact_parent_problem_requires_settlement_and_keeps_the_pending_role() {
                 LOOKUP,
                 &Reply::problem(400, body).field("Location", ACCOUNT),
             ));
-            if lose_ack {
-                p.lose_lookup_settlement();
-            }
+            p.at_post_settlement(lose_ack, |stage, failure| {
+                // A failed HTTP exchange can be a conclusive answer to this typed query
+                // only after the observer's settlement acknowledgment (design §6.2).
+                assert_eq!(stage, Stage::BodyComplete);
+                assert_eq!(failure, Some(FailureKind::Acme));
+            });
             let result = p.run(p.client.lookup_account(&p.op(), &p.identity(&directory)));
             let evidence = if lose_ack {
                 let error = result.unwrap_err();
@@ -78,6 +81,7 @@ fn an_exact_parent_problem_requires_settlement_and_keeps_the_pending_role() {
             assert_eq!(row.method, Method::Post);
             assert_eq!(row.purpose, Purpose::NewAccount);
             assert_eq!(row.status, Some(400));
+            assert_eq!(row.stage, Stage::BodyComplete);
             assert_eq!(row.settled, !lose_ack);
             assert!(row.headers_recorded && row.parent.is_none() && row.pin.is_none());
             assert!(
@@ -639,4 +643,47 @@ fn the_registration_address_pin_grants_no_read_access_to_the_returned_location()
         assert!(error.evidence.provisional_account.is_none());
         assert_eq!(p.role(), AccountRole::Pending);
     });
+}
+
+// RFC 8555 `7.1.2, 7.1.6 and 7.3.1. A lookup can find a disabled account. The
+// observed status and the right to make another change are independent.
+#[test]
+fn a_lookup_hit_with_inactive_status_withdraws_an_earlier_confirmation() {
+    for status in ["deactivated", "revoked", "opaque-future-state"] {
+        both(5, &[3], |p| {
+            let directory = p.discover("");
+            let created = p.create(&directory);
+            let earlier = created.usable().unwrap().clone();
+            let identity = p.identity(&directory);
+            let body = format!(r#"{{"status":"{status}"}}"#);
+            p.nonce("Ag");
+            p.queue(p.jwk("Ag", LOOKUP, &Reply::account(200, &body)));
+            let observed = p.run(p.client.lookup_account(&p.op(), &identity)).unwrap();
+            let AccountLookup::Found(hit) = observed.value else {
+                panic!("expected an account observation");
+            };
+            assert!(hit.status().as_str().eq(status));
+            assert!(hit.usable().is_none() && created.usable().is_none());
+            assert_eq!(
+                post(
+                    &observed.evidence,
+                    Purpose::NewAccount,
+                    200,
+                    Certainty::NotApplicable
+                )
+                .stage,
+                Stage::Validated
+            );
+            let before = p.identities();
+            let denied = p
+                .run(p.client.update_contacts(
+                    &p.op(),
+                    &certwright::Account::new(&identity, &earlier),
+                    certwright::ContactUpdate::clear(p.client.scope()),
+                ))
+                .unwrap_err();
+            local(&denied, FailureKind::BindingMismatch, Certainty::Unsent);
+            assert_eq!(p.identities(), before);
+        });
+    }
 }

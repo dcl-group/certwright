@@ -198,7 +198,8 @@ pub enum Stage {
     Headers,
     /// The complete representation arrived within the grant.
     BodyComplete,
-    /// The representation passed the operation's validation checks.
+    /// A success representation passed the operation's validation checks. A parsed
+    /// problem, including the negative answer to an account lookup, stays at [`Self::BodyComplete`].
     Validated,
 }
 

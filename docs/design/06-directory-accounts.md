@@ -91,11 +91,14 @@ private deployment have to cover each operation that uses them.
 Construction and lookup never register. Apply the
 [inventory preflight](05-crypto-jose.md#account-key-preflight) before signing a lookup under
 [RFC 8555 §7.3.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.1). A miss changes neither the
-role nor the authority to register. Compare a lookup hit to any previously confirmed URL. Quarantine
-a conflict. After a validated hit or registration, the caller must record the URL against that
-existing claim before further account use. Serialize that commit with registration decisions. While
-the result awaits commitment, block competing registrations. Preserve the observed evidence on a
-failed commit. A complete account object requires a status under
+role nor the authority to register. The exchange settles the matching 400 with `FailureKind::Acme`
+at `Stage::BodyComplete`. Only the typed lookup interprets the problem as `AccountLookup::Absent`
+after acknowledgment. A lost acknowledgment leaves the outcome unresolved. A complete hit with an
+inactive or unknown status yields `Found` without a usable confirmation. Compare a lookup hit to any
+previously confirmed URL. Quarantine a conflict. After a validated hit or registration, the caller
+must record the URL against that existing claim before further account use. Serialize that commit
+with registration decisions. While the result awaits commitment, block competing registrations.
+Preserve the observed evidence on a failed commit. A complete account object requires a status under
 [RFC 8555 §7.1.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.2). A validated Location
 without a complete account appears as `Evidence::provisional_account`. Persist it in the attempt
 only for comparison with original-key lookup. Recovery always uses the same key. Rollover is

@@ -821,7 +821,11 @@ impl Settlement<'_> {
                 && head.info().accepts_problem())
     }
 
-    /// Why the operation stopped, if known before settlement began.
+    /// Why this exchange stopped, if known before settlement began.
+    ///
+    /// A lookup miss settles with [`FailureKind::Acme`]. After acknowledgment,
+    /// [`Client::lookup_account`](crate::Client::lookup_account) may interpret that specific
+    /// problem as [`AccountLookup::Absent`](crate::AccountLookup::Absent).
     #[must_use]
     pub fn failure(&self) -> Option<FailureKind> {
         self.failure
