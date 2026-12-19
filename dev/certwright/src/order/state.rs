@@ -87,13 +87,13 @@ pub struct OrderSnapshot {
     pub(crate) view: OrderView,
     authorizations: Vec<AuthorizationRef>,
     certificate: Option<CertificateRef>,
-    error: Option<Problem>,
+    error: Option<Arc<Problem>>,
 }
 
 redacted!(OrderSnapshot);
 
 impl OrderSnapshot {
-    pub(super) fn observed(view: OrderView, error: Option<Problem>) -> Self {
+    pub(super) fn observed(view: OrderView, error: Option<Arc<Problem>>) -> Self {
         let details = view.observation.details();
         let authorizations = details
             .authorizations()
@@ -153,8 +153,8 @@ impl OrderSnapshot {
 
     /// Embedded problem, inert even if the type is a retryable protocol error.
     #[must_use]
-    pub const fn error(&self) -> Option<&Problem> {
-        self.error.as_ref()
+    pub fn error(&self) -> Option<&Problem> {
+        self.error.as_deref()
     }
 
     /// Obtain the ready view while the observation is current. The client must still recheck

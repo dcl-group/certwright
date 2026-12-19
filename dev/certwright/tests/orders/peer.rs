@@ -11,6 +11,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
+    task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -49,6 +50,24 @@ pub(super) const PROFILE: &str = r#"private-"TLS\β"#;
 // 2030-01-01 and 2030-01-02 at 00:00 UTC. Keep socket timers independent of local policy time.
 pub(super) const NOW: u64 = 1_893_456_000;
 pub(super) const EXPIRY: u64 = 1_893_542_400;
+
+// The only writer runs in the same task during a synchronous journal callback.
+#[derive(Default)]
+pub(super) struct Stop(pub(super) AtomicBool);
+
+impl certwright::CancelSignal for Stop {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Relaxed)
+    }
+
+    fn poll_cancelled(&self, _: &mut Context<'_>) -> Poll<()> {
+        if self.is_cancelled() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
 
 pub(super) struct TestClock {
     timer: TokioClock,
@@ -377,6 +396,10 @@ impl Peer {
         let mut log = self.log.lock().unwrap();
         assert!(log.after_head.is_none());
         log.after_head = Some((method, Box::new(action)));
+    }
+
+    pub(super) fn stop_at_order_commit(&self, signal: Arc<Stop>) {
+        self.log.lock().unwrap().stop_at_order_commit = Some(signal);
     }
 
     pub(super) fn expect_conflict(&self, selection: certwright::ObservationId) {

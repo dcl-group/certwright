@@ -2,20 +2,16 @@
 //! reserves bytes for an error even though a 204 cannot have a body.
 
 use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
-    },
-    task::{Context, Poll},
+    sync::{Arc, atomic::Ordering::Relaxed},
     time::Duration,
 };
 
 use certwright::{
-    AdapterError, AttemptSummary, CancelSignal, Failure, FailureKind, Method, NonceStatus, Receipt,
+    AdapterError, AttemptSummary, Failure, FailureKind, Method, NonceStatus, Receipt,
 };
 use certwright_mock::{Barrier, Step};
 
-use crate::peer::{NONCE, timed};
+use crate::peer::{NONCE, Stop, timed};
 
 use super::{
     Certainty, Formats, MEDIA, Peer, Purpose, Reply, Stage, chain, cold, fetch, grant, head,
@@ -23,24 +19,6 @@ use super::{
 };
 
 const VALID: &str = "Replay-Nonce: BQ\r\n";
-
-// The only writer runs in the same task during the synchronous header commit.
-#[derive(Default)]
-struct Stop(AtomicBool);
-
-impl CancelSignal for Stop {
-    fn is_cancelled(&self) -> bool {
-        self.0.load(Relaxed)
-    }
-
-    fn poll_cancelled(&self, _: &mut Context<'_>) -> Poll<()> {
-        if self.is_cancelled() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    }
-}
 
 fn fallback(p: &Peer, get: Step) {
     p.queue(

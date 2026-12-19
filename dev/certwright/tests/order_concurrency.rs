@@ -245,13 +245,18 @@ impl Peer {
 #[test]
 fn a_delayed_invalid_read_withdraws_the_winning_ready_view_and_blocks_submission() {
     both(&OrderStatus::Ready, 9, |p, account, start| {
-        let pair = p.overlap(
-            account,
-            start,
-            [&p.body("ready"), &p.body("invalid")],
-            Publish::First,
+        let late = p.body("invalid").replacen(
+            '{',
+            r#"{"error":{"type":"urn:ietf:params:acme:error:badNonce","detail":"remote-decision"},"#,
+            1,
         );
+        let pair = p.overlap(account, start, [&p.body("ready"), &late], Publish::First);
         pair.superseded(&OrderStatus::Invalid);
+        let row = pair.delayed.evidence.decisive_attempt().unwrap();
+        assert!(row.problem.is_none() && row.rejection.is_none());
+        let diagnostic = row.issuance.order_error().unwrap();
+        assert!(diagnostic.detail().is_some_and(|s| s == "remote-decision"));
+        assert!(!format!("{diagnostic:?}").contains("remote-decision"));
         p.withdrawn(account, pair.ready.as_ref().unwrap());
         assert!(pair.winner.status() == &OrderStatus::Ready && pair.winner.ready().is_none());
         p.still_blocked(account, &pair.winner);

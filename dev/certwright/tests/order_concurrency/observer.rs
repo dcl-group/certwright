@@ -60,6 +60,11 @@ impl Log {
         assert!(delayed.order().is_none() && delayed.creation() == published.creation());
         assert_eq!(delayed.superseded_order(), late.issuance.superseded_order());
         assert_eq!(delayed.binding_conflict(), late.issuance.binding_conflict());
+        match (delayed.order_error(), late.issuance.order_error()) {
+            (Some(logged), Some(returned)) => assert!(std::ptr::eq(logged, returned)),
+            (None, None) => {}
+            _ => panic!("inconsistent embedded order problem"),
+        }
         let expected = (delayed.binding_conflict() == Some(certwright::BindingConflict::Confirmed))
             .then(|| (late.id, published.creation().unwrap()));
         assert!(self.quarantines.iter().copied().eq(expected));

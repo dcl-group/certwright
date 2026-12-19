@@ -217,6 +217,10 @@ fn unknown_and_terminal_states_are_observations_without_progression() {
             p.check_order(&read, OrderOrigin::Read);
             let row = read.evidence.decisive_attempt().unwrap();
             assert!(row.rejection.is_none() && row.problem.is_none());
+            assert!(std::ptr::eq(
+                row.issuance.order_error().unwrap(),
+                read.value.error().unwrap()
+            ));
             assert!(
                 read.value
                     .error()
@@ -636,4 +640,51 @@ fn an_invalid_validity_interval_cannot_establish_a_conflicting_order() {
             assert!(read.value.ready().is_some());
         });
     }
+}
+
+// RFC 8555 §§6.5 and 7.1.3. A problem inside a 200 order is an inert diagnosis,
+// even when its type matches an actionable top-level refusal.
+#[test]
+fn an_order_problem_survives_cancellation_during_settlement_without_authorizing_retry() {
+    use std::sync::Arc;
+    both(7, &[3, 5], |p, account| {
+        let created = p.created(account, "ready");
+        let body = p.order(
+            "invalid",
+            r#","error":{"type":"urn:ietf:params:acme:error:badNonce","detail":"remote-reason"}"#,
+        );
+        p.nonce("BA");
+        p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &body).nonce("BQ")));
+        let mut op = p.op();
+        let stop = Arc::new(super::peer::Stop::default());
+        op.cancellation = stop.as_ref();
+        p.stop_at_order_commit(Arc::clone(&stop));
+        let failure = p
+            .run(p.client.read_order(&op, account, created.reference()))
+            .unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.stage, failure.effect),
+            (
+                FailureKind::Cancelled,
+                Stage::Validated,
+                Certainty::NotApplicable
+            )
+        );
+        assert!(failure.evidence.cancellation_requested);
+        assert!(failure.problem.is_none() && created.ready().is_none());
+        let row = post(
+            &failure.evidence,
+            Purpose::ReadOrder,
+            200,
+            Certainty::NotApplicable,
+        );
+        assert!(row.settled && row.problem.is_none() && row.rejection.is_none());
+        assert_eq!(
+            row.issuance.order().unwrap().details().status(),
+            &OrderStatus::Invalid
+        );
+        let cause = row.issuance.order_error().unwrap();
+        assert!(cause.detail().is_some_and(|s| s == "remote-reason"));
+        super::peer::masked(cause);
+    });
 }

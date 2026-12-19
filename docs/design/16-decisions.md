@@ -258,6 +258,12 @@ Share the decisive attempt's immutable problem through `Failure::problem`. Consu
 place of `Box<Problem>`. Consumers retaining the history must protect every attempt's problem,
 including on success.
 
+Keep an embedded order problem on the attempt's issuance evidence. Share the immutable diagnostic
+with the delivered order snapshot. A snapshot alone would lose the reason for an invalid order if
+cancellation won during settlement. Using the top-level HTTP problem field would conflate an
+embedded error with a rejection. The provisional `OrderSnapshot::error()` accessor now borrows
+through shared storage. Call it at runtime, outside a `const fn`. Its return type stays the same.
+
 ## 16.10 Account references before discovery
 
 The client already has the provider, generation, routing policy and exact directory URL. Use that

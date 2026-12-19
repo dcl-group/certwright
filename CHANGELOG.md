@@ -255,6 +255,8 @@
   definitive rejection evidence and never allocate an unfunded retry.
 - Withdraw DNS-01 approvals for the whole affected order when any required authorization or selected
   challenge has a terminal failure. Keep separate reconciliation reads available.
+- Retain the embedded order problem on the observing attempt when cancellation or a competing read
+  prevents delivery. Keep it separate from an HTTP rejection.
 - Reject an empty or reversed order validity interval before evaluating identity conflicts. Preserve
   independent warnings from the response headers.
 - Keep delayed order responses and restored records from reopening a terminal order or returning

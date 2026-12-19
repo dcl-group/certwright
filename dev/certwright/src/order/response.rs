@@ -19,6 +19,7 @@ pub struct IssuanceEvidence {
     pub(crate) creation: Option<ObservationId>,
     pub(crate) order: Option<Arc<OrderObservation>>,
     superseded: Option<Arc<super::OrderDetails>>,
+    order_error: Option<Arc<crate::Problem>>,
     pub(crate) authorization: Option<Arc<crate::AuthorizationObservation>>,
     pub(crate) challenge: Option<Arc<crate::ChallengeObservation>>,
     pub(crate) primary: Option<crate::Primary>,
@@ -70,6 +71,18 @@ impl IssuanceEvidence {
     #[must_use]
     pub const fn creation(&self) -> Option<ObservationId> {
         self.creation
+    }
+
+    /// Untrusted diagnostic embedded in an order representation (RFC 8555 §7.1.3).
+    ///
+    /// The problem belongs to this attempt even if the snapshot could not be published
+    /// or delivered. It proves neither a resource binding nor rejection of a request.
+    /// Never use it to authorize a retry or display its text in routine diagnostics.
+    #[must_use]
+    pub fn order_error(&self) -> Option<&crate::Problem> {
+        self.order_error
+            .as_deref()
+            .or_else(|| self.candidate()?.error())
     }
 
     /// Complete checked fields that lost the race to publish an order revision.
@@ -163,7 +176,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let creation = prior.map_or(observed, |reference| reference.intent().creation());
         let facts = reply.facts;
         facts.creation = Some(creation);
-        let doc = wire::decode(reply.body, &self.limits)?;
+        let (identifiers, details, replaces, problem) =
+            wire::decode(reply.body, &self.limits)?.into_parts();
+        // Keep the embedded diagnosis separate from top-level HTTP problem decisions.
+        facts.order_error = problem.map(Arc::new);
         let names = match &plan.action {
             Issuance::Create(input) => input.names(),
             _ => prior.ok_or(FailureKind::BindingMismatch)?.intent().names(),
@@ -178,7 +194,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         // A complete mismatch takes precedence over a missing echo or Location. The
         // original reference must remain quarantined even if committing that fact fails.
         // A provisional Location discrepancy was recorded before body access.
-        if &doc.identifiers != names || facts.conflict == Some(BindingConflict::Provisional) {
+        if &identifiers != names || facts.conflict == Some(BindingConflict::Provisional) {
             return Err(refuse(facts, BindingConflict::Confirmed));
         }
         let known = match prior {
@@ -193,7 +209,6 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 )
                 .ok_or(FailureKind::InvalidResponse)?,
         };
-        let (_, details, replaces, problem) = doc.into_parts();
         // A classic order never requests a replacement. An unsolicited echo cannot
         // establish predecessor authority (RFC 9773 §5 and design §9.2).
         // A missing echo or a newly forbidden routing target must not conceal a
@@ -232,6 +247,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         });
         facts.order = Some(Arc::clone(&observation));
         let view = OrderView { observation, guard };
-        Ok(Decoded::confirmed(OrderSnapshot::observed(view, problem)))
+        Ok(Decoded::confirmed(OrderSnapshot::observed(
+            view,
+            facts.order_error.clone(),
+        )))
     }
 }

@@ -52,6 +52,7 @@ type HeadAction = Box<dyn FnOnce() -> AdapterResult<()> + Send>;
 pub(super) struct Log {
     facts: Vec<Fact>,
     pub(super) collection: Option<CollectionBudget>,
+    pub(super) stop_at_order_commit: Option<Arc<super::peer::Stop>>,
     pub(super) conflict: Option<ObservationId>,
     pub(super) budget: Option<AdapterResult<certwright::BudgetStatus>>,
     pub(super) before_dispatch: Option<(Purpose, Box<dyn FnOnce() + Send>)>,
@@ -62,6 +63,7 @@ impl Log {
     // The parent is admitted first, then its nonce children complete before its own dispatch.
     // These scripts use no durable retries or concurrent operations.
     pub(super) fn check(&self, evidence: &Evidence) {
+        assert!(self.stop_at_order_commit.is_none());
         assert!(self.after_head.is_none() && self.budget.is_none() && self.conflict.is_none());
         let mut expected = Vec::new();
         let rows = &evidence.attempts;
@@ -469,6 +471,23 @@ impl Observer for Journal {
             ));
             assert_eq!(challenge.details().url(), plan.target());
             assert_eq!(challenge.observed_by(), id);
+        }
+        if plan.purpose() == Purpose::ReadOrder
+            && let Some(stop) = self.log.lock().unwrap().stop_at_order_commit.take()
+        {
+            assert_eq!(
+                response.order().unwrap().details().status(),
+                &certwright::OrderStatus::Invalid
+            );
+            assert!(settlement.attempt().problem.is_none());
+            assert!(
+                response
+                    .order_error()
+                    .unwrap()
+                    .detail()
+                    .is_some_and(|s| s == "remote-reason")
+            );
+            stop.0.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.inner.settle(settlement).await?;
         self.log.lock().unwrap().facts.push(fact);

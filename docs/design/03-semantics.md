@@ -146,6 +146,13 @@ registration is decisive and the problem stays on the GET. This prevents a calle
 child's response as a rejection of the requested mutation. A shared, immutable projection avoids
 copying sensitive text. Body, subproblem and attempt ceilings apply independently.
 
+For an embedded [order error](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) inspect
+`AttemptSummary::issuance` through `IssuanceEvidence::order_error()`. A decoded order may retain
+this diagnostic when publication or delivery fails. A listed candidate also exposes the embedded
+error through `CandidateEvidence::error()`. Keep these separate from an HTTP problem, including when
+cancellation wins during settlement. They cannot establish a hold, retry or rejection and must stay
+out of portable records and logs.
+
 Parse a single Content-Type under
 [RFC 9110 §8.3.1](https://www.rfc-editor.org/rfc/rfc9110#section-8.3.1). Compare type, subtype and
 parameter names case-insensitively. For application/json and application/problem+json allow no
