@@ -1,4 +1,4 @@
-//! Private transport qualification with a separate decoder and provider.
+//! The peer independently decodes and verifies signed requests. Both ends use AWS-LC.
 //! The test runner adds only this test module in a disposable copy. No public raw POST API.
 
 use std::{
