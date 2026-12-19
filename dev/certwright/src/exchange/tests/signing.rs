@@ -42,6 +42,8 @@ const JWK: &str = concat!(
     r#""y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}"#,
 );
 
+const CORRELATION: &str = "signed-intent-opaque-739";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Mark {
     Allocate,
@@ -252,7 +254,7 @@ impl<O: crate::Observer> Scenario<O> {
         let op = OperationContext {
             scope: self.client.scope(),
             operation: OperationId::new(id.to_be_bytes()).unwrap(),
-            correlation: &CorrelationToken::new("signing").unwrap(),
+            correlation: &CorrelationToken::new(CORRELATION).unwrap(),
             deadline: self.client.deadline_after(OPERATION).unwrap(),
             cancellation: self.log.control.as_ref(),
             attempt_limit: credit,

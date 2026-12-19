@@ -94,7 +94,9 @@ exclusive checkout, expiry, out-of-order completion, concurrent use, drop and re
 one-slot client. The admitted parent occupies no slot while a nonce child runs. A HEAD followed by a
 fallback GET spends two independent credits. A caller with only two credits cannot dispatch the
 parent. For [GET errors](../../dev/certwright/src/exchange/tests/signing/acquisition.rs), test
-65,536 and 65,537 bytes with fixed and streamed lengths. An error never refills the pool.
+65,536 and 65,537 bytes with and without a declared Content-Length. The in-memory adapter hands over
+one buffer. These cases distinguish refusal at the head from refusal at completion. They do not
+establish incremental TLS delivery. An error never refills the pool.
 
 Only a complete HTTP 400 badNonce with a durably acknowledged rejection and a fresh response nonce
 can qualify for an automatic retry. Keep that value exclusive through settlement and pin release.
@@ -109,11 +111,13 @@ invalidates the old revision. Refreshing an identical map preserves eligible cac
 The [application diagnostic test](../../dev/certwright/src/exchange/tests/signing/privacy.rs) runs a
 caller in its own process with a synthetic EAB and a rejected POST. Check that the caller can
 explicitly read the problem, operator reference and nested identifier. Verify that Display, both
-Debug styles and nested evidence omit the markers, and that Failure has no error source. The child
-then deliberately calls `expect` on that result. Its captured output must include the caller's stop
-message and the rejection classification. Neither output stream may include the synthetic account,
-key, grant or problem markers. The application triggers this panic. The library returns an error.
-This test does not inspect arbitrary host telemetry or memory owned by a connector.
+Debug styles and nested evidence omit the markers, and that Failure has no error source. Verify the
+markers against the three actual encoded segments of the outer JWS and the three of the nested
+binding. The child then deliberately calls `expect` on that result. Its captured output must include
+the caller's stop message and the rejection classification. Neither output stream may include the
+synthetic account, key, grant, correlation, encoded segment or problem markers. The application
+triggers this panic. The library returns an error. This test does not inspect arbitrary host
+telemetry or memory owned by a connector.
 
 ## Independent loopback peer
 
@@ -153,8 +157,8 @@ file-backed event prefix and an in-memory wire script. At each of 28 events, kil
 the append and sync. Check the exact prefix before and after the kill and reopen it in two
 successive processes. The trace spans the initial allocation and pin, nonce acquisition, signed
 POST, definitive badNonce rejection, settlement and release, then a new allocation and pin, a second
-signed POST and its terminal release. Each restart must refuse the prior intent before another
-reservation, signature or dispatch.
+signed POST and its terminal release. Each restart must reach the journal's allocation fence exactly
+once and refuse the prior intent before another reservation, signature or dispatch.
 
 A 29th scenario tests a lost reservation reply. The worker asks the parent to pin a single
 predefined binding. The parent commits the reservation in its isolated inventory and kills the

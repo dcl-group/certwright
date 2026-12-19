@@ -8,7 +8,10 @@ use std::{
     io::{self, BufRead, Read, Write},
     path::PathBuf,
     process::{self, Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -73,11 +76,16 @@ fn pause(signal: &str) -> ! {
 pub(super) struct Disk {
     cut: Cut,
     prior: Vec<u8>,
+    refusals: AtomicUsize,
 }
 
 impl Disk {
     pub(super) fn fenced(&self, operation: OperationId) -> bool {
-        operation.as_bytes() == &1_u128.to_be_bytes() && self.prior.starts_with(b"A")
+        let refuse = operation.as_bytes() == &1_u128.to_be_bytes() && self.prior.starts_with(b"A");
+        if refuse {
+            self.refusals.fetch_add(1, SeqCst);
+        }
+        refuse
     }
 
     pub(super) fn before_reservation(&self, claim: &AccountClaim, binding: &PinBinding) {
@@ -149,7 +157,11 @@ fn worker() {
     };
     let h = setup(
         Log {
-            disk: Some(Disk { cut, prior }),
+            disk: Some(Disk {
+                cut,
+                prior,
+                refusals: AtomicUsize::new(0),
+            }),
             ..Log::default()
         },
         replies,
@@ -162,6 +174,8 @@ fn worker() {
     let refusal = result.unwrap_err();
     assert_eq!(refusal.kind, FailureKind::PolicyDenied);
     assert_eq!(refusal.evidence.attempts.len(), 0);
+    // A refusal earlier in preflight would not demonstrate a durable allocation fence.
+    assert_eq!(h.log.disk.as_ref().unwrap().refusals.load(SeqCst), 1);
     // No new allocation, role transition, signature, debit or wire effect on reopening.
     assert_eq!(h.log.marks.lock().unwrap().len(), 0);
 }

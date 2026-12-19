@@ -27,6 +27,7 @@ pub(super) struct Reply {
     pub(super) status: u16,
     pub(super) nonce: Option<&'static str>,
     pub(super) expected: Option<&'static str>,
+    pub(super) inspect: Option<fn(&Value, &Value)>,
     pub(super) extra: &'static [(&'static str, &'static [u8])],
     pub(super) bytes: &'static [u8],
     pub(super) stored: bool,
@@ -40,6 +41,7 @@ impl Reply {
             status,
             nonce,
             expected: None,
+            inspect: None,
             extra: &[],
             bytes: &[],
             stored: false,
@@ -83,7 +85,7 @@ fn segment(value: &Value) -> Vec<u8> {
     buffer
 }
 
-fn verify_envelope(request: &Dispatched<'_>, expected: &str) {
+fn verify_envelope(request: &Dispatched<'_>, expected: &str, inspect: Option<fn(&Value, &Value)>) {
     let envelope: Value = serde_json::from_slice(request.payload()).unwrap();
     let header: Value = serde_json::from_slice(&segment(&envelope["protected"])).unwrap();
     assert_eq!(envelope.as_object().unwrap().len(), 3);
@@ -101,6 +103,9 @@ fn verify_envelope(request: &Dispatched<'_>, expected: &str) {
     }
     let payload: Value = serde_json::from_slice(&segment(&envelope["payload"])).unwrap();
     assert!(payload.is_object());
+    if let Some(check) = inspect {
+        check(&envelope, &payload);
+    }
 }
 
 impl Transport for Wire {
@@ -149,7 +154,7 @@ impl Transport for Wire {
         }
         assert!(request.check().is_ok());
         if let Some(expected) = reply.expected {
-            verify_envelope(&request, expected);
+            verify_envelope(&request, expected, reply.inspect);
             if let Some((cap, allowance)) = self.log.response_budget {
                 assert_eq!(request.body_limit(), cap.min(allowance).min(1_024));
             }

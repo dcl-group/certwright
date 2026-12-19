@@ -143,6 +143,8 @@
   application panic after a verified rejection.
 - Added a Node.js recipient for 386 freshly generated ES256 envelopes, including all permitted nonce
   widths and exact URL and request size ceilings.
+- Required both restarted workers to reach the journal fence. Checked encoded JWS and EAB segments
+  and caller correlation in diagnostic output.
 - Made signed mock expectations single-use. The verifier drops its key before any effect barrier.
   Covered ledger capacity, script budget, protected fields and EAB binding.
 - Added an offline OpenSSL cross-check for caller-signed PKCS #10 requests covering both EC curves,

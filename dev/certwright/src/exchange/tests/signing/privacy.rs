@@ -3,9 +3,11 @@
 
 use std::{env, error::Error, process::Command, sync::Arc};
 
+use serde_json::Value;
+
 use crate::{Certainty, EabHandle, FailureKind};
 
-use super::{Access, Log, Mark, Reply, drive, registration_with_eab, setup};
+use super::{Access, CORRELATION, Log, Mark, Reply, drive, registration_with_eab, setup};
 
 const WORKER: &str = "exchange::tests::signing::privacy::application_diagnostics_are_redacted";
 const CHILD: &str = "CERTWRIGHT_TEST_SIGNED_DIAGNOSTICS";
@@ -21,9 +23,41 @@ const PROBLEM: &[u8] = br#"{
     "subproblems":[{"type":"urn:synthetic:reason","identifier":{"type":"dns","value":"protected.invalid"}}]
 }"#;
 
+// RFC 7515 §7.2.2. Check that the exact prefixes we scan for occur in these test
+// records. Both levels carry three segments, including the test signature or MAC.
+const OUTER: [&str; 3] = [
+    "eyJhbGciOiJFUzI1NiIs",
+    "eyJleHRlcm5hbEFjY291bnRCaW5kaW5nIjp7",
+    "DAwMDAwMDAwMDAwM",
+];
+const INNER: [&str; 3] = [
+    "eyJhbGciOiJIUzI1NiIs",
+    "eyJjcnYiOiJQLTI1NiIs",
+    "CQkJCQkJCQkJCQkJ",
+];
+
+fn check_markers(envelope: &Value, payload: &Value) {
+    for (object, segments) in [
+        (envelope, OUTER),
+        (&payload["externalAccountBinding"], INNER),
+    ] {
+        for (field, prefix) in ["protected", "payload", "signature"]
+            .into_iter()
+            .zip(segments)
+        {
+            assert!(
+                object[field]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with(prefix))
+            );
+        }
+    }
+}
+
 fn assert_private(output: &[u8]) {
     let output = String::from_utf8_lossy(output);
-    for marker in [
+    let cleartext = [
+        CORRELATION,
         NONCE,
         REPLACEMENT,
         EXTERNAL,
@@ -35,7 +69,8 @@ fn assert_private(output: &[u8]) {
         "https://",
         "externalAccountBinding",
         "f83OJ3D2xF1Bg8vu",
-    ] {
+    ];
+    for marker in cleartext.into_iter().chain(OUTER).chain(INNER) {
         assert!(
             !output.contains(marker),
             "protected value appeared in output"
@@ -53,6 +88,7 @@ fn caller() {
             Reply::head(204, Some(NONCE)),
             Reply {
                 bytes: PROBLEM,
+                inspect: Some(check_markers),
                 ..Reply::rejection(NONCE, Some(REPLACEMENT))
             },
         ],
@@ -101,10 +137,6 @@ fn caller() {
         h.key.public, h.claim
     );
     assert_private(diagnostics.as_bytes());
-    assert!(
-        !diagnostics.contains("signing"),
-        "caller correlation token appeared in output"
-    );
     // Only the child takes this deliberate application action. It runs after every positive
     // check, so a failed assertion cannot be mistaken for the expected panic.
     result.expect(STOP);
