@@ -56,12 +56,12 @@ inconsistent coordination evidence blocks a restored finalization.
 
 ### Closing a finalization retry
 
-The observer commits the rejection before settlement. In `settle` pass
-`FinalizeRetry::NoReservation` unless a durable finalize operation can still use the
-[replacement nonce](05-crypto-jose.md#52-replay-protection). Missing, invalid or repeated
-replacement, sixth POST, exhausted budget, cancellation or expiry selects NoReservation. Close the
-prior submission with its proof. A future submission requires a new caller decision. Do not retain a
-nonce in the journal.
+The observer commits the rejection before settlement. Read `Settlement::finalize_retry()` in
+`settle`. The wrapper requests `FinalizeRetry::NoReservation` unless a durable finalize operation
+can still use the [replacement nonce](05-crypto-jose.md#52-replay-protection). Missing, invalid or
+repeated replacement, sixth POST, exhausted budget, cancellation or expiry selects NoReservation.
+Close the prior submission with its proof. A future submission requires a new caller decision. Do
+not retain a nonce in the journal.
 
 1. `FinalizeRetry::Reserve` atomically settles the rejected attempt and reserves one successor for
    its exact journal, operation, order, revision, generation and CSR. The observer must reject an
@@ -88,6 +88,11 @@ nonce in the journal.
    to establish who owns the order keeps it blocked. Never infer that a later dispatch was unsent
    from the predecessor's rejection.
 
+The returned `AttemptSummary::finalize_retry` records the request to the observer. Check `settled`
+independently. `RetryHandoff::Admitted` identifies the successor, and `RetryHandoff::Closed` records
+confirmed closure of the reservation. Resolve missing evidence against the journal before inferring
+either outcome. These facts do not authorize a new operation.
+
 ### Resume v1
 
 This is a candidate interchange schema.
@@ -97,9 +102,9 @@ decoding. A valid signature on a stored object is insufficient if a stale revisi
 
 Encode one resource per UTF-8 JSON object. Limit an `order` record to 1,152 KiB and each other kind
 to 1 MiB. Assign a nonzero 16-byte `RecordId` independently of the attempt and account identifiers.
-Use `Limits::with_resume_bytes` to tighten the 1 MiB ceiling. Count the complete encoded bytes
-before parsing, including whitespace. This local storage allowance never increases the
-[HTTP response limit](04-transport.md#43-bounds). Apply
+Use `Limits::with_order_resume_bytes` and `Limits::with_resume_bytes` to lower the respective
+ceilings independently. Count the complete encoded bytes before parsing, including whitespace. This
+local storage allowance never increases the [HTTP response limit](04-transport.md#43-bounds). Apply
 [structural checks](14-layout.md#142-json-boundary) before interpreting it. Reject duplicate,
 unknown, missing or out-of-kind fields, nulls, version changes and mismatched dialects. A trailing
 `?` in the tables marks a field that may be omitted. It is not part of the name. An empty string
@@ -223,6 +228,44 @@ instead and has no ordinary access. A provisional account uses original-key look
 one extra read per restored account and generation. It prevents relying on a stale account status or
 binding. Re-read the resource and check authoritative status before allowing effects. No
 serializer-specific opaque blob is required.
+
+### Current issuance projections
+
+The [issuance codec](../../dev/certwright/src/resume/issuance.rs) implements the two order forms,
+authorization, challenge, certificate, list cursor and an ordinary primary-only collection. The
+`path` kind, alternate links in the collection, pending polls, replacement scheduling and MTC
+properties describe later work. Use the same checked limits and purpose-specific routing on save and
+restore. Unsupported data stops the restore. Keep the protected original intact.
+
+- Use `ProvisionalOrderRecord::new` only with the original creation attempt and validated Location.
+  Authenticate the creation, intent and current lack of quarantine separately. A complete order
+  cannot be downgraded by omitting its echoes.
+- Project current evidence with `OrderRecord::from_observation`,
+  `AuthorizationRecord::from_snapshot`, `ChallengeRecord::from_reference` and
+  `CertificateRecord::from_reference`. A live projection can compare the observing attempt with its
+  parent. The v1 resource bytes omit these transient observation IDs. Authenticate each attempt join
+  and latest parent revision independently at restore. The creation attempt, current observation and
+  stored revision are three different coordinates. A decoded record never supplies a `ReadyOrder` or
+  a DNS approval.
+- Capture the page with `ListCursorRecord::new`. Keep the independently approved search grant,
+  protected candidate URLs and complete attempt journal. The digest sets support membership checks.
+  They cannot recover the original URL or prove completeness. Recheck all three sources before using
+  a cursor or inspecting a listed candidate.
+- Supply `CollectionSnapshot` to `CollectionRecord::new` or `decode`. Authenticate the original
+  grant, format, nonce endpoint, journal and ledger revision. Sort the complete dispatch and debit
+  slices separately in strictly increasing attempt ID order for a one-to-one comparison. Sorting
+  gives no temporal ordering. The caller verifies the historical admission, dispatch sequence and
+  authority for each refund. Preserve exhausted and elapsed collections as history. They grant no
+  credit.
+- Prepare an unverified `PrimaryArtifact` and matching receipt from the original `Primary`. Commit
+  the exact PEM bytes at their own pinned revision. The codec compares the receipt, artifact, ledger
+  and original body and reparses the ordered chain. A `RecoveredPrimary` is evidence for an
+  independent trust check. The caller validates any linked acceptance record. Only
+  `Formats::PemChain` is portable here. The local Pebble exception is excluded.
+
+The [packaged consumer](../../dev/scripts/provider_consumer/checkpoints.rs) demonstrates these joins
+in memory. Storage authentication, power-loss behavior and agreement among workers remain caller
+responsibilities.
 
 ### Completed downloads
 

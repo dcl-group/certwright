@@ -133,13 +133,14 @@ credit would make an unusable nonce eligible.
 
 ### Implementation boundary
 
-The [private executor](../../dev/certwright/src/exchange/signed.rs) drives the public account
-operations and the controlled signing cases. It exposes no raw HTTP operation. The executor checks
-the current account and directory selection, obtains the attempt-specific reservation, acquires
-admission and prepares the payload. An inner EAB is computed once after admission and before nonce
-acquisition. On a retry the same payload remains in wiping storage. Before dispatch recheck the
-account, pin, nonce, permit and current routing policy, including after any wait for a slot. The
-unacknowledged case remains visible in [the evidence](03-semantics.md#32-result-contract).
+The [private executor](../../dev/certwright/src/exchange/signed.rs) drives the public account and
+issuance operations, including search and primary download. It exposes no raw HTTP operation. The
+executor checks the current account and directory selection, obtains the attempt-specific
+reservation, acquires admission and prepares the payload. An inner EAB is computed once after
+admission and before nonce acquisition. On a retry the same payload remains in wiping storage.
+Before dispatch recheck the account, pin, nonce, permit and current routing policy, including after
+any wait for a slot. The unacknowledged case remains visible in
+[the evidence](03-semantics.md#32-result-contract).
 
 `ReceiptMetadata::nonce_status()` reports field syntax without retaining the value.
 `ReceiptMetadata::no_store()` records whether a well-formed Cache-Control list included a bare

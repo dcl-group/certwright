@@ -101,13 +101,14 @@ provisional. `BindingConflict::Confirmed` requires positive evidence of a confli
 complete, validated identifier set different from the one requested or an authoritatively
 established foreign account. A truncated or malformed object cannot establish that conflict. A
 confirmed conflict takes precedence over `Certainty::Unknown` in
-[`classify_creation`](api-contract.rs). Quarantine the evidence even if it includes a previously
-recorded Location. Preserve the conflict if an observer failure masks the original error. Await
-`observe(Quarantine)` to invalidate read authority across workers and restarts. Include the
-observing attempt, original creation journal and attempt, and any validated order reference. On
-reread, bind the observing attempt to that original record through its plan. A reread keeps
-NotApplicable effect even on a confirmed conflict. A failed commit blocks further work until the
-evidence has been reconciled. Permit no automatic read, adoption or mutation through that reference.
+[`Failure::creation_action`](../../dev/certwright/src/order/reference.rs). Quarantine the evidence
+even if it includes a previously recorded Location. Preserve the conflict if an observer failure
+masks the original error. Await `observe` with `ObservationKind::Quarantine` to invalidate read
+authority across workers and restarts. Include the observing attempt, original creation journal and
+attempt, and any validated order reference. On reread, bind the observing attempt to that original
+record through its plan. A reread keeps NotApplicable effect even on a confirmed conflict. A failed
+commit blocks further work until the evidence has been reconciled. Permit no automatic read,
+adoption or mutation through that reference.
 
 On an accepted HTTP 200 head for an existing order read or a finalization, compare a single usable
 Location with the exact original order URL. A different value is an independent provisional

@@ -6,8 +6,11 @@ The [local APIs](../../dev/certwright/README.md#local-cryptography) validate nam
 caller-signed requests. The [account example](../../dev/certwright/examples/account/main.rs)
 exercises explicit registration, original-key lookup and refresh after a local record check.
 [Public client tests](../../dev/certwright/tests/accounts.rs) also cover contacts, EAB, consent and
-account eligibility with the [independent peer](../../dev/mock/README.md). Order and certificate
-operations remain design contracts. Names may change before the consumer gates pass. Consult the
+account eligibility with the [independent peer](../../dev/mock/README.md).
+[Order tests](../../dev/certwright/tests/orders.rs) exercise DNS-01, finalization, listing and
+ordinary primary download. The [isolated Pebble fixture](../../dev/scripts/pebble/README.md) checks
+issuance locally. Alternate collection, ARI, revocation and MTC remain design contracts. Names and
+signatures may change before the consumer gates pass. Consult the
 [verification records](../verification/README.md) for tested scope.
 
 ## 1. Scope and ownership

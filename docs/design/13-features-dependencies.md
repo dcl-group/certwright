@@ -5,8 +5,9 @@
 The Rust 2024 workspace uses resolver 3 and tests Rust 1.99.0 and stable. Both manifests have empty
 default features. The client implements `aws-lc-rs` independently of the bundled connector. Enable
 `https` for both that provider and an opt-in transport for
-[directory discovery](06-directory-accounts.md#61-discovery). TLS selects AWS-LC explicitly. The
-table includes planned operations and two future features, `mtc` and `tracing`.
+[discovery](06-directory-accounts.md#61-discovery), account operations, orders, DNS-01 and ordinary
+primary download. TLS selects AWS-LC explicitly. The table includes planned operations and two
+future features, `mtc` and `tracing`.
 
 | Selection   | Intended capability                                                                                                                                                                      |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

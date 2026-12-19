@@ -4,10 +4,12 @@ This model covers discovery and signed operations. See the [design overview](REA
 current implementation scope. The [signing checks](../verification/phase-3.md#scope) cover local key
 validation, ES256 signing, EAB and replay protection. The
 [account tests](../../dev/certwright/tests/accounts.rs) exercise the public methods. The
-[worker suite](../../dev/certwright/tests/account_recovery.rs) checks the effect of worker loss with
-a surviving supervisor. Separate [verification records](../verification/README.md) govern order
-recovery, durable stores and certificate verification. The caller owns account custody and
-authorization.
+[account](../../dev/certwright/tests/account_recovery.rs) and
+[issuance](../../dev/certwright/tests/order_recovery.rs) worker suites check the effect of worker
+loss with a surviving supervisor. Separate
+[coordination tests](../../dev/certwright/tests/finalization.rs) exercise ownership transfers. The
+caller owns custody, DNS, policy, storage durability and certificate acceptance. Check
+[the measured limits](../verification/README.md) before relying on any of these results.
 
 ## 12.1 Assets and assumptions
 

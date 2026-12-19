@@ -1,5 +1,5 @@
-//! Compile-only target design for section 2, including future signed operations.
-//! See the crate's rustdoc and directory and account examples for the current executable API.
+//! Compile-only design for section 2, including the planned lifecycle methods.
+//! See crate rustdoc and the package consumers for executable account and issuance calls.
 //! Opaque stand-ins omit layout, accessors and constructors. No request can be sent here.
 #![forbid(unsafe_code)]
 
@@ -17,16 +17,11 @@ opaque!(
     DirectoryUrl,
     DirectorySnapshot,
     CorrelationToken,
-    AdapterError,
     Problem,
-    AttemptPurpose,
     Receipt,
-    ReceiptMetadata,
     ProductVersion,
     RetryAdvice,
     BoundedRetryField,
-    Hold,
-    Rejection,
     Limits,
     ProviderRoutes,
     AccountReference,
@@ -50,6 +45,21 @@ opaque!(
     ContactUpdate,
     ObservedContacts,
     OrderInput,
+    OrderIntent,
+    ObservationId,
+    IssuanceEvidence,
+    PageRequest,
+    Acknowledgment,
+    CheckedCsr,
+    Download,
+    ProvisionalOrderRecord,
+    OrderRecord,
+    AuthorizationRecord,
+    ChallengeRecord,
+    CertificateRecord,
+    ListCursorRecord,
+    CollectionRecord,
+    RecoveredPrimary,
     OrderReference,
     OrderSnapshot,
     ListingBudget,
@@ -76,21 +86,39 @@ opaque!(
     IssuanceRecord,
     RevocationReason,
     RevocationOutcome,
-    RegistrationUrl,
-    FinalizeUrl,
+    KeyFingerprint,
     ExclusionWitness,
     AccountClaim,
     Plan,
-    Permit,
+    Allocation,
+    UnsentProof,
     Deferral,
-    DispatchRequest,
     DispatchReceipt,
     HeadEvidence,
     BodyLimits,
     BodyBytes,
-    Settlement,
     Dispatched,
     Unconfirmed,
+);
+
+macro_rules! borrowed {
+    ($($name:ident),* $(,)?) => {
+        $(pub struct $name<'a> {
+            _private: std::marker::PhantomData<&'a ()>,
+        })*
+    };
+}
+
+borrowed!(
+    AllocationRequest,
+    AdmissionRequest,
+    Permit,
+    DispatchRequest,
+    CloseRequest,
+    Observation,
+    Settlement,
+    CollectionSnapshot,
+    PrimaryArtifact,
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,12 +192,80 @@ pub enum Certainty {
     Confirmed,
 }
 
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AdapterError {
+    Failed,
+    InvalidResponse,
+    PolicyDenied,
+    Deadline,
+    Cancelled,
+    BudgetExhausted,
+}
+
+/// Route roles include discovery-only endpoints. The operation set is narrower.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Purpose {
+    Directory,
+    NewNonce,
+    NewAccount,
+    ReadAccount,
+    UpdateContacts,
+    ListOrders,
+    NewOrder,
+    ReadOrder,
+    ReadAuthorization,
+    ReadChallenge,
+    Acknowledge,
+    Finalize,
+    Download,
+    RevokeCert,
+    RenewalInfo,
+    KeyChange,
+    NewAuthz,
+}
+
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Rejection {
+    BadNonce,
+    UserActionRequired,
+    OrderNotReady,
+    BadCsr,
+}
+
+#[non_exhaustive]
+pub enum RetryHandoff {
+    Admitted(AttemptId),
+    Closed,
+}
+
+/// Plan::issuance exposes the signed action. Nonce children share the applicable listing
+/// or download grant through Plan::listing and Plan::download, without submission authority.
+#[non_exhaustive]
+pub enum Issuance {
+    Create(OrderInput),
+    ListOrders(PageRequest),
+    InspectOrder(ListedCandidate),
+    ReadOrder(OrderReference),
+    ReadAuthorization(AuthorizationRef),
+    ReadChallenge(Arc<ChallengeRef>),
+    Acknowledge(Acknowledgment),
+    Download(Download),
+    Finalize {
+        order: ReadyOrder,
+        csr: Arc<CheckedCsr>,
+    },
+}
+
+#[non_exhaustive]
 pub struct AttemptSummary {
     pub id: AttemptId,
     pub parent: Option<AttemptId>,
     pub retry_of: Option<AttemptId>,
     pub method: Method,
-    pub purpose: AttemptPurpose,
+    pub purpose: Purpose,
     pub pin: Option<PinEvidence>,
     pub stage: Stage,
     pub status: Option<u16>,
@@ -177,10 +273,14 @@ pub struct AttemptSummary {
     pub problem: Option<Arc<Problem>>,
     pub effect: Certainty,
     pub rejection: Option<RejectionEvidence>,
+    pub finalize_retry: FinalizeRetry,
+    pub retry_handoff: Option<RetryHandoff>,
+    pub issuance: IssuanceEvidence,
     pub operator_action: Option<OperatorAction>,
     pub headers_recorded: bool,
     pub body_limit_recorded: bool,
     pub settled: bool,
+    pub body_grant: Option<usize>,
     pub body_bytes: Option<usize>,
 }
 
@@ -386,18 +486,19 @@ pub struct RegistryId(pub [u8; 16]);
 /// Each finalize admission and dispatch compares these facts with the shared order record.
 #[non_exhaustive]
 pub struct Finalization {
-    pub order: OrderReference,
+    pub account: Target,
+    pub order: Target,
     pub revision: u64,
-    pub target: FinalizeUrl,
+    pub target: Target,
     pub csr_digest: Digest,
-    pub leaf_fingerprint: Digest,
+    pub leaf_fingerprint: KeyFingerprint,
     /// Only for a reserved badNonce handoff in this same journal and operation.
     pub retry_of: Option<AttemptId>,
 }
 
 #[non_exhaustive]
 pub enum PinPurpose {
-    Register(RegistrationUrl),
+    Register(Target),
     Finalize(Finalization),
 }
 
@@ -418,50 +519,26 @@ pub struct PinBinding {
     pub intent: PinIntent,
 }
 
-/// A pin, when requested, must match both IDs and the complete original input.
+#[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
-pub struct Allocation {
-    pub journal: JournalId,
-    pub attempt: AttemptId,
-    pub pin: Option<PinBinding>,
+pub enum ReleaseKind {
+    Fenced,
+    Settled,
 }
 
-impl Allocation {
-    /// Build the exact association that the observer commits before returning it.
-    pub fn new(journal: JournalId, attempt: AttemptId, intent: Option<PinIntent>) -> Self {
-        Self {
-            journal,
-            attempt,
-            pin: intent.map(|intent| PinBinding {
-                journal,
-                attempt,
-                intent,
-            }),
-        }
-    }
-}
-
-pub struct UnsentProof {
-    allocation: Allocation,
-}
-
-pub struct CompletedProof {
-    allocation: Allocation,
-}
-
-#[non_exhaustive]
-pub enum ReleaseProof {
-    Fenced(UnsentProof),
-    Settled(CompletedProof),
+/// Only the wrapper projects this proof from a verified acknowledgment for this binding.
+pub struct ReleaseProof {
+    kind: ReleaseKind,
+    binding: PinBinding,
 }
 
 impl ReleaseProof {
-    /// Compare the whole binding and verify the issuing journal's authority before release.
-    pub fn allocation(&self) -> &Allocation {
-        match self {
-            Self::Fenced(proof) => &proof.allocation,
-            Self::Settled(proof) => &proof.allocation,
-        }
+    pub fn binding(&self) -> &PinBinding {
+        &self.binding
+    }
+
+    pub fn kind(&self) -> ReleaseKind {
+        self.kind
     }
 }
 
@@ -551,34 +628,29 @@ pub trait Registry: Send + Sync {
 }
 
 #[non_exhaustive]
-pub enum Admission {
-    Grant(Permit),
-    Defer(Deferral),
+pub enum Admission<'a> {
+    Grant(Permit<'a>),
     Deny,
+    BudgetExhausted,
+    Expired,
+    Defer(Deferral),
 }
 
 #[non_exhaustive]
 pub enum Dispatch {
     Recorded(DispatchReceipt),
-    Unsent(UnsentProof),
+    Unsent(FailureKind, UnsentProof),
     /// The transaction fences this attempt before issuing the proof.
     Deferred(Deferral, UnsentProof),
 }
 
 #[non_exhaustive]
-pub enum Observation {
-    Headers(AttemptId, ReceiptMetadata),
-    /// A complete refused head permits only a conservative hold. Timestamp it on receipt.
-    FramingRefused(AttemptId, RefusalReceipt),
-    /// Revoke the provisional read authority even if a separate settlement fails.
-    Quarantine {
-        observed_by: AttemptId,
-        creation_journal: JournalId,
-        creation_attempt: AttemptId,
-        order: Option<OrderReference>,
-    },
-    BodyLimit(AttemptId, Hold),
-    Rejected(AttemptId, Rejection),
+pub enum ObservationKind {
+    Headers,
+    FramingRefused,
+    BodyLimit,
+    Rejected(Rejection),
+    Quarantine(ObservationId),
 }
 
 #[derive(Debug)]
@@ -596,45 +668,54 @@ pub enum FinalizeRetry {
     Reserve,
 }
 
+#[non_exhaustive]
+pub enum AttemptOrigin {
+    Initial,
+    NonceFor(AttemptId),
+    RetryOf(AttemptId),
+}
+
 pub trait Observer: Send + Sync {
     fn namespace(&self) -> JournalId;
-    fn durability(&self) -> Durability;
-    /// Reserve an ID and atomically bind any registration or finalization pin intent.
-    /// A nonce HEAD or GET has its own ID and passes None, even for a pinned parent.
-    fn allocate(
-        &self,
-        operation: OperationId,
-        scope: &Scope,
-        pin: Option<PinIntent>,
-    ) -> impl Future<Output = AdapterResult<Allocation>> + Send;
-    /// A nonce plan identifies its signed parent. Record that link with admission.
-    /// For finalize, atomically claim the ready order revision for this allocation.
-    fn admit(&self, plan: &Plan) -> impl Future<Output = AdapterResult<Admission>> + Send;
-    /// Validate only this attempt's witness. An auxiliary nonce request passes None.
-    /// Only a finalize POST rechecks ownership and revision and marks its order in flight.
-    /// A nonce child spends its own debit without changing that ownership.
-    fn dispatch(
-        &self,
-        request: DispatchRequest,
-        permit: Permit,
-        witness: Option<&ExclusionWitness>,
-    ) -> impl Future<Output = AdapterResult<Dispatch>> + Send;
-    fn observe(&self, event: Observation) -> impl Future<Output = AdapterResult<()>> + Send;
-    /// A completion proof is scoped to the settled attempt. It cannot release a parent pin.
-    fn settle(
-        &self,
-        settlement: Settlement,
-        retry: FinalizeRetry,
-    ) -> impl Future<Output = AdapterResult<Option<CompletedProof>>> + Send;
-    /// Abort a specific predecessor's unconsumed reservation. Never fence its admitted successor.
+    fn durability(&self) -> Durability {
+        Durability::Volatile
+    }
+    /// Opt in only with authoritative resource fences, quarantine and cumulative counters.
+    fn supports_issuance(&self) -> bool {
+        false
+    }
+    /// Close an unconsumed reservation. Never fence its admitted successor.
     fn close_finalization_retry(
         &self,
-        predecessor: &PinBinding,
-    ) -> impl Future<Output = AdapterResult<()>> + Send;
+        _predecessor: &PinBinding,
+    ) -> impl Future<Output = AdapterResult<()>> + Send {
+        std::future::ready(Err(AdapterError::PolicyDenied))
+    }
+    /// Persist the exact request.allocated(id).binding() before acknowledging.
+    /// Each nonce attempt has its own ID, a link to the parent and no pin.
+    fn allocate(
+        &self,
+        request: AllocationRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Allocation>> + Send;
+    /// Atomically claim the ready order revision on finalize.
+    fn admit<'a>(
+        &self,
+        request: AdmissionRequest<'a>,
+    ) -> impl Future<Output = AdapterResult<Admission<'a>>> + Send;
+    /// Consume the permit and check the matching witness, ownership and current revision.
+    /// A nonce child spends its own debit without changing the parent's ownership.
+    fn dispatch(
+        &self,
+        request: DispatchRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Dispatch>> + Send;
     fn close_unsent(
         &self,
-        attempt: AttemptId,
+        request: CloseRequest<'_>,
     ) -> impl Future<Output = AdapterResult<UnsentProof>> + Send;
+    /// On headers, suspend conflicting order and challenge bindings in this transaction.
+    fn observe(&self, event: Observation<'_>) -> impl Future<Output = AdapterResult<()>> + Send;
+    /// Apply settlement.finalize_retry() and settlement.body_charge() in the commit.
+    fn settle(&self, settlement: Settlement<'_>) -> impl Future<Output = AdapterResult<()>> + Send;
 }
 
 #[derive(Debug)]
@@ -869,7 +950,7 @@ pub trait Operations {
         op: &OperationContext<'_>,
         account: &Account<'_, impl Signer, impl Registry, Unconfirmed>,
     ) -> impl Future<Output = Outcome<AccountSnapshot>> + Send;
-    /// Explicitly approved refresh for a retired issuing account. No general confirmation.
+    /// Planned revocation-only refresh for a retired issuing account. No general confirmation.
     fn read_account_for_revocation(
         &self,
         op: &OperationContext<'_>,
@@ -949,6 +1030,7 @@ pub trait Operations {
         formats: &Formats,
         budget: &CollectionBudget,
     ) -> impl Future<Output = Outcome<Primary>> + Send;
+    /// Planned alternate collection.
     fn download_alternate(
         &self,
         op: &OperationContext<'_>,
@@ -957,12 +1039,14 @@ pub trait Operations {
         formats: &Formats,
         budget: &CollectionBudget,
     ) -> impl Future<Output = Outcome<Alternate>> + Send;
+    /// Planned renewal scheduling input.
     fn renewal_info(
         &self,
         op: &OperationContext<'_>,
         directory: &DirectorySnapshot,
         predecessor: &EligiblePredecessor,
     ) -> impl Future<Output = Outcome<RenewalInfo>> + Send;
+    /// Planned certificate revocation.
     fn revoke(
         &self,
         op: &OperationContext<'_>,
@@ -1011,7 +1095,16 @@ fn creation_action(result: Outcome<OrderSnapshot>) -> Creation {
         {
             Creation::Stop(failure)
         }
-        Err(failure) if matches!(failure.effect, Certainty::Unknown) => {
+        Err(failure)
+            if matches!(failure.effect, Certainty::Unknown)
+                && failure.evidence.decisive.is_some_and(|id| {
+                    failure
+                        .evidence
+                        .attempts
+                        .iter()
+                        .any(|a| a.id == id && matches!(a.purpose, Purpose::NewOrder))
+                }) =>
+        {
             if failure.evidence.provisional_order.is_some() {
                 Creation::ReconcileLocation(failure)
             } else {

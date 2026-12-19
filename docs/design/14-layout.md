@@ -10,6 +10,7 @@ own package README and licenses so extracted archives stand alone.
 | ------------------ | -------------------------------------------------------------------- |
 | dev/certwright/src | Client facade, policy and exchange code.                             |
 | dev/mock/src       | Independent test server with no production dependency on the client. |
+| dev/scripts/pebble | Explicit local CA, DNS and independent certificate checks            |
 | dev/fuzz           | Independent parser campaigns, seeds and allocation checks            |
 | docs/design        | Numbered design, decisions and open questions                        |
 | docs/vectors       | Synthetic and published inputs with provenance                       |
@@ -24,9 +25,13 @@ owns configuration and publication order. `exchange` drives the journal and conc
 `transport` binds each head and body to its dispatch. `protocol` interprets HTTP fields, directory
 and problem documents and provides the shared JSON boundary. Keep each resource's wire grammar
 beside its typed operations, as in the [account codec](../../dev/certwright/src/account/wire.rs).
-The [record codec](../../dev/certwright/src/resume.rs) shares structural checks and UTC arithmetic.
-`routing` handles URI syntax and peer authorization. A checked clock domain is shared only within
-the owning client. The private modules can evolve without exporting their layout.
+[Order plans](../../dev/certwright/src/order/plan.rs) bind signed actions before admission.
+`validation` owns authorization freshness and DNS-01. `listing` tracks search history. `certificate`
+decodes one ordinary primary. The [observer ledger](../../dev/certwright/src/exchange/volatile.rs)
+serializes their local updates. The [record codec](../../dev/certwright/src/resume.rs) shares
+structural checks and UTC arithmetic. `routing` handles URI syntax and peer authorization. A checked
+clock domain is shared only within the owning client. The private modules can evolve without
+exporting their layout.
 
 Expose a small client facade and crate-owned domain types. Keep JSON wire DTOs and conversions
 private. Separate validation and normalization from I/O. Group operations by directory, account,

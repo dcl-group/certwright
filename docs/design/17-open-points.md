@@ -4,9 +4,11 @@ The [operation signatures](api-contract.rs) are a design check. They establish n
 nor runtime guarantees. The following gates require evidence at the indicated stage.
 
 The [discovery record](../verification/phase-2.md) covers the unsigned connector, scoped routes,
-bounded response handling and a test-only journal. Continue to apply the checks below to every new
-operation and adapter. The connector is opt-in. The default build still requires a supplied
-transport.
+bounded response handling and a test-only journal. The
+[verification index](../verification/README.md) separates local signing, account and issuance
+evidence from unresolved storage, public service and release gates. Continue to apply the checks
+below to every new operation and adapter. The connector is opt-in. The default build still requires
+a supplied transport.
 
 ## Before accepting implementations
 

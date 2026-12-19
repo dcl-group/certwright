@@ -382,3 +382,43 @@ Apply the same early comparison to a
 is the selected challenge on a particular authorization observation. Reject before body delivery. A
 later body cannot make contradictory parent links consistent. An unrelated or newer authorization
 observation keeps its own status. Account-only observers and v1 resource encodings are unchanged.
+
+## 16.16 Issuance authority
+
+Keep `Observer::supports_issuance` false by default. An observer that already records account
+attempts can continue that work. Before opting in, implement the resource comparisons, suspended
+views, quarantine, shared challenge and finalization ownership, and cumulative search and download
+accounting in [the journal](10-recovery.md#101-durable-records). A durable adapter must also handle
+[successor transfer and closure](10-recovery.md#closing-a-finalization-retry). Test interruption at
+each commit. The opt-in is the adapter's assertion. It cannot certify independent storage.
+
+Requiring a second observer trait would put a second set of bounds on every issuance call and would
+still require shared transactions. Silently extending account grants to orders would allow a legacy
+adapter to spend credit without comparing resources. A capability check preserves the existing
+account integration and refuses issuance until the stronger contract is available. Use
+`VolatileObserver::for_account` for one isolated session. It accepts orders created under that
+journal and cannot carry a claim through a restart.
+
+The client keeps at most 1,024 local order entries and 1,024 confirmed conflict identifiers, plus
+4,096 authorization entries keyed by account claim and exact URL. These tables are separate from the
+volatile journal's 1,024-attempt limit. Never evict history to admit another operation. If a
+confirmed conflict cannot be retained, withdraw all local order views and block further access to
+that table. Ordinary capacity exhaustion refuses new entries. To continue a durable session, rebuild
+a client from verified storage and fresh observations. Simply increasing the journal limit cannot
+reset these comparisons.
+
+## 16.17 Retaining recovery evidence
+
+[Resume v1](10-recovery.md#current-issuance-projections) separates small resource projections from
+the authoritative attempt rows and original grants. A cursor can prove that a digest is present in
+the protected set. It cannot turn a matching listing into an owned order. A certificate record can
+locate a primary. It cannot establish that its body was delivered or accepted. Require distinct
+proofs for each step. This costs a consistent store read across the parent, attempts, ledger and any
+referenced bytes.
+
+Persisting live permissions would require every reader to share the same clock, withdrawal state and
+dispatch history. Embedding the entire history in each resource would duplicate sensitive data and
+could exceed the record limit. Keep the original history in the caller's store. Compare one revision
+at a time and recreate live views only through checked operations. Migrating a consumer that
+previously saved only JSON requires recovering the authoritative evidence or stopping for
+investigation. Never invent missing debits or observations.

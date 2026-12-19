@@ -12,10 +12,13 @@ standalone `FailureKind` on local failure. The category and the operation-level 
 caller-signed CSR parsing are available locally. Use `select_profile` on a directory observation to
 bind an explicit name. The [account operations](../../dev/certwright/src/account/operations.rs)
 expose lookup, explicit registration, refresh and contact changes through the private
-[signed executor](05-crypto-jose.md#implementation-boundary). Local operations include
-`resume_account` and an [account record](10-recovery.md#resume-v1) codec. The
-[appendix](api-contract.rs) and operation table also describe future APIs. Public operations for
-orders, authorization, issuance, renewal and revocation remain open.
+[signed executor](05-crypto-jose.md#implementation-boundary).
+[Order operations](../../dev/certwright/src/order/operations.rs) use that executor for creation,
+reads and submission of a caller-signed CSR. The same client exposes
+[DNS-01](../../dev/certwright/src/validation/operations.rs),
+[read-only listing](../../dev/certwright/src/listing/operations.rs) and
+[ordinary primary download](../../dev/certwright/src/certificate.rs). Local operations include
+`resume_account`, `dns01` and the [account and issuance projections](10-recovery.md#resume-v1).
 
 For the current contracts, see the [observer](../../dev/certwright/src/exchange/authority.rs) and
 [transport](../../dev/certwright/src/transport.rs). The observer issues one allocation per request.
@@ -72,6 +75,11 @@ change requires explicit restore.
 
 ## 2.2 Operations
 
+The table includes planned `read_account_for_revocation`, `download_alternate`,
+`AriIdentifier::from_leaf_der`, `renewal_info` and `revoke`. The current `new_order` accepts DNS
+names and an optional selected profile. Replacement linkage belongs to a later stage. The current
+`download` yields an unverified primary. It never follows a link.
+
 Every ACME operation returns an owned [observed result or failure](03-semantics.md). The common
 context is omitted below. The standalone `AriIdentifier::from_leaf_der` constructor is pure. Its
 type is shown as `FromLeafDer` in the appendix. It requires neither a client nor an operation
@@ -112,7 +120,7 @@ separate evidence. It cannot be passed to `resume_account` or `read_account`. Re
 original-key lookup. The synchronous local `resume_account` checks the signer and reference against
 the client policy before any discovery. It returns an unconfirmed binding without spending a
 request. An active restored account must complete `read_account` before other account-bound
-requests. For a retired issuer, use the
+requests. A retired issuer requires the planned
 [revocation-only refresh](09-renewal-revocation.md#93-revocation). Neither path accepts a
 provisional account Location. This conservative extra read checks status and binding before a saved
 resource becomes a signing target. Reuse the confirmed view across polls within one process and
@@ -135,8 +143,11 @@ operation ID to look up that same key with the comparison-only location. A compl
 permits the application to call `record_confirmation`. It then projects an account record, rechecks
 it against independent coordinates and performs a separately admitted read. The
 [contact tests](../../dev/certwright/tests/accounts/contacts.rs) show the difference between
-explicit clearing, a missing echo and a changed echo. The remaining walkthroughs describe the
-intended issuance interfaces.
+explicit clearing, a missing echo and a changed echo. The
+[package consumer](../../dev/scripts/provider_consumer/issuance.rs) uses the issuance API without a
+network. Its [checkpoint checks](../../dev/scripts/provider_consumer/checkpoints.rs) exercise
+account, resource, listing and collection recovery inputs. The following walkthroughs also cover
+caller obligations and planned lifecycle work.
 
 **One-shot program.** Supply explicit roots, an in-memory observer and a registry that excludes the
 account key from certificate requests. Use only a fresh isolated inventory. The volatile observer
@@ -152,7 +163,8 @@ that intent as a new script invocation.
 2. Call `new_order` with the confirmed account and names. On success retain the snapshot and
    Location before any authorization read. For pending skip to step 4, for ready to step 5. Stop on
    terminal or inconsistent state.
-3. On failure inspect the [typed branches](api-contract.rs) in `classify_creation`. Quarantine a
+3. On failure call [`Failure::creation_action`](../../dev/certwright/src/order/reference.rs). The
+   [appendix](api-contract.rs) shows how a caller could handle the branches. Quarantine a
    [confirmed conflict](03-semantics.md#32-result-contract) regardless of the mutation's certainty.
    A truncated 201 can carry a provisional Location. Preserve the evidence and admit a separate
    `read_order` through the original account before DNS work. Without a trusted Location, stop and
@@ -161,12 +173,14 @@ that intent as a new script invocation.
    authority for another order.
 4. For a pending order, reuse valid authorizations. For each required
    [DNS-01 challenge](07-orders-dns01.md), publish the TXT value independently, confirm propagation
-   and approve acknowledgment. Read the authorization and order within a deadline. Keep the TXT
-   value during validation retries and remove only that value when validation ends. Stop on failure
-   or unknown status.
+   and pass the exact observed owner and value to `Dns01Material::approve`. Consume that approval
+   with `acknowledge`. Read the authorization and order within a deadline. Keep the TXT value during
+   validation retries and remove only that value when validation ends. Stop on failure or unknown
+   status.
 5. For a ready order, sign a certificate signing request (CSR) with the separate leaf key. Check its
-   signature, names and key ownership before calling [`finalize_csr`](05-crypto-jose.md). Read a
-   processing order until valid within the remaining budget.
+   signature, names and key ownership before calling [`finalize_csr`](05-crypto-jose.md) with the
+   result of `OrderSnapshot::ready`. Read a processing order within the remaining budget. A fresh
+   ready view cannot remove an unresolved [submission fence](10-recovery.md#finalization-record).
 6. [Download](08-certificates.md) the unverified chain and independently check identity, key,
    validity, usage and trust before deployment.
 
@@ -192,7 +206,7 @@ return control when a delay exceeds the remaining budget.
 
 ## 2.4 Adapter shape
 
-The proposed call shape is `client.new_order(&op, &account, input).await` returning
+The call shape is `client.new_order(&op, &account, input).await` returning
 `Result<Observed<OrderSnapshot>, Failure>`. Both branches carry evidence. A short-lived account view
 borrows the confirmed account handle, signer and registry. A shared client accepts concurrent calls
 through a shared reference. Keep all mutable request context local.
@@ -258,6 +272,12 @@ signal or expired deadline priority over starting new I/O. Apply the
 [commit rules](04-transport.md#41-one-permit-one-exchange) once an evidence write starts. Blocking
 storage belongs behind the caller's async adapter.
 
+An account-only observer defaults to `supports_issuance() == false`. Explicitly opt in only after
+implementing [the issuance transactions](16-decisions.md#1616-issuance-authority). Check the signed
+action with `Plan::issuance`. A nonce child carries its own actual method, purpose and attempt, plus
+`AttemptOrigin::NonceFor`. It inherits the applicable `listing()` or `download()` budget and
+resource expiry. It cannot consume the parent's pin or grant submission rights.
+
 `ExclusionWitness` is a crate-owned value shared by Registry and Observer. Its private fields carry
 the journal and registry namespaces, opaque pin identifier and
 [exact binding](05-crypto-jose.md#55-reservation-lifetime). Adapters construct it through a checked
@@ -277,6 +297,7 @@ illustrates the same requirement with two explicit variants. Reject mismatches. 
 sanitized receipt from the bounded head. A caller adapter gets checked access to plan and dispatch
 fields and can create permits, receipts and proofs only for the corresponding journal, attempt and
 scope. Compare the returned [allocation and proof bindings](05-crypto-jose.md#pin-state-transitions)
-on every pinned attempt. Dispatch success records the byte allowance even if no head arrives.
-Settlement returns a release proof only for a proven terminal attempt. A cost settlement alone
+on every pinned attempt. Dispatch success records the byte allowance even if no head arrives. The
+wrapper constructs the pin release proof after it verifies an unsent fence or an acknowledged
+terminal settlement. The observer returns `()` on successful settlement. Accounting for bytes alone
 cannot release an unresolved key pin.
