@@ -363,10 +363,23 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         payload: &[u8],
         decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
-        let _slot = match self.slot(&permit).await {
+        let slot = match self.slot(&permit).await {
             Ok(slot) => slot,
             Err(reason) => return Err(self.close(attempt, reason).await),
         };
+        self.emit(slot, permit, attempt, payload, decode).await
+    }
+
+    // The slot and the permit are consumed together. Signing can recheck authorization
+    // after queueing without adding a second path to transport or settlement.
+    async fn emit<R: Send>(
+        &self,
+        _slot: Slot<'_>,
+        permit: Permit<'_>,
+        attempt: &mut Attempt,
+        payload: &[u8],
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
+    ) -> Result<R, FailureKind> {
         // Drop this marker before the slot. A woken waiter must already see any abandoned
         // volatile dispatch, even if its waker immediately polls on this thread.
         let live = Arc::new(());
