@@ -9,10 +9,12 @@ use super::{
 };
 
 use Event::{Acknowledged, Before, Committed};
-use Transaction::{Admit, Allocate, BodyLimit, Close, Dispatch, Headers, Refusal, Settle};
+use Transaction::{
+    Admit, Allocate, BodyLimit, Close, Dispatch, Headers, Refusal, Rejected, Settle,
+};
 
-const COMMITS: [Transaction; 8] = [
-    Allocate, Admit, Close, Dispatch, Headers, Refusal, BodyLimit, Settle,
+const COMMITS: [Transaction; 9] = [
+    Allocate, Admit, Close, Dispatch, Headers, Refusal, BodyLimit, Rejected, Settle,
 ];
 
 fn script_for(tx: Transaction) -> Script {
@@ -23,6 +25,10 @@ fn script_for(tx: Transaction) -> Script {
         },
         Refusal => Script {
             reply: Reply::REFUSED,
+            ..Script::default()
+        },
+        Rejected => Script {
+            reply: super::responses::REJECTED,
             ..Script::default()
         },
         BodyLimit => Script {
@@ -89,8 +95,8 @@ fn hard_drop_at_each_commit_keeps_exactly_the_committed_prefix() {
                 usize::from(cut == Committed(tx))
             );
             assert_eq!(f.control.count(Acknowledged(tx)), 0);
-            let debited =
-                matches!(tx, Headers | Refusal | BodyLimit | Settle) || cut == Committed(Dispatch);
+            let debited = matches!(tx, Headers | Refusal | BodyLimit | Rejected | Settle)
+                || cut == Committed(Dispatch);
             assert_eq!(f.control.count(Event::Debit), usize::from(debited));
             if tx == Dispatch {
                 assert_eq!(f.control.count(Event::Start), 0);
@@ -145,6 +151,7 @@ fn each_commit_has_its_own_timeout_and_observer_failure_wins_over_a_stop() {
                 let effect = match tx {
                     Allocate | Admit | Close => Certainty::Unsent,
                     Dispatch | Headers | Refusal | BodyLimit => Certainty::Unknown,
+                    Rejected => Certainty::Rejected,
                     Settle => Certainty::Confirmed,
                 };
                 assert_eq!(failure.effect, effect);
@@ -155,9 +162,19 @@ fn each_commit_has_its_own_timeout_and_observer_failure_wins_over_a_stop() {
                     let a = failure.evidence.decisive_attempt().unwrap();
                     assert!(a.dispatched() && a.handed_off());
                     assert_eq!(a.settled, tx != Settle);
-                    assert_eq!(a.headers_recorded, matches!(tx, BodyLimit | Settle));
+                    assert_eq!(
+                        a.headers_recorded,
+                        matches!(tx, BodyLimit | Rejected | Settle)
+                    );
+                    assert_eq!(
+                        a.rejection.map(|r| r.acknowledged),
+                        (tx == Rejected).then_some(false)
+                    );
                     assert!(!a.body_limit_recorded);
-                    assert_eq!(a.body_bytes.is_some(), matches!(tx, BodyLimit | Settle));
+                    assert_eq!(
+                        a.body_bytes.is_some(),
+                        matches!(tx, BodyLimit | Rejected | Settle)
+                    );
                     assert_eq!(f.control.count(Before(Settle)), 1);
                     if tx == BodyLimit {
                         assert!(failure.problem.unwrap().is_rate_limited(403));
@@ -204,10 +221,15 @@ fn cooperative_stop_and_deadline_wait_for_the_active_transaction_only() {
                     Dispatch => (Stage::Dispatched, Certainty::Unsent),
                     Headers | Refusal => (Stage::Headers, Certainty::Unknown),
                     BodyLimit => (Stage::BodyComplete, Certainty::Unknown),
+                    Rejected => (Stage::BodyComplete, Certainty::Rejected),
                     Settle => (Stage::Validated, Certainty::Confirmed),
                 };
                 assert_eq!((failure.stage, failure.effect), (stage, effect));
                 assert_eq!(attempt.body_limit_recorded, tx == BodyLimit);
+                assert_eq!(
+                    attempt.rejection.map(|r| r.acknowledged),
+                    (tx == Rejected).then_some(true)
+                );
                 assert_eq!(
                     f.control.count(Event::Debit),
                     usize::from(attempt.dispatched())
@@ -226,7 +248,7 @@ fn cooperative_stop_and_deadline_wait_for_the_active_transaction_only() {
                 );
                 assert_eq!(
                     f.control.count(Event::Body),
-                    usize::from(matches!(tx, BodyLimit | Settle))
+                    usize::from(matches!(tx, BodyLimit | Rejected | Settle))
                 );
                 assert_eq!(attempt.settled, attempt.dispatched());
                 assert_eq!(

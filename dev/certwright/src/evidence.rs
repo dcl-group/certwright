@@ -34,6 +34,24 @@ impl fmt::Debug for OperationContext<'_> {
     }
 }
 
+/// A definitive refusal of one signed attempt, independent of any later attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Rejection {
+    /// HTTP 400 with a unique, matching top-level badNonce problem (RFC 8555 §6.5).
+    BadNonce,
+}
+
+/// A refusal validated by this process and the status of the observer transaction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct RejectionEvidence {
+    /// What the verified response established.
+    pub reason: Rejection,
+    /// True only after the observer confirmed this refusal independently of settlement.
+    pub acknowledged: bool,
+}
+
 /// The furthest facts established for one allocated exchange.
 ///
 /// Commit flags record acknowledged outcomes. A missing acknowledgment may mean the underlying
@@ -55,6 +73,8 @@ pub struct AttemptSummary {
     pub metadata: Option<Receipt>,
     /// Effect on the intended mutation. Always [`Certainty::NotApplicable`] on a directory read.
     pub effect: Certainty,
+    /// A definitive refusal, including on loss of its journal acknowledgment.
+    pub rejection: Option<RejectionEvidence>,
     /// The observer acknowledged the accepted or refused head.
     pub headers_recorded: bool,
     /// The observer acknowledged a top-level rate limit discovered in the body.
@@ -91,6 +111,7 @@ impl AttemptSummary {
             status: None,
             metadata: None,
             effect,
+            rejection: None,
             headers_recorded: false,
             body_limit_recorded: false,
             settled: false,

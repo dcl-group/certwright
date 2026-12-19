@@ -9,7 +9,7 @@ use std::{
 use crate::{
     AdapterError, AdapterResult, AttemptSummary, BodyLimits, Certainty, Client, Clock, Deadline,
     DirectoryData, Evidence, FailureKind, Method, Observed, OperationContext, Outcome, Problem,
-    Purpose, Receipt, Stage, Transport, protocol,
+    Purpose, Receipt, Rejection, RejectionEvidence, Stage, Transport, protocol,
     transport::{self, Opened, RequestSpec},
 };
 
@@ -445,10 +445,42 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             return Ok(value);
         }
 
-        let problem = protocol::problem(&bytes, &client.limits)?;
+        self.problem(attempt, at, &bytes).await
+    }
+
+    async fn problem<R>(
+        &self,
+        attempt: &mut Attempt,
+        at: Duration,
+        bytes: &[u8],
+    ) -> Result<R, FailureKind> {
+        let receipt = attempt
+            .summary
+            .metadata
+            .as_ref()
+            .ok_or(FailureKind::InvalidResponse)?;
+        let status = receipt.status();
+        let problem = protocol::problem(bytes, &self.client.limits)?;
         let rate_limited = problem.is_rate_limited(status);
+        // RFC 8555 sections 6.2 and 6.5. Every POST in this client is signed. A problem in an
+        // unsigned exchange, subproblem or conflicting body cannot prove rejection.
+        let rejected = self.plan.method() == Method::Post
+            && status == 400
+            && problem.status_matches(status)
+            && problem.problem_type() == "urn:ietf:params:acme:error:badNonce";
         attempt.problem = Some(problem);
-        if rate_limited {
+        if rejected {
+            let evidence = attempt.summary.rejection.insert(RejectionEvidence {
+                reason: Rejection::BadNonce,
+                acknowledged: false,
+            });
+            if attempt.summary.effect == Certainty::Unknown {
+                attempt.summary.effect = Certainty::Rejected;
+            }
+            self.observe(ObservationKind::Rejected(evidence.reason), receipt, at)
+                .await?;
+            evidence.acknowledged = true;
+        } else if rate_limited {
             self.observe(ObservationKind::BodyLimit, receipt, at)
                 .await?;
             attempt.summary.body_limit_recorded = true;

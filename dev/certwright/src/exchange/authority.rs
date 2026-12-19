@@ -10,7 +10,7 @@ use std::{
 use crate::{
     AdapterError, AdapterResult, AttemptId, AttemptSummary, CancelSignal, Clock, CorrelationToken,
     Deadline, DeadlineError, Deferral, FailureKind, JournalId, Method, OperationContext,
-    OperationId, Purpose, Receipt, Scope, Target, clock::Time,
+    OperationId, Purpose, Receipt, Rejection, Scope, Target, clock::Time,
 };
 
 // Never format a callback's target, correlation token, identity or scheduling policy.
@@ -22,6 +22,16 @@ macro_rules! redacted {
             }
         }
     };
+}
+
+/// How long a successfully acknowledged transaction survives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Durability {
+    /// Process-local only. Automatic retry is disabled.
+    Volatile,
+    /// Survives process loss. All workers share the same authoritative ledger.
+    Durable,
 }
 
 /// Caller-owned authorization, accounting and recovery journal for a single client.
@@ -38,6 +48,15 @@ macro_rules! redacted {
 pub trait Observer: Send + Sync {
     /// Returns the stable namespace of this journal without I/O.
     fn namespace(&self) -> JournalId;
+
+    /// Declare a stable recovery guarantee without I/O.
+    ///
+    /// Opt in only if every successful callback commits to an authenticated, persistent
+    /// journal before replying. A durable observer must record each rejection separately
+    /// from cost settlement. An uncertain callback never authorizes an automatic retry.
+    fn durability(&self) -> Durability {
+        Durability::Volatile
+    }
 
     /// Reserve a fresh, never reused attempt ID in this namespace without spending HTTP credit.
     ///
@@ -86,7 +105,9 @@ pub trait Observer: Send + Sync {
 
     /// Commit an observed fact. On either kind of head, apply holds for 429 and 503. On
     /// [`ObservationKind::BodyLimit`], merge the hold even for another status. Never shorten a
-    /// hold. Block unusable advice or use a positive caller-supplied fallback.
+    /// hold. Block unusable advice or use a positive caller-supplied fallback. Commit a
+    /// definitive [rejection](ObservationKind::Rejected) even without a replacement nonce.
+    /// Never record the raw nonce or launch a retry from this callback.
     ///
     /// # Errors
     ///
@@ -562,6 +583,8 @@ pub enum ObservationKind {
     FramingRefused,
     /// A complete, matching, top-level rate limit problem. Merge the original head's advice.
     BodyLimit,
+    /// A complete, definitive refusal of this signed attempt. No replay authority.
+    Rejected(Rejection),
 }
 
 /// Bounded facts about one recorded dispatch. No response body or raw headers are exposed.

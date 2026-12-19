@@ -110,3 +110,5 @@
   PKCS #10, DNS names, external key IDs and nonce handling.
 - Separated admission from HTTP slot ownership. Retained Replay-Nonce and Cache-Control occurrences
   for validation and added wiping storage for request, field and response bytes.
+- Recorded definitive HTTP 400 badNonce rejections independently of settlement. Added a volatile
+  default for observer durability and separate evidence of the acknowledgment.

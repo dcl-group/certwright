@@ -51,6 +51,7 @@ enum Transaction {
     Headers,
     Refusal,
     BodyLimit,
+    Rejected,
     Settle,
 }
 
@@ -386,13 +387,18 @@ impl Observer for Store {
             (ObservationKind::Headers, Receipt::Headers(_)) => Transaction::Headers,
             (ObservationKind::FramingRefused, Receipt::FramingRefused(_)) => Transaction::Refusal,
             (ObservationKind::BodyLimit, Receipt::Headers(_)) => Transaction::BodyLimit,
+            (ObservationKind::Rejected(crate::Rejection::BadNonce), Receipt::Headers(_)) => {
+                assert_eq!(head.status(), 400);
+                assert_eq!(self.0.count(Event::Before(Transaction::Settle)), 0);
+                Transaction::Rejected
+            }
             _ => panic!("event and receipt disagree"),
         };
         assert_eq!(head.status(), self.0.script.reply.status);
         assert_eq!(self.0.utc_reads.load(SeqCst), 1);
         assert_eq!(
             self.0.count(Event::Body),
-            usize::from(tx == Transaction::BodyLimit)
+            usize::from(matches!(tx, Transaction::BodyLimit | Transaction::Rejected))
         );
         self.0.at(Event::Before(tx)).await?;
         if matches!(head.status(), 429 | 503) || tx == Transaction::BodyLimit {

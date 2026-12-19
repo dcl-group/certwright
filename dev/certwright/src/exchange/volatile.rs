@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     AdapterError, AdapterResult, AttemptId, Deadline, Deferral, FailureKind, JournalId, Method,
-    OperationId, Purpose, Scope, Stage,
+    OperationId, Purpose, Rejection, Scope, Stage,
 };
 
 use super::{
@@ -73,6 +73,7 @@ struct Entry {
     grant: Option<usize>,
     head: Option<(ObservationKind, u16)>,
     body_hold: bool,
+    rejection: Option<Rejection>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -190,6 +191,7 @@ impl VolatileObserver {
                 grant: None,
                 head: None,
                 body_hold: false,
+                rejection: None,
             },
         );
         Ok(request.allocated(id))
@@ -277,6 +279,13 @@ impl VolatileObserver {
             ObservationKind::BodyLimit if row.head == Some((ObservationKind::Headers, status)) => {
                 row.body_hold = true;
             }
+            ObservationKind::Rejected(reason)
+                if event.plan().method() == Method::Post
+                    && row.head == Some((ObservationKind::Headers, status))
+                    && row.rejection.is_none() =>
+            {
+                row.rejection = Some(reason);
+            }
             kind @ (ObservationKind::Headers | ObservationKind::FramingRefused)
                 if row.head.is_none() =>
             {
@@ -312,6 +321,7 @@ impl VolatileObserver {
             || settlement.may_have_lost_hold()
             || attempt.status != row.head.map(|(_, status)| status)
             || attempt.body_limit_recorded != row.body_hold
+            || attempt.rejection.map(|r| r.reason) != row.rejection
         {
             ledger.hold = Hold::Blocked;
         }

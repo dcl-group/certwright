@@ -145,7 +145,9 @@ fn body_limit_acknowledgment_precedes_settlement_and_return() {
 #[test]
 fn bad_nonce_subproblems_conflicts_and_malformed_json_do_not_authorize_actions() {
     for (bytes, kind) in [
-        (br#"{"type":"urn:ietf:params:acme:error:badNonce"}"#.as_slice(), FailureKind::Acme),
+        (br#"{"type":"urn:ietf:params:acme:error:badNonce","status":403}"#.as_slice(), FailureKind::Acme),
+        (br#"{"type":"urn:x","subproblems":[{"type":"urn:ietf:params:acme:error:badNonce"}]}"#, FailureKind::Acme),
+        (br#"{"type":"urn:ietf:params:acme:error:badNonce","t\u0079pe":"urn:x"}"#, FailureKind::InvalidResponse),
         (br#"{"type":"urn:x","subproblems":[{"type":"urn:ietf:params:acme:error:rateLimited"}]}"#, FailureKind::Acme),
         (br#"{"type":"urn:ietf:params:acme:error:rateLimited","status":403}"#, FailureKind::Acme),
         (br#"{"type":"urn:ietf:params:acme:error:rateLimited","t\u0079pe":"urn:x"}"#, FailureKind::InvalidResponse),
@@ -481,6 +483,97 @@ fn neither_an_immediate_error_nor_a_partial_write_proves_no_handoff() {
             usize::from(point == Event::Write)
         );
         assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        f.idle();
+    }
+}
+
+// RFC 8555 §6.5. This fixture simulates a signed POST. The wire signature is covered separately.
+pub(super) const REJECTED: Reply = Reply {
+    status: 400,
+    bytes: br#"{"type":"urn:ietf:params:acme:error:badNonce"}"#,
+    ..Reply::PROBLEM
+};
+
+#[test]
+fn the_rejection_is_a_fact_before_settlement_even_without_a_replacement() {
+    for reply in [
+        REJECTED,
+        Reply {
+            bytes: br#"{"type":"urn:ietf:params:acme:error:bad\u004eonce","status":400}"#,
+            ..REJECTED
+        },
+    ] {
+        let f = Fixture::new(Script {
+            reply,
+            ..Script::default()
+        });
+        let failure = drive(f.run(Method::Post)).unwrap_err();
+        assert_eq!(failure.effect, Certainty::Rejected);
+        let reason = failure
+            .evidence
+            .decisive_attempt()
+            .unwrap()
+            .rejection
+            .unwrap();
+        assert_eq!(reason.reason, crate::Rejection::BadNonce);
+        assert!(reason.acknowledged);
+        assert_eq!(f.control.count(Acknowledged(Transaction::Rejected)), 1);
+        assert_eq!(failure.kind, FailureKind::Acme);
+        assert_eq!(f.control.count(Event::Write), 1);
+        assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        f.idle();
+    }
+}
+
+#[test]
+fn only_an_exact_http_400_on_a_signed_attempt_can_reject_a_nonce() {
+    for (method, status) in [
+        (Method::Post, 401),
+        (Method::Post, 403),
+        (Method::Post, 500),
+        (Method::Get, 400),
+    ] {
+        let f = Fixture::new(Script {
+            reply: Reply { status, ..REJECTED },
+            ..Script::default()
+        });
+        let failure = drive(f.run(method)).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Acme);
+        assert_eq!(
+            failure.effect,
+            if method == Method::Post {
+                Certainty::Unknown
+            } else {
+                Certainty::NotApplicable
+            }
+        );
+        assert_eq!(f.control.count(Event::Write), 1);
+        f.idle();
+    }
+}
+
+#[test]
+fn a_delivered_rejection_survives_a_stop_expiry_or_lost_settlement() {
+    for (stop, expiry, fail, kind) in [
+        (Some(Event::Delivered), None, None, FailureKind::Cancelled),
+        (None, Some(super::EXCHANGE), None, FailureKind::Deadline),
+        (None, None, Some(Committed(Settle)), FailureKind::Observer),
+    ] {
+        let f = Fixture::new(Script {
+            reply: REJECTED,
+            stop,
+            delivery_time: expiry,
+            fail,
+            ..Script::default()
+        });
+        let failure = drive(f.run(Method::Post)).unwrap_err();
+        assert_eq!(failure.effect, Certainty::Rejected);
+        assert_eq!(failure.kind, kind);
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert!(attempt.rejection.unwrap().acknowledged);
+        assert_eq!(attempt.settled, fail.is_none());
+        assert_eq!(f.control.count(Event::Write), 1);
+        assert_eq!(f.control.count(Before(Settle)), 1);
         f.idle();
     }
 }

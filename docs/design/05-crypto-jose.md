@@ -91,6 +91,13 @@ nonce. Discard it on any failed prerequisite. Never substitute a nonce fetch or 
 the [finalization retry transition](10-recovery.md#closing-a-finalization-retry) to reserve or close
 the successor. All other settlements pass `FinalizeRetry::NoReservation`.
 
+The observer defaults to `Durability::Volatile`. A durable implementation must explicitly opt in. A
+complete signed badNonce refusal produces an `ObservationKind::Rejected` event, independent of its
+replacement field. `AttemptSummary::rejection` keeps the reason and the acknowledgment flag even if
+a simultaneous stop or lost callback prevents further work. A pure read retains
+`Certainty::NotApplicable`. A mutation retains `Certainty::Rejected`. Only a separate, successful
+settlement can finish accounting.
+
 Only a durable observer can authorize automatic retries. A volatile observer returns the first
 rejection and discards the replacement. For a durable observer the ceiling per operation is one
 initial signed POST plus at most five signed retries (six total). This ceiling is independent of the
