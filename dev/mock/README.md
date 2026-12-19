@@ -40,10 +40,11 @@ its attempt count with `peer.shutdown()?.requests`. A server write does not prov
   Other modes disable it. The comparison cache holds up to eight sessions for that instance. No mode
   accepts early data. The event records `sni_present` and `resumed` without retaining names or
   tickets.
-- A step can match exact headers, SNI and body bytes, trigger one synthetic effect or break the
-  connection at a barrier. The server independently decodes requests and writes raw responses. The
-  supplied status and purpose are local scenario labels. No server routine validates an ACME
-  signature, issues a certificate or interprets a response for the client.
+- A step can match exact decoded header values and body bytes. It compares DNS server names without
+  regard to ASCII case. It can trigger one synthetic effect or break the connection at a barrier.
+  The server independently decodes requests and writes raw responses. The supplied status and
+  purpose are local scenario labels. No server routine validates an ACME signature, issues a
+  certificate or interprets a response for the client.
 - The mock refuses both an `Upgrade` field and an `upgrade` token in any `Connection` list. It
   accepts at most one fixed-length request. Surplus plaintext present when the request completes
   makes that request invalid. The mock checks the current buffer and polls once for one more byte.

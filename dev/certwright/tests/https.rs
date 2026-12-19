@@ -721,7 +721,7 @@ fn serialized_bytes_limit_tiny_chunks_independently_of_decoded_bytes() {
 }
 
 #[test]
-fn authenticated_tls_end_completes_a_close_delimited_body_before_tcp_fin() {
+fn a_close_delimited_body_requires_an_authenticated_tls_end() {
     // RFC 9112 §§6.3 and 9.8. An authenticated TLS end completes this
     // representation, even though the peer does not send a TCP FIN first.
     let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n";
@@ -734,10 +734,24 @@ fn authenticated_tls_end_completes_a_close_delimited_body_before_tcp_fin() {
             result.evidence.decisive_attempt().unwrap().body_bytes,
             Some(body.len())
         );
+        // Same complete representation. Losing the alert must prevent acceptance
+        // even when the status, headers and every application byte arrived.
+        let failed = exchange(&peer, script(&peer, head, &body).abrupt(), limits()).unwrap_err();
+        assert_eq!(failed.kind, FailureKind::InvalidResponse);
+        let attempt = failed.evidence.decisive_attempt().unwrap();
+        assert!(attempt.headers_recorded && attempt.settled);
+        assert_eq!(attempt.status, Some(200));
+        assert!(matches!(attempt.metadata, Some(Receipt::Headers(_))));
+        assert_eq!(attempt.body_bytes, None);
         let journal = peer.shutdown().unwrap();
-        assert_eq!((journal.requests, journal.connections), (1, 1));
+        assert_eq!((journal.requests, journal.connections), (2, 2));
         assert_eq!(journal.events[0].outcome, PeerOutcome::ClientClosed);
-        assert_eq!(journal.events[0].body_bytes, body.len());
+        assert_eq!(journal.events[1].outcome, PeerOutcome::Abrupt);
+        for event in &journal.events {
+            assert_eq!(event.tls, Some(version));
+            assert_eq!(event.response_bytes, head.len() + body.len());
+            assert_eq!(event.body_bytes, body.len());
+        }
     }
 }
 

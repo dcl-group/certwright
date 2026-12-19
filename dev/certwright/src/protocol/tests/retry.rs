@@ -159,6 +159,7 @@ fn the_rolling_year_can_exceed_the_resume_grammar_without_being_malformed() {
     // One second later in the field selects year 9900. Moving the observation
     // back to 9949 places the inclusive boundary in year 9999.
     let older = after(observed, "Monday, 01-Jan-00 00:00:01 GMT");
+    assert_eq!(older.retry_date(), Some(at(250_246_627_201)));
     assert_eq!(older.delay(), Some(Duration::ZERO));
     let last = after(at(251_792_928_000), "Friday, 01-Jan-99 00:00:00 GMT");
     assert_eq!(last.retry_date(), Some(at(253_370_764_800)));

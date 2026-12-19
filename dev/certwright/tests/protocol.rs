@@ -180,6 +180,7 @@ fn observed_at(text: &str) -> SystemTime {
     let seconds = match text {
         "2026-12-18T00:00:00Z" => 1_797_552_000,
         "2024-02-29T12:30:00Z" => 1_709_209_800,
+        "9950-01-01T00:00:00Z" => 251_824_464_000,
         _ => panic!("missing independent clock input"),
     };
     UNIX_EPOCH
@@ -193,7 +194,14 @@ fn retry_vectors_agree_for_accepted_and_locally_refused_heads() {
     let data = vectors();
     let cases = data["retry"].as_array().unwrap();
     assert_eq!(cases.len(), 23);
-    for case in cases {
+    // RFC 9110 §5.6.7 and design §4.4. The inclusive fiftieth anniversary
+    // is valid but falls outside the supported UTC range on either path.
+    let boundary = serde_json::json!({
+        "observed": "9950-01-01T00:00:00Z",
+        "fields": ["Saturday, 01-Jan-00 00:00:00 GMT"],
+        "result": "overflow"
+    });
+    for case in cases.iter().chain([&boundary]) {
         let observed = observed_at(
             case.get("observed")
                 .unwrap_or(&data["observed"])

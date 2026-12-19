@@ -222,8 +222,8 @@ impl MockServer {
 
     /// The public DER trust anchor for this instance alone.
     ///
-    /// The leaf covers `localhost` and `127.0.0.1`. Pin the connection to
-    /// [`Self::addr`] and supply only this root for a positive trust test.
+    /// The leaf covers `localhost` and the bound loopback IP (`127.0.0.1` or `::1`).
+    /// Pin the connection to [`Self::addr`] and supply only this root for a positive trust test.
     #[must_use]
     pub fn root_der(&self) -> &[u8] {
         &self.root
