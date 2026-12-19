@@ -72,8 +72,12 @@ impl Observer for Journal {
 
     async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
         let purpose = request.plan().purpose();
-        let pause =
-            !self.0.pause_in_retry || matches!(request.plan().origin(), AttemptOrigin::RetryOf(_));
+        let pause = self
+            .0
+            .pause_operation
+            .is_none_or(|id| request.plan().operation() == id)
+            && (!self.0.pause_in_retry
+                || matches!(request.plan().origin(), AttemptOrigin::RetryOf(_)));
         if pause && self.0.pause_dispatch == Some((purpose, super::StopAt::BeforeRecord)) {
             self.0.control.wait_for_release().await;
         }

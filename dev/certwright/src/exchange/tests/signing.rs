@@ -103,6 +103,7 @@ struct Log {
     pause_after: Option<Mark>,
     pause_signed_observation: Option<Mark>,
     pause_dispatch: Option<(Purpose, StopAt)>,
+    pause_operation: Option<OperationId>,
     disk: Option<recovery::Disk>,
 }
 

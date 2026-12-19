@@ -321,21 +321,28 @@ fn an_already_issued_discovery_cannot_supply_a_new_operator_receipt() {
 fn resolving_a_concurrent_challenge_does_not_restore_an_old_permit() {
     use super::{OPERATION, SECOND};
     use crate::{Account, AccountReference, AccountRole, ContactUpdate, Limits, Target};
-    for cut in [StopAt::BeforeRecord, StopAt::AfterRecord] {
+    for (cut, purpose) in [
+        (StopAt::BeforeRecord, Purpose::UpdateContacts),
+        (StopAt::AfterRecord, Purpose::UpdateContacts),
+        (StopAt::BeforeRecord, Purpose::NewNonce),
+        (StopAt::AfterRecord, Purpose::NewNonce),
+    ] {
+        let warm = purpose == Purpose::UpdateContacts;
         let limits = Limits::new(SECOND, OPERATION).unwrap();
         let url = Target::parse("https://ca.example/id", &limits).unwrap();
         let h = setup(
             Log {
                 external_role: Some(Ok(AccountRole::Active(url.clone()))),
                 concurrency: Some(2),
-                pause_dispatch: Some((Purpose::UpdateContacts, cut)),
+                pause_dispatch: Some((purpose, cut)),
+                pause_operation: Some(crate::OperationId::new([3; 16]).unwrap()),
                 ..Log::default()
             },
             vec![
                 Reply::head(200, Some("AA")),
                 Reply {
                     bytes: br#"{"status":"valid"}"#,
-                    ..Reply::success("AA", Some("AQ"))
+                    ..Reply::success("AA", warm.then_some("AQ"))
                 },
                 Reply::head(200, Some("Ag")),
                 Reply {
@@ -366,7 +373,7 @@ fn resolving_a_concurrent_challenge_does_not_restore_an_old_permit() {
             ContactUpdate::clear(h.client.scope())
         ));
         assert!(poll(update.as_mut()).is_pending());
-        assert_eq!(h.log.count(Mark::Sign), 2);
+        assert_eq!(h.log.count(Mark::Sign), 1 + usize::from(warm));
         let failed = drive(h.client.read_account(&op(&h, &tag, 4), &readable)).unwrap_err();
         let action = failed.evidence.operator_action().unwrap();
         let published = h.client.install_fixture(DIRECTORY).unwrap();
@@ -381,6 +388,8 @@ fn resolving_a_concurrent_challenge_does_not_restore_an_old_permit() {
         let stopped = drive(update).unwrap_err();
         let row = stopped.evidence.decisive_attempt().unwrap();
         let charged = cut == StopAt::AfterRecord;
+        assert_eq!(row.purpose, purpose);
+        assert_eq!(row.parent.is_some(), !warm);
         assert_eq!(stopped.kind, FailureKind::BindingMismatch);
         assert_eq!(stopped.effect, Certainty::Unsent);
         assert_eq!(row.dispatched(), charged);
