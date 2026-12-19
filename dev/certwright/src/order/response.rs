@@ -79,6 +79,30 @@ impl IssuanceEvidence {
 }
 
 impl IssuePlan {
+    // Design §§3.2 and 7.1. A definitive difference in either authenticated
+    // source outweighs a missing echo or a routing refusal in the same response.
+    fn prior_conflict(
+        &self,
+        supplied: &OrderReference,
+        details: &super::OrderDetails,
+    ) -> Option<BindingConflict> {
+        let mut result = None;
+        for known in [self.read_basis.as_ref(), Some(supplied)]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(prior) = known.details()
+                && let Err(conflict) = prior.compare(details)
+            {
+                if conflict == BindingConflict::Confirmed {
+                    return Some(conflict);
+                }
+                result = Some(conflict);
+            }
+        }
+        result
+    }
+
     pub(crate) fn created_location(
         &self,
         operation: OperationId,
@@ -163,9 +187,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         // establish predecessor authority (RFC 9773 §5 and design §9.2).
         // A missing echo or a newly forbidden routing target must not conceal a
         // complete, contradictory immutable binding (design §§7.1 and 10.3).
-        if let Some(saved) = known.details()
-            && let Err(conflict) = saved.compare(&details)
-        {
+        if let Some(conflict) = plan.prior_conflict(&known, &details) {
             return Err(refuse(facts, conflict));
         }
         if replaces.is_some() {

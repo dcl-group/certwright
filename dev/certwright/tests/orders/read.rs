@@ -500,3 +500,71 @@ fn older_statuses_cannot_reopen_an_issued_failed_or_processing_order() {
         });
     }
 }
+
+// Design §§3.2 and 10.3. Reuse the original incomplete 201 reference after a good
+// read. A changed immutable target takes precedence over separate routing or echo errors.
+#[test]
+fn a_provisional_reference_does_not_hide_an_already_observed_immutable_target() {
+    for case in 0..4 {
+        both(8, &[3, 5], |p, account| {
+            let first = p.order("ready", ECHO);
+            p.nonce("Aw");
+            p.queue(
+                p.kid(NEW_ORDER, "Aw", super::PROFILED, &located(&first))
+                    .effect()
+                    .disconnect_at(certwright_mock::Barrier::AfterHead)
+                    .unwrap(),
+            );
+            let lost = p
+                .run(p.client.new_order(&p.op(), account, p.profiled()))
+                .unwrap_err();
+            let saved = lost.evidence.provisional_order.unwrap();
+            assert!(saved.details().is_none());
+            p.nonce("BA");
+            p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &first).nonce("BQ")));
+            let read = p
+                .run(p.client.read_order(&p.op(), account, &saved))
+                .unwrap();
+            assert!(read.value.ready().is_some());
+            let changed = match case {
+                0 => p.order("ready", "").replace(FINALIZE, "/different"),
+                1 => first.replace(&p.url(FINALIZE), "https://other.example/new"),
+                2 => p
+                    .order("ready", &format!(r#"{ECHO},"replaces":"unrequested""#))
+                    .replace(FINALIZE, "/different"),
+                _ => p
+                    .order("ready", "")
+                    .replace(super::WILDCARD, "/other-authorization"),
+            };
+            p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &changed)));
+            let failed = p
+                .run(p.client.read_order(&p.op(), account, &saved))
+                .unwrap_err();
+            assert_eq!(failed.kind, FailureKind::BindingMismatch);
+            assert_eq!(
+                failed.evidence.binding_conflict,
+                Some(BindingConflict::Confirmed)
+            );
+            assert!(read.value.ready().is_none());
+            let row = post(
+                &failed.evidence,
+                Purpose::ReadOrder,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(row.issuance.creation(), Some(saved.intent().creation()));
+            let before = p.identities();
+            for reference in [&saved, read.value.reference()] {
+                let denied = p
+                    .run(p.client.read_order(&p.op(), account, reference))
+                    .unwrap_err();
+                local(
+                    &denied,
+                    FailureKind::BindingMismatch,
+                    Certainty::NotApplicable,
+                );
+            }
+            assert_eq!(p.identities(), before);
+        });
+    }
+}

@@ -96,10 +96,12 @@ impl OrderBook {
         &self,
         known: &OrderReference,
         account: &AccountGuard,
-    ) -> Result<Guard, FailureKind> {
+    ) -> Result<(Guard, OrderReference), FailureKind> {
         let mut table = self.table()?;
         let row = table.entry(known)?;
-        Ok(self.guard(row, account))
+        // Keep the comparison fields and their permission from one observation.
+        // An older saved Location can lack the current immutable fields.
+        Ok((self.guard(row, account), row.known.clone()))
     }
 
     /// Retain the checked coordinates once. A competing later observation must be compared

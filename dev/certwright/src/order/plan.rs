@@ -98,6 +98,7 @@ pub(crate) struct IssuePlan {
     pub(crate) account: AccountReference,
     pub(crate) active: AccountGuard,
     pub(crate) guard: Option<Guard>,
+    pub(super) read_basis: Option<OrderReference>,
     pub(crate) expires: Option<SystemTime>,
 }
 
@@ -127,6 +128,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let active = self.confirmed_guard(op, account)?;
         let parent = account.state.as_unconfirmed().reference();
         let directory = account.identity.directory;
+        let mut read_basis = None;
         let (guard, expires) = match &action {
             Issuance::Create(input) => {
                 if input.names().len() > self.limits.identifiers() {
@@ -147,7 +149,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             }
             Issuance::ReadOrder(reference) => {
                 self.check_order(parent, reference)?;
-                (Some(self.orders.begin(reference, &active)?), None)
+                let (guard, previous) = self.orders.begin(reference, &active)?;
+                read_basis = Some(previous);
+                (Some(guard), None)
             }
             Issuance::ReadAuthorization(reference) => {
                 self.check_order(parent, reference.order().reference())?;
@@ -194,6 +198,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             account: parent.clone(),
             active,
             guard,
+            read_basis,
             expires,
         });
         plan.check(self.time.clock().utc())?;

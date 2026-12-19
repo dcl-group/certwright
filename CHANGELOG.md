@@ -244,7 +244,8 @@
   account-only observers decline issuance by default.
 - Preserved provisional order Locations on interrupted responses. Suspend stale permissions on
   conflicting order or challenge heads. Quarantine confirmed order conflicts separately from the
-  certainty of a write.
+  certainty of a write. Compare previously observed targets even when a read uses an older
+  provisional Location and another echo or route check also fails.
 - Added caller-authenticated v1 order, authorization, challenge, certificate, search and ordinary
   collection records. Cross-check ledger debits against recorded dispatches and reparse the exact
   original representation on restore.

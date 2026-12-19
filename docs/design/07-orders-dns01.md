@@ -30,7 +30,10 @@ pending and valid orders. A new 201 may start pending or ready. Unexpected proce
 before this intent supplied a CSR is an anomaly requiring reconciliation. Preserve terminal
 failures. Record the validated absolute finalize URL and authorization URL set at the first
 trustworthy read. Require exact stability on reread as a local anti-substitution rule. Quarantine
-changes before any CSR submission. See
+changes before any CSR submission. Capture the latest known fields and the local permission in one
+step when a read starts. Compare both these fields and the supplied reference before returning a
+weaker echo or route error. Retaining an earlier provisional Location cannot erase a complete
+observation. A newly forbidden target is never followed. See
 [RFC 8555 §7.1.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) and
 [§7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4).
 
