@@ -206,3 +206,33 @@ untyped signing function would bypass operation-specific controls. Adding a regu
 the unpublished mock would prevent an isolated client package. The temporary test has a maintenance
 cost because its module path and exact test inventory must follow the executor. Replace it with
 public operation tests when they cover the same grants, signatures, transport and recovery cases.
+
+## 16.8 Coordinating the volatile journal and registry
+
+Select one process-local journal for the lifetime of a fresh
+[isolated inventory](05-crypto-jose.md#55-reservation-lifetime). Supplying the claim alone left a
+gap between the last check and the debit. Confirmation or retirement in that gap could invalidate
+the use. Pass a shared `Arc<IsolatedRegistry>` to `VolatileObserver::for_account` and retain the
+same inventory for every operation. This changes the provisional constructor. Adapters using another
+inventory must coordinate the two stores themselves.
+
+The built-in journal takes a single time sample for each proposed debit. It tries the ledger and
+inventory locks in a fixed order. A busy lock discards the sample and yields to the executor.
+Blocking for either lock could preserve a stale decision. Calling a host clock or cancellation
+signal inside a critical section could instead reenter the journal. Both locks cover only short
+synchronous checks and the ledger update. No storage guard survives a wakeup or a return to the
+executor. The original commit timeout still applies.
+
+Check closed and changed attempt bindings before role conflicts. A caller then has an unambiguous
+signal to reconcile the old attempt, even if the role has changed. A fresh incompatible claim
+continues to return `KeyConflict`.
+
+## 16.9 Preserving the owner of a problem
+
+Keep a validated [problem](03-semantics.md#32-result-contract) on the HTTP attempt that received it.
+A single mutable problem on the operation could lose a nonce child's evidence when the parent failed
+cleanup. Reassigning it to the parent could suggest the CA rejected a mutation that was never sent.
+Share the decisive attempt's immutable problem through `Failure::problem`. Consumers that used
+`as_deref()` keep the same access pattern. Explicit ownership annotations must use `Arc<Problem>` in
+place of `Box<Problem>`. Consumers retaining the history must protect every attempt's problem,
+including on success.

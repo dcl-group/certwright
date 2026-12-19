@@ -359,8 +359,6 @@ impl Plan {
 // in-process hold deadlines, even if its first operation has long since expired.
 pub(super) trait PermitClock: Sync {
     fn cap_permit(&self, deadline: &Deadline, lifetime: Duration) -> AdapterResult<Deadline>;
-    fn check_permit(&self, deadline: &Deadline, stop: &dyn CancelSignal)
-    -> Result<(), FailureKind>;
     fn now_in(&self, domain: &Deadline) -> AdapterResult<Duration>;
 }
 
@@ -372,19 +370,9 @@ impl<C: Clock> PermitClock for Time<C> {
         })
     }
 
-    fn check_permit(
-        &self,
-        deadline: &Deadline,
-        stop: &dyn CancelSignal,
-    ) -> Result<(), FailureKind> {
-        self.check(deadline, stop)
-    }
-
     fn now_in(&self, domain: &Deadline) -> AdapterResult<Duration> {
-        match self.remaining(domain) {
-            Ok(_) | Err(DeadlineError::Expired) => Ok(self.clock().now()),
-            Err(_) => Err(AdapterError::PolicyDenied),
-        }
+        self.sample_in(domain)
+            .map_err(|_| AdapterError::PolicyDenied)
     }
 }
 
@@ -494,6 +482,19 @@ pub struct DispatchRequest<'a> {
 
 redacted!(DispatchRequest<'_>);
 
+// A single sample shared by the operation, permit, nonce and volatile hold checks.
+// Keep construction private. An observer cannot supply its own clock or stop state.
+pub(super) struct DispatchTime {
+    pub(super) now: Duration,
+    refusal: Option<FailureKind>,
+}
+
+impl DispatchTime {
+    pub(super) fn live(&self) -> bool {
+        self.refusal.is_none()
+    }
+}
+
 impl DispatchRequest<'_> {
     /// Compare the full binding against the active admission inside the dispatch transaction.
     #[must_use]
@@ -512,17 +513,40 @@ impl DispatchRequest<'_> {
     ///
     /// Call this inside the transaction, before recording the debit. The decision checks
     /// cancellation, permit expiration and signed nonce age before narrowing the allowance
-    /// to the plan's ceiling. A zero
-    /// grant for a request expecting a body yields an unsent budget refusal. Commit the chosen
-    /// branch before returning it, even if cancellation arrives after the decision.
+    /// to the plan's ceiling. A zero grant for a request expecting a body yields an unsent
+    /// budget refusal. Commit the chosen branch before returning it, even if a stop arrives
+    /// after the decision.
     #[must_use]
     pub fn record(self, allowance: usize) -> Dispatch {
+        let Ok(sample) = self.sample(self.plan().deadline()) else {
+            return self.deny();
+        };
+        self.record_at(allowance, &sample)
+    }
+
+    pub(super) fn sample(&self, domain: &Deadline) -> AdapterResult<DispatchTime> {
+        let cancelled = self.stop.is_cancelled();
+        let now = self.permit.request.time.now_in(domain)?;
+        let refusal = if cancelled {
+            Some(FailureKind::Cancelled)
+        } else if self.plan().deadline().reached(now) {
+            Some(FailureKind::Deadline)
+        } else if self.permit.expiry.reached(now) {
+            Some(FailureKind::PermitExpired)
+        } else {
+            self.input_nonce
+                .and_then(|validity| validity.check(now).err())
+        };
+        Ok(DispatchTime { now, refusal })
+    }
+
+    /// The built-in journal never waits for a lock with a live sample.
+    pub(super) fn record_at(self, allowance: usize, sample: &DispatchTime) -> Dispatch {
         let plan = self.plan();
         if plan.binding() != self.witness().map(ExclusionWitness::binding) {
             return Dispatch::unsent(plan, FailureKind::Registry);
         }
         let limit = allowance.min(plan.body_limit);
-        let time = self.permit.request.time;
         if plan
             .directory
             .as_ref()
@@ -530,26 +554,8 @@ impl DispatchRequest<'_> {
         {
             return Dispatch::unsent(plan, FailureKind::BindingMismatch);
         }
-        if let Err(error) = time.check_permit(plan.deadline(), self.stop) {
-            return Dispatch::unsent(plan, error);
-        }
-        if let Err(error) = time.check_permit(&self.permit.expiry, self.stop) {
-            let reason = if error == FailureKind::Deadline {
-                time.check_permit(plan.deadline(), self.stop)
-                    .err()
-                    .unwrap_or(FailureKind::PermitExpired)
-            } else {
-                error
-            };
+        if let Some(reason) = sample.refusal {
             return Dispatch::unsent(plan, reason);
-        }
-        if let Some(validity) = self.input_nonce {
-            let Ok(now) = time.now_in(plan.deadline()) else {
-                return Dispatch::unsent(plan, FailureKind::PolicyDenied);
-            };
-            if let Err(reason) = validity.check(now) {
-                return Dispatch::unsent(plan, reason);
-            }
         }
         if limit == 0 && plan.body_limit != 0 {
             return self.exhausted();

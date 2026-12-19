@@ -189,3 +189,104 @@ fn the_settled_head_cannot_authorize_a_get_with_a_stale_parent_witness() {
     assert_eq!(h.log.count(Mark::Sign), 0);
     assert_eq!(h.log.count(Mark::Release), 1);
 }
+
+// Design sections 4.1 and 5.2. Contend on either actual lock after signing while keeping
+// the commit timer live. A deferred poll cannot retain an earlier authorization.
+#[test]
+fn contention_discards_the_sample_before_debit() {
+    use super::{OPERATION, SECOND};
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering::SeqCst},
+            mpsc::sync_channel,
+        },
+        task::{Context, Wake, Waker},
+        thread,
+    };
+
+    struct Notification(AtomicBool);
+    impl Wake for Notification {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, SeqCst);
+        }
+    }
+
+    for journal in [true, false] {
+        for refresh in [true, false] {
+            let h = scenario(
+                Log {
+                    nonce_lifetime: Some(SECOND),
+                    commit_timeout: Some(OPERATION),
+                    ..Log::default()
+                },
+                vec![Reply::head(200, Some("AA")), Reply::success("AA", None)],
+                |log, registry| Pause {
+                    gate: Gate::Post(1),
+                    log,
+                    observer: VolatileObserver::for_account(registry).unwrap(),
+                },
+            );
+            let mut work = pin!(h.submit(
+                1,
+                2,
+                Access::Register {
+                    external: None,
+                    encode: &registration,
+                }
+            ));
+            assert!(super::super::poll(work.as_mut()).is_pending());
+            assert_eq!(h.log.count(Mark::Sign), 1);
+            let ledger = &h.client.observer.observer;
+            let inventory = &h.registry.isolated;
+            thread::scope(|scope| {
+                let (entered, locked) = sync_channel(0);
+                let (release, resume) = sync_channel(0);
+                let holder = scope.spawn(move || {
+                    let wait = || {
+                        entered.send(()).unwrap();
+                        // Bounds failure only. The channels determine the interleaving.
+                        resume.recv_timeout(SECOND * 5).unwrap();
+                    };
+                    if journal {
+                        ledger.hold_ledger_for_test(wait);
+                    } else {
+                        inventory.hold_inventory_for_test(wait);
+                    }
+                });
+                locked.recv_timeout(SECOND * 5).unwrap();
+                h.log.control.release();
+                let ready = Arc::new(Notification(AtomicBool::new(false)));
+                let waker = Waker::from(ready.clone());
+                let mut cx = Context::from_waker(&waker);
+                assert!(work.as_mut().poll(&mut cx).is_pending());
+                assert!(ready.0.load(SeqCst));
+                assert_eq!(h.log.count(Mark::Debit), 1);
+                if refresh {
+                    let changed = h.client.install_fixture(super::super::ENDPOINTS).unwrap();
+                    assert_eq!(h.directory.endpoint_revision(), changed.endpoint_revision());
+                } else {
+                    h.log.control.advance_to(SECOND);
+                }
+                release.send(()).unwrap();
+                holder.join().unwrap();
+            });
+            let failure = drive(work).unwrap_err();
+            let reason = if refresh {
+                FailureKind::BindingMismatch
+            } else {
+                FailureKind::InvalidResponse
+            };
+            assert_eq!((failure.kind, failure.effect), (reason, Certainty::Unsent));
+            let parent = failure.evidence.decisive_attempt().unwrap();
+            assert!(!parent.dispatched());
+            assert_eq!(
+                parent.pin.as_ref().unwrap().released,
+                Some(ReleaseKind::Fenced)
+            );
+            assert_eq!(h.log.count(Mark::Write), 0);
+            assert_eq!(h.log.count(Mark::Debit), 1);
+            assert_eq!(h.log.count(Mark::Settle), 1);
+            assert_eq!(h.log.count(Mark::Release), 1);
+        }
+    }
+}

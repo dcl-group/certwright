@@ -257,11 +257,14 @@ single transaction.
 
 The [in-memory journal](../../dev/certwright/src/exchange/volatile.rs) accepts one shared
 `Arc<IsolatedRegistry>` for its lifetime. Each registry accepts a single journal attachment. Select
-the same instance for every key operation. At debit, the volatile journal holds its ledger lock,
-takes the registry lock and validates the current role, exact binding and applicable pin. An
-unsigned child checks its admitted parent's eligibility without receiving a witness. Release both
-locks before any callback, wake or suspension. Registry methods never take the ledger lock. A
-refused attempt is fenced without a debit.
+the same instance for every key operation. At debit, take one time sample for the hold, operation,
+permit and nonce. The volatile journal attempts both locks without waiting, ledger first. On
+contention it drops the sample and any guard, requests another poll under the commit timer and
+repeats with fresh authorization checks. With both locks held, validate the directory guard, current
+role, exact binding and applicable pin before consuming credit. An unsigned child checks its
+admitted parent's eligibility without receiving a witness. Release both locks before any callback,
+wake or suspension. Registry methods never take the ledger lock. A refused attempt is fenced without
+a debit.
 
 An earlier lookup followed by a separate journal write would race confirmation or retirement. The
 old claim-only constructor could not enforce this check. Replace its journal, scope and claim

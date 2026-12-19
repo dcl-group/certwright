@@ -665,6 +665,32 @@ fn matching_ids_do_not_authorize_a_foreign_allocation_receipt_or_fence() {
     }
 }
 
+// A contended volatile debit yields and requests another poll. Require an actual
+// wakeup and preserve the time bound even if another worker keeps making progress.
+fn drive_contended<F: Future + Send>(future: F) -> F::Output {
+    struct Resume(SyncSender<()>);
+
+    impl Wake for Resume {
+        fn wake(self: Arc<Self>) {
+            let _queued = self.0.try_send(());
+        }
+    }
+
+    let (wake, ready) = sync_channel(1);
+    let waker = Waker::from(Arc::new(Resume(wake)));
+    let mut future = pin!(future);
+    let start = std::time::Instant::now();
+    loop {
+        if let Poll::Ready(value) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return value;
+        }
+        let remaining = Duration::from_secs(10)
+            .checked_sub(start.elapsed())
+            .unwrap();
+        ready.recv_timeout(remaining).unwrap();
+    }
+}
+
 #[test]
 fn concurrent_callers_with_one_operation_id_share_one_debit() {
     let script = Script::default();
@@ -676,7 +702,7 @@ fn concurrent_callers_with_one_operation_id_share_one_debit() {
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
-                    drive(fetch(&f, 1))
+                    drive_contended(fetch(&f, 1))
                 })
             })
             .collect();

@@ -166,3 +166,5 @@
   ineligible. A fresh incompatible claim still reports `KeyConflict`.
 - Retained a validated ACME problem on each `AttemptSummary`. `Failure::problem` now shares the
   decisive attempt's problem via `Arc`, including when other attempts also have problems.
+- Rechecked the volatile journal's time and directory decisions after contention on either the
+  journal or the inventory. No clock or cancellation callback runs under those locks.

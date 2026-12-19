@@ -22,6 +22,13 @@ pub struct Deadline {
     at: Duration,
 }
 
+impl Deadline {
+    /// Compare a previously validated sample in this domain without calling the host.
+    pub(crate) fn reached(&self, now: Duration) -> bool {
+        now >= self.at
+    }
+}
+
 impl fmt::Debug for Deadline {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str("Deadline { .. }")
@@ -69,11 +76,15 @@ impl<C: Clock> Time<C> {
         }
     }
 
+    pub(crate) fn sample_in(&self, domain: &Deadline) -> Result<Duration, DeadlineError> {
+        self.validate_domain(domain)?;
+        Ok(self.clock.now())
+    }
+
     pub(crate) fn remaining(&self, deadline: &Deadline) -> Result<Duration, DeadlineError> {
-        self.validate_domain(deadline)?;
         deadline
             .at
-            .checked_sub(self.clock.now())
+            .checked_sub(self.sample_in(deadline)?)
             .filter(|left| !left.is_zero())
             .ok_or(DeadlineError::Expired)
     }

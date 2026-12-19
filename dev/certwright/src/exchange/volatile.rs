@@ -3,8 +3,9 @@
 use std::{
     collections::BTreeMap,
     fmt,
-    future::ready,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
+    future::{poll_fn, ready},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak},
+    task::Poll,
     time::Duration,
 };
 
@@ -402,49 +403,58 @@ impl VolatileObserver {
         }
     }
 
-    fn debit(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
+    #[cfg(test)]
+    pub(crate) fn hold_ledger_for_test(&self, work: impl FnOnce()) {
+        let _guard = self.ledger().unwrap();
+        work();
+    }
+
+    fn try_debit(
+        &self,
+        pending: &mut Option<DispatchRequest<'_>>,
+    ) -> AdapterResult<Option<Dispatch>> {
+        let request = pending.as_ref().ok_or(AdapterError::PolicyDenied)?;
         let plan = request.permit.request.plan;
         let domain = self.domain.get().ok_or(AdapterError::PolicyDenied)?;
-        let now = request.permit.request.time.now_in(domain)?;
-        // Run caller-supplied clock and cancellation callbacks outside the mutex. A candidate
-        // receipt has no authority until all ledger checks and the debit commit below.
-        let live = Arc::downgrade(request.live);
-        let witness = request.witness;
-        let candidate = request.record(plan.body_limit());
-        let mut ledger = self.ledger()?;
+        // Neither the clock nor cancellation may call back into a locked store. Discard
+        // this sample if either lock is busy. No decision exists until both checks succeed.
+        let sample = request.sample(domain)?;
+        let mut ledger = match self.state.try_lock() {
+            Ok(ledger) => ledger,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err(AdapterError::Failed),
+        };
         let operation = ledger
             .operations
             .get(&plan.operation())
             .ok_or(AdapterError::PolicyDenied)?;
         // The journal and inventory share one linearization point. A child checks the
         // admitted parent's current role and pin without receiving authority over either.
-        let role = if plan.purpose() == Purpose::Directory
-            || !matches!(candidate, Dispatch::Recorded(_))
-        {
+        let role = if plan.purpose() == Purpose::Directory || !sample.live() {
             Ok(None)
+        } else if let Some(registry) = &self.registry {
+            match registry.try_guard_dispatch(
+                operation.first.binding.as_ref(),
+                request.witness,
+                matches!(plan.origin(), AttemptOrigin::NonceFor(_)),
+            ) {
+                Ok(None) => return Ok(None),
+                Ok(Some(guard)) => Ok(Some(guard)),
+                Err(error) => Err(error.failure_kind()),
+            }
         } else {
-            self.registry
-                .as_ref()
-                .ok_or(FailureKind::PolicyDenied)
-                .and_then(|registry| {
-                    registry
-                        .guard_dispatch(
-                            operation.first.binding.as_ref(),
-                            witness,
-                            matches!(plan.origin(), AttemptOrigin::NonceFor(_)),
-                        )
-                        .map(Some)
-                        .map_err(|error| error.failure_kind())
-                })
+            Err(FailureKind::PolicyDenied)
         };
+        let request = pending.take().ok_or(AdapterError::PolicyDenied)?;
+        let live = Arc::downgrade(request.live);
         let decision = if self.allows(plan) && operation.matches(plan) {
-            match ledger.check(now) {
+            match ledger.check(sample.now) {
                 Ok(()) if !operation.has_credit() => {
                     Dispatch::unsent(plan, FailureKind::BudgetExhausted)
                 }
                 Ok(()) => match role.as_ref() {
                     Err(reason) => Dispatch::unsent(plan, *reason),
-                    Ok(_) => candidate,
+                    Ok(_) => request.record_at(plan.body_limit(), &sample),
                 },
                 Err(reason) => Dispatch::unsent(plan, reason),
             }
@@ -463,7 +473,7 @@ impl VolatileObserver {
             row.phase = Phase::Closed;
         }
         drop(role);
-        Ok(decision)
+        Ok(Some(decision))
     }
 
     fn fence(&self, request: CloseRequest<'_>) -> AdapterResult<UnsentProof> {
@@ -560,7 +570,17 @@ impl Observer for VolatileObserver {
         &self,
         request: DispatchRequest<'_>,
     ) -> impl Future<Output = AdapterResult<Dispatch>> + Send {
-        ready(self.debit(request))
+        let mut pending = Some(request);
+        poll_fn(move |cx| match self.try_debit(&mut pending) {
+            Ok(None) => {
+                // Both locks cover only short, synchronous journal sections. Yield to
+                // the executor and the commit timer before sampling the host again.
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Ok(Some(decision)) => Poll::Ready(Ok(decision)),
+            Err(error) => Poll::Ready(Err(error)),
+        })
     }
 
     fn close_unsent(

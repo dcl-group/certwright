@@ -1,6 +1,6 @@
 //! A bounded single-account inventory. Every state transition fits in one critical section.
 
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 
 use crate::{AttemptId, Deferral, JournalId, KeyFingerprint, PinId, RegistryId, Scope, Target};
 
@@ -265,13 +265,17 @@ impl IsolatedRegistry {
 
     /// Keep the role and any active pin unchanged through the volatile ledger update.
     /// The caller holds the journal mutex first. Registry operations never take that mutex.
-    pub(crate) fn guard_dispatch(
+    pub(crate) fn try_guard_dispatch(
         &self,
         parent: Option<&PinBinding>,
         witness: Option<&ExclusionWitness>,
         child: bool,
-    ) -> RegistryResult<CheckedRole<'_>> {
-        let inventory = self.inventory()?;
+    ) -> RegistryResult<Option<CheckedRole<'_>>> {
+        let inventory = match self.inventory.try_lock() {
+            Ok(inventory) => inventory,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err(RegistryError::Unavailable),
+        };
         if let Some(binding) = parent {
             self.check_stores(binding)?;
             let Some(Phase::Pinned(pin)) = inventory.phase(binding)? else {
@@ -287,9 +291,15 @@ impl IsolatedRegistry {
             // The only unpinned signed use admitted here is original-key lookup.
             inventory.role()?.lookup_target()?;
         }
-        Ok(CheckedRole {
+        Ok(Some(CheckedRole {
             _inventory: inventory,
-        })
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_inventory_for_test(&self, work: impl FnOnce()) {
+        let _guard = self.inventory().unwrap();
+        work();
     }
 
     fn inventory(&self) -> RegistryResult<MutexGuard<'_, Inventory>> {
