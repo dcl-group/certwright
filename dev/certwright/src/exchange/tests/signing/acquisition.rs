@@ -277,3 +277,60 @@ fn parent_cleanup_failure_preserves_the_problem_on_the_nonce_get_only() {
         }
     }
 }
+
+// Design §4.1. Preserve the observed child timeout. A completed settlement may
+// leave the parent with a different reason to stop before signing.
+#[test]
+fn parent_authority_is_checked_after_the_timed_out_child_settles() {
+    use super::{OPERATION, SECOND, registration};
+    use std::pin::pin;
+
+    for method in [Method::Head, Method::Get] {
+        for (now, reason) in [
+            (SECOND * 2, FailureKind::Deadline),
+            (SECOND * 3, FailureKind::PermitExpired),
+            (OPERATION, FailureKind::Deadline),
+        ] {
+            let replies = if method == Method::Get {
+                vec![Reply::head(405, None), Reply::get(Some("AA"))]
+            } else {
+                vec![Reply::head(204, Some("AA"))]
+            };
+            let count = replies.len();
+            let h = setup(
+                Log {
+                    permit_lifetime: Some(SECOND * 3),
+                    wire_deadline: Some((method, SECOND)),
+                    commit_timeout: Some(OPERATION),
+                    pause_after: Some(Mark::Settle),
+                    ..Log::default()
+                },
+                replies,
+            );
+            let mut work = pin!(h.submit(
+                1,
+                4,
+                Access::Register {
+                    external: None,
+                    encode: &registration
+                }
+            ));
+            // Only a settlement received with Deadline may reach this pause.
+            assert!(super::super::poll(work.as_mut()).is_pending());
+            assert_eq!(h.log.count(Mark::Settle), count);
+            assert_eq!(h.log.count(Mark::Close), 0);
+            h.log.control.advance_to(now);
+            h.log.control.release();
+            let failure = drive(work).unwrap_err();
+            assert_eq!((failure.kind, failure.effect), (reason, Certainty::Unsent));
+            assert_eq!(*h.log.closed.lock().unwrap(), Some(reason));
+            let child = failure.evidence.decisive_attempt().unwrap();
+            assert_eq!(child.method, method);
+            assert!(child.dispatched() && child.settled);
+            assert_eq!(h.log.count(Mark::Debit), count);
+            assert_eq!(h.log.count(Mark::Settle), count);
+            assert_eq!(h.log.count(Mark::Sign), 0);
+            assert_eq!(h.log.count(Mark::Release), 1);
+        }
+    }
+}
