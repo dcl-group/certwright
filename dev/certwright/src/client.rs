@@ -191,7 +191,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         }
     }
 
-    pub(crate) fn check_transport(&self) -> Result<(), FailureKind> {
+    // A synchronous capability check can run before a runtime has been entered.
+    pub(crate) fn check_transport_config(&self) -> Result<(), FailureKind> {
         if self.framing != self.transport.framing_policy()
             || (self.routing.required_framing() == FramingPolicy::RawHttp1
                 && self.framing != FramingPolicy::RawHttp1)
@@ -199,6 +200,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         {
             return Err(FailureKind::Unsupported);
         }
+        Ok(())
+    }
+
+    pub(crate) fn check_transport(&self) -> Result<(), FailureKind> {
+        self.check_transport_config()?;
         self.transport
             .preflight()
             .map_err(AdapterError::transport_kind)

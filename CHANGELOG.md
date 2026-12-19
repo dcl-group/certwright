@@ -224,3 +224,5 @@
   advertised.
 - Classify an external credential that exceeds a tightened identifier limit as invalid input. Keep
   credential binding errors distinct.
+- Reject an incompatible connector policy or framing capability before signer access during local
+  resume. A live runtime is needed only for network operations.

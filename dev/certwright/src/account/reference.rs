@@ -250,7 +250,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// Checks a stored binding locally before discovery. The caller authenticates the record.
     ///
     /// This synchronous preflight checks directory and account routes, deadlines and the signer.
-    /// It performs no admission, signing or HTTP exchange. Obtain a current directory
+    /// It checks static transport compatibility without a live runtime. It performs no
+    /// admission, signing or HTTP exchange. Obtain a current directory
     /// and perform an authenticated account read before using any saved resources.
     ///
     /// # Errors
@@ -297,6 +298,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 .authorize(purpose, url, &self.limits)
                 .map_err(|_| FailureKind::PolicyDenied)?;
         }
+        self.check_transport_config()?;
         self.time.check(&op.deadline, op.cancellation)?;
         let key = signer.public().map_err(|_| FailureKind::Signer)?;
         self.crypto()

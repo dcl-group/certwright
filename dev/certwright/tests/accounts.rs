@@ -446,3 +446,45 @@ fn local_restoration_checks_the_directory_pin_before_the_signer() {
         assert_eq!(p.server.journal().requests, 0);
     });
 }
+
+// Design `2.1, 4.2 and 10.1. Checking a static capability does not need a Tokio runtime.
+#[test]
+fn restoration_checks_the_transport_contract_without_starting_the_runtime() {
+    use certwright::{
+        AwsLcCrypto, Client, FramingPolicy, HttpsTransport, JournalId, ProductVersion,
+        RoutingPolicy, TokioClock, TransportIdentity, VolatileObserver,
+    };
+    peer::configured(&peer::limits(), None, 0, &[], |p| {
+        let limits = p.client.limits();
+        let url = Target::parse(&p.url(ACCOUNT), limits).unwrap();
+        let saved = AccountReference::from_trusted(&p.routes, &p.claim, &url, limits).unwrap();
+        let scope = p.client.scope();
+        for (connector, active) in [
+            (RoutingPolicy::new(scope.clone()), p.routes.clone()),
+            (
+                p.routes.clone(),
+                p.routes
+                    .clone()
+                    .with_required_framing(FramingPolicy::RawHttp1),
+            ),
+        ] {
+            let client = Client::new(
+                HttpsTransport::new(connector, peer::Loopback, &[p.server.root_der()]).unwrap(),
+                VolatileObserver::new(JournalId::new([9; 16]).unwrap(), scope.clone()),
+                TokioClock::new(),
+                limits.clone(),
+                active,
+                TransportIdentity::new(ProductVersion::new("loopback/1").unwrap(), None),
+            )
+            .with_crypto(AwsLcCrypto);
+            let mut op = p.op();
+            op.deadline = client.deadline_after(limits.exchange_timeout()).unwrap();
+            let denied = client.resume_account(&op, &p.signer, &saved).unwrap_err();
+            local(&denied, FailureKind::Unsupported, Certainty::NotApplicable);
+            assert_eq!(p.identities(), 0);
+        }
+        let restored = p.client.resume_account(&p.op(), &p.signer, &saved).unwrap();
+        assert!(restored.evidence.attempts.is_empty());
+        assert_eq!(p.identities(), 1);
+    });
+}

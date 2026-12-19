@@ -48,12 +48,13 @@ explicit finite connect and exchange timeouts. Reject inconsistent, overflowing 
 settings. One client covers exactly one immutable scope tuple of provider ID, generation and
 directory URL. Its routing policy selects the trust roots, authorized destinations by purpose,
 resolver and required framing capabilities for that tuple. Reject any scope or transport capability
-mismatch before key access, admission or network use. Changing roots, provider, directory or policy
-generation requires a new client and explicit restoration. Fence earlier generations in the observer
-before enabling new work.
+mismatch before key access, admission or network use. At local resume, check the connector's framing
+and support for this exact policy. Defer runtime readiness to a network operation. Changing roots,
+provider, directory or policy generation requires a new client and explicit restoration. Fence
+earlier generations in the observer before enabling new work.
 
-The caller assigns a unique 16-byte ID to each intent. The seven local identities for provider,
-operation, journal, attempt, registry, account and pin have separate types. Each reserves the
+The caller assigns a unique 16-byte ID to each intent. The local identities for provider, operation,
+journal, attempt, registry, account, pin and stored record have separate types. Each reserves the
 all-zero value as a local sentinel. Never use a default or recycled ID. Supply an `OperationContext`
 on every ACME operation with that ID, scope, correlation token, a
 [client-issued deadline](#25-time-cancellation-and-adapter-coordination), cancellation signal,
