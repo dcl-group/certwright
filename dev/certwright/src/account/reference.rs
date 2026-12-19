@@ -288,7 +288,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Err(FailureKind::BindingMismatch);
         }
-        // Design `4.2 and 10.1. The stored scope can have been constructed under
+        // Design §§4.2 and 10.1. The stored scope can have been constructed under
         // a wider URL limit or different directory pins. Check both routes locally.
         for (purpose, url) in [
             (Purpose::Directory, saved.scope().directory().target()),

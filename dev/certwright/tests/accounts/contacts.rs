@@ -471,7 +471,7 @@ fn an_error_location_does_not_replace_or_withdraw_a_known_account() {
     });
 }
 
-// RFC 8555 `6.3 and 7.3.2 and design §4.5. A KID already identifies this resource.
+// RFC 8555 §§6.3 and 7.3.2 and design §4.5. A KID already identifies this resource.
 // An unusable optional header contributes diagnostics but cannot replace that binding.
 #[test]
 fn an_unusable_optional_location_preserves_the_bound_account_and_contact_echo() {
@@ -530,7 +530,7 @@ fn an_unusable_optional_location_preserves_the_bound_account_and_contact_echo() 
     }
 }
 
-// Design `3.2 and 4.1. A stop at settlement cannot change the observed CA effect.
+// Design §§3.2 and 4.1. A stop at settlement cannot change the observed CA effect.
 // The test journal commits the matching result before suppressing the acknowledgment.
 #[test]
 fn interrupted_settlement_preserves_the_observed_contact_effect() {
@@ -586,7 +586,7 @@ fn interrupted_settlement_preserves_the_observed_contact_effect() {
     }
 }
 
-// RFC 8555 `7.1.2 and 7.3.2. The echoed contacts describe this update. Status
+// RFC 8555 §§7.1.2 and 7.3.2. The echoed contacts describe this update. Status
 // separately controls whether the caller can submit a subsequent change.
 #[test]
 fn a_contact_echo_cannot_reactivate_a_disabled_account() {

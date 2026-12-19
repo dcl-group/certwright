@@ -283,7 +283,7 @@ fn a_status_or_type_lookalike_does_not_withdraw_approval() {
 
 const CLEAR: &str = r#"{"contact":[]}"#;
 
-// RFC 8555 `7.3.2 and 7.3.3. A changed-terms challenge can arrive on a KID request.
+// RFC 8555 §§7.3.2 and 7.3.3. A changed-terms challenge can arrive on a KID request.
 // A fresh discovery alone never authorizes another mutation.
 #[test]
 fn a_contact_challenge_blocks_changes_but_keeps_authenticated_reads_available() {

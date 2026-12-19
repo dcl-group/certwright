@@ -645,7 +645,7 @@ fn the_registration_address_pin_grants_no_read_access_to_the_returned_location()
     });
 }
 
-// RFC 8555 `7.1.2, 7.1.6 and 7.3.1. A lookup can find a disabled account. The
+// RFC 8555 §§7.1.2, 7.1.6 and 7.3.1. A lookup can find a disabled account. The
 // observed status and the right to make another change are independent.
 #[test]
 fn a_lookup_hit_with_inactive_status_withdraws_an_earlier_confirmation() {

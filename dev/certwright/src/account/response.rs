@@ -134,7 +134,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 if reply.original != Some(bound.url()) || reply.head.target() != bound.url() {
                     return Err(conflict());
                 }
-                // RFC 8555 `6.3 and 7.3.2. Location is optional on the bound
+                // RFC 8555 §§6.3 and 7.3.2. Location is optional on the bound
                 // resource. An unusable field supplies no reference (design §4.5).
                 if info
                     .location_target()

@@ -415,7 +415,7 @@ fn retirement_during_nonce_acquisition_prevents_the_admitted_update() {
     });
 }
 
-// Design `4.2 and 10.1. A previously authorized directory still needs an active pin.
+// Design §§4.2 and 10.1. A previously authorized directory still needs an active pin.
 #[test]
 fn local_restoration_checks_the_directory_pin_before_the_signer() {
     use std::net::Ipv4Addr;
@@ -447,7 +447,7 @@ fn local_restoration_checks_the_directory_pin_before_the_signer() {
     });
 }
 
-// Design `2.1, 4.2 and 10.1. Checking a static capability does not need a Tokio runtime.
+// Design §§2.1, 4.2 and 10.1. Checking a static capability does not need a Tokio runtime.
 #[test]
 fn restoration_checks_the_transport_contract_without_starting_the_runtime() {
     use certwright::{
