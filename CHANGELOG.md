@@ -230,3 +230,6 @@
   signer for its public key. An inconsistency quarantines the claim locally.
 - Added isolated PKCS #10 syntax and identifier checks alongside the account representation harness.
   Documented the supported open ASN.1 tags and the limits of typed object identifiers.
+- Verified local Pebble account registration with and without EAB. The clear request's missing
+  contact echo leaves the outcome unconfirmed. Added recovery tests on both sides of a contact
+  change with two denied restarts, one separate read and no replay.
