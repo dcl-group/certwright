@@ -1,17 +1,20 @@
 # Compatibility
 
-Development status as of 2026-12-19. Account operations have been exercised with
-[local Pebble v2.10.3](docs/verification/phase-4.md#local-account-interoperation) in strict mode. No
-public CA has been tested.
+Development status as of 2026-12-19.
+[Account operations](docs/verification/phase-4.md#local-account-interoperation) and
+[ordinary issuance](dev/scripts/pebble/README.md) have been exercised with local Pebble v2.10.3 in
+strict mode. No public CA has been tested.
 
-| Surface                                                  | Wire baseline                                                                                                                                                                                          | Client evidence                                                                                                                     |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Account registration and maintenance                     | [RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3) with ES256 accounts and optional HS256 EAB                                                                                         | [Scripted TLS peer](dev/certwright/tests/accounts.rs) and [local Pebble](docs/verification/phase-4.md#local-account-interoperation) |
-| DNS-01 and certificate revocation by the issuing account | [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and optional HS256 External Account Binding (EAB)                                                                               | Untested                                                                                                                            |
-| ACME Renewal Information (ARI)                           | [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773), AKI and serial content octets                                                                                                                      | Untested                                                                                                                            |
-| Profiles                                                 | [ACME Profiles 03](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03), exact advertised names                                                                                          | Local selection only                                                                                                                |
-| ML-DSA leaf CSR                                          | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), caller-signed DER                                                                                                                                  | [Local checks](TESTING.md#fresh-certificate-requests)                                                                               |
-| Extended paths                                           | [MTC 09](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09), [TAI 08](https://datatracker.ietf.org/doc/html/draft-ietf-tls-trust-anchor-ids-08), strict PEM with properties | Untested                                                                                                                            |
+| Surface                                       | Wire baseline                                                                                                                                                                                          | Client evidence                                                                                                                     |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Account registration and maintenance          | [RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3) with ES256 accounts and optional HS256 EAB                                                                                         | [Scripted TLS peer](dev/certwright/tests/accounts.rs) and [local Pebble](docs/verification/phase-4.md#local-account-interoperation) |
+| DNS-01 and ordinary primary                   | [RFC 8555 §§7.4 and 8.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4) with ES256 accounts and optional HS256 EAB                                                                                | [Scripted issuance](dev/certwright/tests/orders.rs) and [isolated DNS](dev/scripts/pebble/README.md)                                |
+| Account order listing                         | [RFC 8555 §7.1.2.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.2.1), explicit read-only search                                                                                                 | [TLS pagination and recovery](dev/certwright/tests/orders/listing.rs)                                                               |
+| Certificate revocation by the issuing account | [RFC 8555 §7.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.6)                                                                                                                                    | Unimplemented                                                                                                                       |
+| ACME Renewal Information (ARI)                | [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773), AKI and serial content octets                                                                                                                      | Untested                                                                                                                            |
+| Profiles                                      | [ACME Profiles 03](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03), exact advertised names                                                                                          | Exact selection, request and echo with scripted and local issuers                                                                   |
+| ML-DSA leaf CSR                               | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), caller-signed DER                                                                                                                                  | [Local checks](TESTING.md#fresh-certificate-requests)                                                                               |
+| Extended paths                                | [MTC 09](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09), [TAI 08](https://datatracker.ietf.org/doc/html/draft-ietf-tls-trust-anchor-ids-08), strict PEM with properties | Untested                                                                                                                            |
 
 [Directory discovery](dev/certwright/tests/discovery.rs) exercises an unsigned GET with an injected
 transport. [Response checks](dev/certwright/tests/protocol.rs) cover metadata and error handling
@@ -40,7 +43,17 @@ Empty-array removal requires prior provider-specific approval.
 contact field. The update stayed unconfirmed and the client did not resubmit it. Neither mail
 delivery nor behavior at a public CA is established.
 [Profile selection](dev/certwright/tests/approval.rs) checks advertised names and withdrawal
-locally. An order echo still requires an issuance test.
+locally. [Order tests](dev/certwright/tests/orders/creation.rs) compare the actual profile echo and
+requested identifier set. An incorrect profile alone needs reconciliation. A confirmed set conflict
+requires quarantine even on HTTP 201.
+
+The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
+ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.
+It checks five independently generated P-256 requests and chains. Ordinary `Formats::PemChain`
+rejects the
+[extra charset sent by this build](docs/design/16-decisions.md#1614-isolating-the-local-certificate-media-exception).
+All five successful reads explicitly selected `Formats::LocalPebble`. Do not extrapolate this result
+to other issuers or treat the fixture profile as a production media fallback.
 
 The [PKCS #10 consumer](dev/scripts/csr_interop.rs) compares fresh OpenSSL requests for both EC
 curves and all three ML-DSA parameter sets. OpenSSL checks the signature. The client checks its
@@ -115,14 +128,16 @@ Record one row per environment, build, feature set, profile, algorithm and diale
 untested to fixture-tested only when the client passes independent vectors. Mark verified only for a
 named environment with a reproducible [record](docs/verification/README.md).
 
-| Environment             | Intended check                          | Known difference or gap                                                                                                                                   | Status         |
-| ----------------------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| Boulder v0.20261214.0   | Account recovery and replacement        | Source review only. Missing listings and pending order reuse require distinct recovery tests.                                                             | Untested       |
-| Local Pebble v2.10.3    | ES256 accounts, no EAB                  | [Registration, lookup, restore, contact changes](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                  | Fixture-tested |
-| Local Pebble v2.10.3    | ES256 accounts, HS256 EAB required      | [Creation, credential reflection and refresh](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                     | Fixture-tested |
-| Local Pebble v2.10.3    | DNS-01 issuance, renewal and revocation | Require genuine validation in isolated DNS and an independent chain check.                                                                                | Untested       |
-| Let's Encrypt staging   | Classic issuance only                   | Treat staging as a live CA. Each run requires [explicit authorization and an isolated plan](live/README.md).                                              | Untested       |
-| Independent two-path CA | MTC 09 and TAI 08                       | Require [both representations](docs/design/15-testing.md#153-environment-gates), a pinned server, independent verifier, log and authenticated trust data. | Untested       |
+| Environment             | Intended check                                   | Known difference or gap                                                                                                                                   | Status         |
+| ----------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| Boulder v0.20261214.0   | Account recovery and replacement                 | Source review only. Missing listings and pending order reuse require distinct recovery tests.                                                             | Untested       |
+| Local Pebble v2.10.3    | ES256 accounts, no EAB                           | [Registration, lookup, restore, contact changes](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                  | Fixture-tested |
+| Local Pebble v2.10.3    | ES256 accounts, HS256 EAB required               | [Creation, credential reflection and refresh](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                     | Fixture-tested |
+| Local Pebble v2.10.3    | Default profile, ES256, P-256 CSR                | [Ordinary and combined DNS-01](dev/scripts/pebble/main.rs), strict media rejection, explicit fixture read, wrong-answer control and reuse                 | Fixture-tested |
+| Local Pebble v2.10.3    | Short-lived profile, ES256, HS256 EAB, P-256 CSR | [Wildcard issuance and independent verification](dev/scripts/pebble/proof.py)                                                                             | Fixture-tested |
+| Local Pebble v2.10.3    | Renewal and revocation                           | Require separate operation and interoperability evidence.                                                                                                 | Untested       |
+| Let's Encrypt staging   | Classic issuance only                            | Treat staging as a live CA. Each run requires [explicit authorization and an isolated plan](live/README.md).                                              | Untested       |
+| Independent two-path CA | MTC 09 and TAI 08                                | Require [both representations](docs/design/15-testing.md#153-environment-gates), a pinned server, independent verifier, log and authenticated trust data. | Untested       |
 
 For MTC 09,
 [compare the authenticated CA and log entry](docs/design/11-mtc.md#issuance-identity-and-path-selection)

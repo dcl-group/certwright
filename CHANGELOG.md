@@ -236,3 +236,22 @@
 - Added separate read, acknowledgment, finalization and download permissions. Bound order records,
   listing and certificate resources independently. Require a parameter-free PEM chain for the
   download response and expose its exact Accept field to transport adapters.
+- Added signed order creation and reconciliation, scoped authorization and challenge reads, explicit
+  DNS-01 material and propagation approval, CSR submission and one unverified primary PEM chain.
+- Added bounded account listing and candidate inspection. A listing hit grants no order permissions.
+- Added an issuance opt-in for observers. A durable observer must coordinate order revisions, key
+  reservations, trigger ownership, budgets and finalization retry handoff or closure. Existing
+  account-only observers decline issuance by default.
+- Preserved provisional order Locations on interrupted responses. Suspend stale permissions on
+  conflicting order or challenge heads. Quarantine confirmed order conflicts separately from the
+  certainty of a write.
+- Added caller-authenticated v1 order, authorization, challenge, certificate, search and ordinary
+  collection records. Cross-check ledger debits against recorded dispatches and reparse the exact
+  original representation on restore.
+- Aligned the error reported for a usable badNonce replacement without enough HTTP credit. Keep
+  definitive rejection evidence and never allocate an unfunded retry.
+- Added TLS workflow tests, supervised worker interruptions, concurrent finalization checks,
+  extracted consumers and offline order and chain parser campaigns.
+- Exercised local ordinary, wildcard and combined issuance under Pebble v2.10.3 with isolated DNS, a
+  rejected TXT answer and independent OpenSSL checks. Require an explicit loopback-only read policy
+  for the fixture's extra charset. Keep the ordinary media check strict.

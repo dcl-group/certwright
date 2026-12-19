@@ -1,9 +1,9 @@
 # certwright
 
-An asynchronous Rust client for the ACME certificate management protocol. Discover a directory,
-register or look up an account, refresh its status and change contacts. Each exchange needs explicit
-approval and records response headers before the client consumes the body. Certificate issuance,
-renewal and revocation are planned. There is no release to install.
+An asynchronous Rust ACME client for DNS identifiers. Register or recover an account, order a
+certificate, validate names with DNS-01 and download the ordinary certificate chain. The application
+controls each network operation, DNS changes and certificate verification. The API is provisional.
+There is no release to install.
 
 The workspace has two packages planned for separate publication on crates.io.
 [certwright](dev/certwright/README.md) is the client and [certwright-mock](dev/mock/README.md) is
@@ -48,25 +48,36 @@ saved record before refreshing the account. The example uses an ephemeral key an
 request. The [loopback tests](TESTING.md#loopback-https-and-worker-loss) independently verify real
 signatures and exercise interruption of separate worker processes.
 
-## Planned certificate workflow
+## Try certificate issuance
 
-The design targets applications that need to resume a certificate order after a restart. A scheduler
-must durably record each outbound attempt and save the order location before the client consumes the
-response body. A one-shot program may choose memory-only observations. After a possible write and
-process exit that mode provides no safe way to repeat the intent.
+Run the [combined order test](dev/certwright/tests/orders/dns.rs) against a disposable loopback TLS
+server. It exercises the public API with real signatures and synthetic DNS observations. It uses no
+external CA or public DNS.
 
-The client will produce DNS-01 challenge material, accept a signed CSR and return unverified
-certificate candidates. The application controls DNS changes, account keys, durable state, renewal
-timing and certificate verification. Merkle Tree Certificates are a separate extension.
+```sh
+cargo test --manifest-path dev/Cargo.toml --locked -p certwright --features https \
+  --test orders apex_and_wildcard_share_a_txt_set
+```
 
-The proposed first profile uses ES256 accounts and HS256 external binding. Leaf requests are limited
-to uncompressed P-256/P-384 and ML-DSA-44/65/87. RSA, Ed25519 and P-521 leaf requests are outside
-this milestone. See the [scope](docs/design/README.md#1-scope-and-ownership).
+A name and its wildcard can share one TXT owner. Keep both values published until their respective
+checks finish. The client produces each value, checks your propagation approval and submits a
+separate acknowledgment. After the order becomes ready, submit a caller-signed CSR with an
+independent leaf key. The download returns unverified PEM and the original DER blocks in order.
 
-Start with the [design status](docs/design/README.md) and
-[consumer walkthroughs](docs/design/02-public-api.md#23-consumer-walkthroughs). These describe a
-proposed API whose names may change. The design requires one admission per HTTP exchange and a key
-registry that prevents account-key reuse in certificate requests.
+For actual local issuance, the [isolated Pebble test](dev/scripts/pebble/README.md) runs its own DNS
+service and checks chains independently with OpenSSL. Its test roots and special media policy are
+confined to that fixture.
+
+Use the [client guide](dev/certwright/README.md#issue-a-certificate) for the call sequence. A
+service that survives process loss needs a durable [observer](docs/design/10-recovery.md) and key
+inventory. Commit each dispatch before sending and record the received headers before reading a
+body. A lost response cannot justify repeating a creation, trigger or submission. The
+[interruption tests](dev/certwright/tests/order_recovery.rs) keep the journal alive in a supervisor.
+
+The current profile uses ES256 accounts and HS256 external binding. Leaf requests are limited to
+uncompressed P-256/P-384 and ML-DSA-44/65/87. See [compatibility](COMPATIBILITY.md) for what has
+been exercised with a CA. Alternate chains, ARI, replacement orders, revocation and Merkle Tree
+Certificates remain planned.
 
 ## Explore the project
 

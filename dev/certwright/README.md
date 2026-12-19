@@ -1,8 +1,9 @@
 # certwright
 
-An asynchronous Rust ACME client for DNS identifiers, under development. Discover issuer
-capabilities, register or look up an account, refresh it and replace contacts. Certificate issuance,
-renewal and revocation are planned.
+An asynchronous Rust ACME client for DNS identifiers. Discover issuer capabilities, manage an
+account, order certificates, handle DNS-01 challenges, submit a signed request and retrieve one
+ordinary certificate chain. Account keys, DNS, storage and certificate verification belong to your
+application.
 
 ## Read a directory
 
@@ -146,17 +147,63 @@ the caller-signed PKCS #10 request. This checks the DNS set, the supported publi
 syntax without traffic. The caller must verify the signature and prove key possession. Keep the DER
 and the resulting fingerprints out of routine logs.
 
-## Planned use
+## Issue a certificate
 
-Choose an account key, configure trusted HTTPS roots and provide a signer. The client will expose
-individual ACME exchanges and DNS-01 challenge material. The application will publish TXT values,
-retain recovery state and supply a signed CSR. All downloads will be unverified candidates. Verify
-identity and trust independently before installation.
+Start with the current directory and a confirmed account. Retain one checked `Account` and the same
+authoritative observer and registry for the workflow. Use a fresh `OperationContext` per explicit
+call. Poll only after checking time, cancellation, retry advice, provider holds and remaining
+credit. A custom observer must implement `supports_issuance` and coordinate the actions in
+`Plan::issuance`. The default refuses issuance. `VolatileObserver::for_account` can serve one
+isolated process.
 
-The first profile targets [ACME](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts, HS256
-external account binding and [renewal information](https://www.rfc-editor.org/rfc/rfc9773). Leaf
-requests are limited to uncompressed P-256/P-384 and ML-DSA-44/65/87. RSA, Ed25519 and P-521 leaf
-requests, other challenge solvers and automatic terms acceptance are outside this scope.
+1. Prepare `OrderInput::new(names)`. Optionally add an explicit `with_profile` selection from the
+   current directory. Call `client.new_order(&op, &account, input).await`. Retain the successful
+   `OrderSnapshot` and its exact `reference()`. Inspect `observation().requires_reconciliation()`
+   before acting on an unexpected early processing or valid status.
+2. On `Pending`, call `read_authorization` for the listed references. Reuse an unexpired valid
+   authorization. For a pending selection call `client.dns01(&op, key, &order, &auth)` with the
+   public account key from `Signer::public`. This local calculation returns an observed
+   `Dns01Material`. Publish its TXT value and verify propagation independently.
+3. Pass the observed owner and exact value to `material.approve(owner, value)`. Supply the returned
+   single-use approval to `acknowledge`. The base name and wildcard can require two values at one
+   owner. Preserve each sibling during cleanup. `read_challenge` and `read_authorization` never
+   trigger a validation. A processing challenge can include a diagnostic while validation continues.
+4. Call `read_order` on the original reference. Only `ready()` supplies a current `ReadyOrder`.
+   Submit the exact checked request through `finalize_csr` after verifying the CSR signature
+   yourself. The observer checks the current order revision and serializes submission. A later ready
+   read cannot release an unresolved attempt. On `Processing` schedule another read. Stop on invalid
+   or unknown states.
+5. On a reconciled valid order use `certificate()`, `Formats::PemChain` and a finite
+   `CollectionBudget` with `download`. The result is one **unverified** `Primary`. Inspect `pem()`,
+   `certificates()` and `metadata()` explicitly. Independently check the leaf key, all names, path,
+   purpose, validity and revocation before use. Only the isolated test server may use
+   `Formats::LocalPebble`.
+
+### Recover an interrupted order
+
+Always preserve the operation evidence, including on failure. After a failed `new_order` use
+`failure.creation_action()` to distinguish a confirmed conflict, a provisional Location, a missing
+Location and other stops. Quarantine a confirmed conflict even if the response supplied a URL.
+Reconcile an eligible provisional reference with a separate authorized `read_order` after resolving
+journal uncertainty. Never retry a creation automatically.
+
+Without a usable Location, a separate `ListingBudget` can fund `list_orders` and `inspect_order` if
+the account supports listing. Each call reads one page or one candidate. A matching candidate has no
+order permissions. Even a complete list cannot exclude delayed creation.
+
+Protect each v1 record and its parent revision. `OrderRecord::from_observation`,
+`AuthorizationRecord::from_snapshot`, `ChallengeRecord::from_reference` and
+`CertificateRecord::from_reference` capture observations without retaining the DNS token.
+Authenticate the original intent, current revision, caller records and ledger separately. On
+restart, revalidate the directory and account and reread the saved order before taking action.
+Obtain fresh authorization and propagation evidence. A restored `CollectionRecord` compares
+independent dispatch and debit rows and reparses the protected primary without granting trust.
+
+The first profile targets [ACME](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and
+HS256 external account binding. Leaf requests are limited to uncompressed P-256/P-384 and
+ML-DSA-44/65/87. RSA, Ed25519 and P-521 leaf requests, other challenge solvers and automatic terms
+acceptance are outside this scope. Alternate chains, [ARI](https://www.rfc-editor.org/rfc/rfc9773),
+replacement orders and revocation remain planned.
 
 ## Build status
 
