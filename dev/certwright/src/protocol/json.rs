@@ -7,7 +7,7 @@ use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Seq
 
 use crate::{FailureKind, Limits};
 
-pub(super) fn decode<T: Object>(
+pub(crate) fn decode<T: Object>(
     bytes: &[u8],
     byte_limit: usize,
     limits: &Limits,
@@ -204,11 +204,11 @@ impl Visitor<'_> for Key<'_, '_> {
 
 // Use map-only visitors for the typed pass. A positional array cannot stand in for an ACME
 // object. Callers explicitly handle absence, so present nulls never silently select a default.
-pub(super) trait Object: Sized {
+pub(crate) trait Object: Sized {
     fn read<'de, M: MapAccess<'de>>(map: M, limits: &Limits) -> Result<Self, M::Error>;
 }
 
-pub(super) fn object<'de, T: Object>(limits: &Limits) -> impl DeserializeSeed<'de, Value = T> {
+pub(crate) fn object<'de, T: Object>(limits: &Limits) -> impl DeserializeSeed<'de, Value = T> {
     ObjectSeed(limits, PhantomData)
 }
 
@@ -236,7 +236,7 @@ impl<'de, T: Object> Visitor<'de> for ObjectSeed<'_, T> {
 
 /// Check the decoded length before copying even a borrowed input into typed storage.
 /// Escaped input can still use parser scratch space up to the document byte limit.
-pub(super) struct Text(pub usize);
+pub(crate) struct Text(pub usize);
 
 impl<'de> DeserializeSeed<'de> for Text {
     type Value = String;
@@ -262,7 +262,7 @@ impl Visitor<'_> for Text {
 }
 
 /// Apply domain counts while decoding a typed array, before retaining any excess item.
-pub(super) struct Array<F>(pub usize, pub F);
+pub(crate) struct Array<F>(pub usize, pub F);
 
 impl<'de, F, S> DeserializeSeed<'de> for Array<F>
 where

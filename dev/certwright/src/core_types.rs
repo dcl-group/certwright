@@ -61,6 +61,11 @@ identifier!(
     "One allocation within a journal. Pair with [`JournalId`] across stores."
 );
 
+identifier!(
+    RecordId,
+    "Resource identity across revisions in an authenticated resume store."
+);
+
 // Design §5.5. The registry, account and temporary pin have different lifetimes.
 identifier!(
     RegistryId,
@@ -398,6 +403,7 @@ define_limits! {
     directory_body_bytes, with_directory_body_bytes, 65_536, "Decoded directory body bytes.";
     url_bytes, with_url_bytes, 8_192, "Bytes in other URLs, including resolved references.";
     request_body_bytes, with_request_body_bytes, 1_048_576, "Serialized request body bytes.";
+    resume_bytes, with_resume_bytes, 1_048_576, "Bytes of a single resume document, independently of HTTP.";
     body_bytes, with_body_bytes, 1_048_576, "Decoded bytes in other response bodies.";
     csr_bytes, with_csr_bytes, 524_288, "Bytes of original PKCS #10 DER.";
     identifiers, with_identifiers, 128, "DNS identifiers in a single requested set.";

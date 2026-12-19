@@ -5,7 +5,7 @@ use std::{error::Error, time::Duration};
 
 use certwright::{
     AccountId, AttemptId, CorrelationToken, Deferral, FailureKind, JournalId, Limits, LimitsError,
-    OperationId, PinId, ProviderId, RegistryId, Stage,
+    OperationId, PinId, ProviderId, RecordId, RegistryId, Stage,
 };
 
 const MARKER: &[u8; 16] = b"opaque-marker-42";
@@ -42,6 +42,7 @@ fn local_ids_are_checked_separate_and_redacted() {
     check!(RegistryId);
     check!(AccountId);
     check!(PinId);
+    check!(RecordId);
 
     let attempt = AttemptId::new([1; 16]).unwrap();
     let left = JournalId::new([2; 16]).unwrap();
@@ -163,6 +164,7 @@ fn every_active_ceiling_can_only_decrease() {
     ceiling!(informational_responses, with_informational_responses, 4);
     ceiling!(header_fields, with_header_fields, 256);
     ceiling!(pre_ack_read_bytes, with_pre_ack_read_bytes, 8_192);
+    ceiling!(resume_bytes, with_resume_bytes, 1_048_576);
     ceiling!(contacts, with_contacts, 16);
     ceiling!(contact_bytes, with_contact_bytes, 2_048);
     ceiling!(profiles, with_profiles, 128);

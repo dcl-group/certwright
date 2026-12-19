@@ -96,8 +96,10 @@ restart example round-trip it. The caller authenticates, decrypts and checks fre
 decoding. A valid signature on a stored object is insufficient if a stale revision can be replayed.
 
 Encode one resource per UTF-8 JSON object. Limit an `order` record to 1,152 KiB and each other kind
-to 1 MiB. Count the complete encoded bytes before parsing, including whitespace. This local storage
-allowance never increases the [HTTP response limit](04-transport.md#43-bounds). Apply
+to 1 MiB. Assign a nonzero 16-byte `RecordId` independently of the attempt and account identifiers.
+Use `Limits::with_resume_bytes` to tighten the 1 MiB ceiling. Count the complete encoded bytes
+before parsing, including whitespace. This local storage allowance never increases the
+[HTTP response limit](04-transport.md#43-bounds). Apply
 [structural checks](14-layout.md#142-json-boundary) before interpreting it. Reject duplicate,
 unknown, missing or out-of-kind fields, nulls, version changes and mismatched dialects. A trailing
 `?` in the tables marks a field that may be omitted. It is not part of the name. An empty string

@@ -17,7 +17,7 @@ macro_rules! redacted {
 
 mod directory;
 mod fields;
-mod json;
+pub(crate) mod json;
 mod link;
 mod problem;
 mod retry;
