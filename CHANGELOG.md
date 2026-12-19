@@ -147,6 +147,8 @@
   and caller correlation in diagnostic output.
 - Isolated signed test artifacts and matched admission with wire counts. Checked the nonce GET limit
   over TLS for declared and chunked errors, including the unsent parent's release.
+- Compared both HS256 bindings and all seven fixed ACME requests directly with the Rust encoder in
+  the offline signing tests.
 - Made signed mock expectations single-use. The verifier drops its key before any effect barrier.
   Covered ledger capacity, script budget, protected fields and EAB binding.
 - Added an offline OpenSSL cross-check for caller-signed PKCS #10 requests covering both EC curves,

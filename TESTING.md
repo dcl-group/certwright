@@ -21,7 +21,8 @@ npm run vectors
 cd dev
 cargo +1.100.1 fmt --all --check
 rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
-  certwright/tests/support/signed_peer.rs certwright/tests/support/jws_reference.rs
+  certwright/tests/support/signed_peer.rs certwright/tests/support/jws_vectors.rs \
+  certwright/tests/support/jws_reference.rs
 cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
 python3 scripts/verify.py 1.99.0
@@ -133,11 +134,14 @@ nonblocking store.
 For real ES256 and EAB checks on loopback, use the
 [signed peer runner](dev/scripts/test_signed_peer.py) above. The executor is private until typed
 operations expose signing. The runner copies both crates to a temporary workspace, adds the
-[loopback module](dev/certwright/tests/support/signed_peer.rs) under the existing unit tests and
-checks the exact test inventory. The temporary workspace owns both Cargo output directories,
-including when a parent process configured different paths. Production sources, the checkout, the
-frozen lock and both package archives are unchanged. The mock stays out of normal client
-dependencies. Use `--lint` on the pinned formatting toolchain.
+[loopback module](dev/certwright/tests/support/signed_peer.rs) and
+[fixed envelope checks](dev/certwright/tests/support/jws_vectors.rs) under the existing unit tests
+and checks the exact test inventory. The fixed checks exercise the Rust encoder with all seven
+published request examples and both HS256 bindings. The fixture signer returns a recorded signature
+only after checking the exact requested input. AWS-LC verifies the signature. The temporary
+workspace owns both Cargo output directories, including when a parent process configured different
+paths. Production sources, the checkout, the frozen lock and both package archives are unchanged.
+The mock stays out of normal client dependencies. Use `--lint` on the pinned formatting toolchain.
 
 With `--node` the runner also installs an
 [envelope generator](dev/certwright/tests/support/jws_reference.rs) in the temporary test tree. An
@@ -146,7 +150,8 @@ check one ephemeral public JWK and 386 newly signed envelopes. Only the public k
 records travel through a local pipe. The recipient reconstructs every expected input, checks the
 exact encoded segments and verifies ES256 using
 [IEEE P1363 signatures](https://nodejs.org/api/crypto.html#cryptoverifyalgorithm-data-key-signature-callback).
-The quality job runs this check. On a host without Node.js omit `--node` for only the TLS tests.
+The quality job runs this check. On a host without Node.js omit `--node` to run the TLS and fixed
+envelope tests.
 
 On each of TLS 1.2 and 1.3 the script checks the exact protected URL and independently verified
 inner and outer signatures. For the durable simulation, it requires one effect across the first five

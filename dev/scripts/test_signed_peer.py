@@ -1,4 +1,4 @@
-"""Exercise private signing with the loopback mock and an optional offline Node.js recipient."""
+"""Exercise fixed signing inputs, the loopback mock and an optional offline Node.js recipient."""
 
 import argparse
 import os
@@ -9,6 +9,7 @@ from pathlib import Path
 
 DEV = Path(__file__).resolve().parents[1]
 TARGET = "exchange::tests::signing::loopback::"
+VECTORS = "jose::tests::vectors::"
 REFERENCE = "jose::tests::reference::"
 
 
@@ -22,31 +23,33 @@ def prepare(dest, *, node):
         shutil.copytree(source / "src", dest / name / "src")
         for file in ("Cargo.toml", "LICENSE-APACHE", "LICENSE-MIT", "README.md"):
             shutil.copyfile(source / file, dest / name / file)
-    # The published package cannot depend on the unpublished, path-only mock.
-    # Add a module declaration inside the test tree of this temporary copy only.
-    tests = dest / "certwright/src/exchange/tests"
-    # copytree preserves permissions from read-only source archives.
-    (tests / "signing").chmod(0o700)
-    (tests / "signing.rs").chmod(0o600)
-    shutil.copyfile(
-        DEV / "certwright/tests/support/signed_peer.rs", tests / "signing/loopback.rs"
-    )
-    with (tests / "signing.rs").open("a", encoding="utf-8") as file:
-        file.write('\n#[cfg(feature = "https")]\nmod loopback;\n')
-    if node:
-        root = dest / "certwright"
-        tests = root / "src/jose/tests"
-        tests.parent.chmod(0o700)
-        tests.mkdir(exist_ok=True)
-        tests.chmod(0o700)
-        tests.with_suffix(".rs").chmod(0o600)
+    # The independent mock and the repository fixtures stay outside the client archive.
+    root = dest / "certwright"
+    install(root / "src/exchange/tests/signing.rs", "signed_peer", "loopback", "https")
+    tests = root / "src/jose/tests.rs"
+    install(tests, "jws_vectors", "vectors", "aws-lc-rs")
+    for filename in ("classic.json", "flow.json", "requests.json"):
         shutil.copyfile(
-            DEV / "certwright/tests/support/jws_reference.rs", tests / "reference.rs"
+            DEV.parent / "docs/vectors" / filename, tests.with_suffix("") / filename
         )
-        with tests.with_suffix(".rs").open("a", encoding="utf-8") as file:
-            file.write('\n#[cfg(feature = "aws-lc-rs")]\nmod reference;\n')
+    if node:
+        install(tests, "jws_reference", "reference", "aws-lc-rs")
         root.chmod(0o700)
         shutil.copyfile(DEV / "scripts/jws_reference.mjs", root / "jws_reference.mjs")
+
+
+def install(parent, filename, name, feature):
+    """Add a test module only in the temporary tree, including on read-only archives."""
+    directory = parent.with_suffix("")
+    parent.parent.chmod(0o700)
+    directory.mkdir(exist_ok=True)
+    directory.chmod(0o700)
+    parent.chmod(0o600)
+    shutil.copyfile(
+        DEV / f"certwright/tests/support/{filename}.rs", directory / f"{name}.rs"
+    )
+    with parent.open("a", encoding="utf-8") as file:
+        file.write(f'\n#[cfg(feature = "{feature}")]\nmod {name};\n')
 
 
 def main():
@@ -59,8 +62,8 @@ def main():
         help="also check freshly signed JWS records with the pinned Node.js",
     )
     args = parser.parse_args()
-    filters = [TARGET]
-    extra_sources = []
+    filters = [TARGET, VECTORS]
+    extra_sources = [DEV / "certwright/tests/support/jws_vectors.rs"]
     if args.node:
         version = subprocess.check_output(
             ["node", "-p", "process.versions.node"], text=True
@@ -125,6 +128,13 @@ def main():
                 "volatile_rejection_and_lost_delivery_stop",
             )
         }
+        expected.update(
+            {
+                VECTORS
+                + "the_original_seven_requests_match_before_and_after_signing: test",
+                VECTORS + "both_hs256_bindings_match_the_original_segments: test",
+            }
+        )
         if args.node:
             expected.add(
                 REFERENCE

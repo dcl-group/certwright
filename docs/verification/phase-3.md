@@ -65,7 +65,11 @@ additional OpenSSL comparison use the
   exclusive key reference, signing input and unpadded flattened output. They cover a zero-byte
   POST-as-GET, literal braces, fixed-width ES256, an inner HS256 binding and the complete request
   ceiling. The [offline checker](../vectors/check.mjs) verifies seven fixed signed requests
-  independently. Randomized signatures need to verify over the original segments.
+  independently. The [fixture signer](../../dev/certwright/tests/support/jws_vectors.rs) requires
+  the Rust encoder to supply the original signing input exactly once. AWS-LC verifies the recorded
+  signature. Compare all seven complete envelopes to the fixed spelling used by the fixtures.
+  Compare the three encoded strings of each HS256 binding independently. The operation-specific
+  payloads are opaque in this test. Randomized signatures need to verify over the original segments.
 - A [separate recipient](../../dev/scripts/jws_reference.mjs) reconstructs the inputs for
   [fresh ES256 signatures](../../dev/certwright/tests/support/jws_reference.rs). It derives each
   nonce from 1–384 zero bytes. This spans all 384 canonical widths through 512 symbols. Check JWK
@@ -123,7 +127,7 @@ telemetry or memory owned by a connector.
 
 The [server verification tests](../../dev/mock/tests/signed.rs) use a separate TLS consumer and
 pre-signed synthetic requests. The [signed test runner](../../dev/scripts/test_signed_peer.py) also
-drives the client's private executor through the bundled HTTPS adapter. It adds a test module to a
+drives the client's private executor through the bundled HTTPS adapter. It adds test modules to a
 temporary workspace. No production module or client package dependency changes. The test observer
 simulates successful durable acknowledgments in memory. The two crates share the native cryptography
 provider. The mock owns its decoder, expected public point, grant ledger and exact payload
