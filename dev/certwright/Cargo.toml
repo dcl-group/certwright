@@ -47,3 +47,8 @@ certwright-mock = { path = "../mock" }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "account"
+path = "examples/account/main.rs"
+required-features = ["aws-lc-rs"]

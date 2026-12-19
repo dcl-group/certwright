@@ -1,9 +1,9 @@
 # certwright
 
-An asynchronous ACME client for Rust. The first implemented operation, `Client::directory()`,
-fetches and validates an ACME directory. Each exchange needs explicit approval and records response
-headers before the caller can consume the body. Account operations, issuance, renewal and revocation
-are planned. There is no release to install.
+An asynchronous Rust client for the ACME certificate management protocol. Discover a directory,
+register or look up an account, refresh its status and change contacts. Each exchange needs explicit
+approval and records response headers before the client consumes the body. Certificate issuance,
+renewal and revocation are planned. There is no release to install.
 
 The workspace has two packages planned for separate publication on crates.io.
 [certwright](dev/certwright/README.md) is the client and [certwright-mock](dev/mock/README.md) is
@@ -33,9 +33,20 @@ for ES256 signing and verification, SHA-256 and provisioned HS256 keys. Use `Dns
 `CheckedCsr` to compare an existing caller-signed PKCS #10 request with an expected DNS set. The
 caller verifies the CSR signature and owns the leaf key.
 
-The [signed exchange tests](TESTING.md#loopback-https-and-worker-loss) exercise replay protection,
-JWS and external account binding through an independent peer. These exchanges are private to the
-client. Discovery remains the only public network operation.
+## Recover a registration
+
+Run the [account example](dev/certwright/examples/account/main.rs) with the bundled signing
+provider.
+
+```sh
+cargo run --manifest-path dev/Cargo.toml --locked -p certwright --features aws-lc-rs --example account
+```
+
+An in-memory script interrupts a registration after the server returns a location. The application
+keeps the original key, explicitly looks up the account, commits the confirmed binding and checks a
+saved record before refreshing the account. The example uses an ephemeral key and makes no network
+request. The [loopback tests](TESTING.md#loopback-https-and-worker-loss) independently verify real
+signatures and exercise interruption of separate worker processes.
 
 ## Planned certificate workflow
 

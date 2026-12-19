@@ -99,7 +99,7 @@ REQUIRED = {
     "LICENSE-APACHE",
     "src/lib.rs",
 }
-OTHER_OFFLINE_EXAMPLES = {"minimal", "scheduler", "restart"}
+OTHER_OFFLINE_EXAMPLES = {"account", "minimal", "scheduler", "restart"}
 
 
 def require(condition, message):
@@ -625,8 +625,10 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
         require((root / relative).is_file(), f"Missing example in {name}")
     if package["name"] == CLIENT:
         require(
-            "directory" in examples,
-            "The client must ship the offline directory example",
+            "directory" in examples
+            and "account" in examples
+            and examples["account"].get("required-features") == ["aws-lc-rs"],
+            "The client must ship discovery and provider-only account examples",
         )
 
     print(

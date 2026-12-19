@@ -208,3 +208,5 @@
 - Added original-key lookup, explicit account registration, authenticated refresh and contact
   updates. A missing or different update echo preserves the observed account and leaves the effect
   unknown. A conflicting location or disabled account withdraws earlier views.
+- Added an offline registration recovery example and a public TLS check for the original external
+  binding after five acknowledged nonce rejections.

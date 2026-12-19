@@ -98,12 +98,14 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    external consumer that imports only the extracted mock and the matching rustls configuration.
    Verify the resolved paths and registry versions. Run the limits, transport and signed integration
    targets offline and leave the extracted package unchanged.
-5. Require and run the [offline discovery example](dev/certwright/examples/directory.rs) from the
-   extracted crate. Compile and run the same source as the separate consumer to detect dependencies
-   that are available only in the repository. Also check provider attachment, a synthetic registry,
-   fixed key and CSR inputs and HTTPS construction from that consumer. Use the same license and MSRV
-   as the package. Run `minimal`, `scheduler` and `restart` with their declared features as they
-   land. Discovery alone does not meet the full PACKAGE gate.
+5. Require and run both [offline discovery](dev/certwright/examples/directory.rs) and
+   [account recovery](dev/certwright/examples/account/main.rs) from the extracted crate. Run the
+   account example with its declared `aws-lc-rs` feature and no HTTPS connector. Compile and run the
+   discovery source as the separate consumer to detect dependencies that are available only in the
+   repository. Also check provider attachment, a synthetic registry, fixed key and CSR inputs and
+   HTTPS construction from that consumer. Use the same license and MSRV as the package. Run
+   `minimal`, `scheduler` and `restart` with their declared features as they land. Discovery alone
+   does not meet the full PACKAGE gate.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
@@ -157,8 +159,8 @@ storage authentication or concurrent production writers. Synchronous pipe acknow
 only to this test. Never log the pipe contents.
 
 For real ES256 and EAB checks on loopback, use the
-[signed peer runner](dev/scripts/test_signed_peer.py) above. The executor is private until typed
-operations expose signing. The runner copies both crates to a temporary workspace, adds the
+[signed peer runner](dev/scripts/test_signed_peer.py) above. The typed account operations share the
+private executor. The runner copies both crates to a temporary workspace, adds the
 [loopback module](dev/certwright/tests/support/signed_peer.rs) and
 [fixed envelope checks](dev/certwright/tests/support/jws_vectors.rs) under the existing unit tests
 and checks the exact test inventory. The fixed checks exercise the Rust encoder with all seven
@@ -190,7 +192,10 @@ HEAD, fallback GET and two rejected POSTs exhaust the budget. The peer checks th
 and each new outer signature, counts requests and records synthetic effects. Also run the
 [nonce GET limits](docs/verification/phase-3.md#nonce-get-body-limits) with a declared length or
 chunked transfer across independently sized writes. Count allocations, admissions, debits and
-settlements separately. These cases establish no consent, account, order or certificate lifecycle.
+settlements separately. A separate public registration spends eight credits on one HEAD, one GET and
+six signed POSTs. It requires exact reflection of the external binding, one remote effect and a
+separate caller commitment of the account URL. The observer simulates durable acknowledgments. No
+order or certificate is created.
 
 For signed interruption tests, run
 `cargo test -p certwright --locked --lib exchange::tests::signing::recovery` from the same

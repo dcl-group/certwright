@@ -1,8 +1,8 @@
 # certwright
 
-An asynchronous Rust ACME client for DNS identifiers, under development. Use `Client::directory` to
-read an approved ACME directory. The client cannot yet register an account, issue, renew or revoke
-certificates.
+An asynchronous Rust ACME client for DNS identifiers, under development. Discover issuer
+capabilities, register or look up an account, refresh it and replace contacts. Certificate issuance,
+renewal and revocation are planned.
 
 ## Read a directory
 
@@ -50,6 +50,41 @@ A failed body can leave a committed hold even when the primary failure is `Inval
 `headers_recorded` and `body_limit_recorded`. Reconcile them with the journal before scheduling more
 work. An accepted head provides its original provider binding through `ReceiptMetadata::scope`. Keep
 the directory and resource addresses out of ordinary logs.
+
+## Work with one account
+
+Run `cargo run --features aws-lc-rs --example account`. The
+[offline example](examples/account/main.rs) uses a real signing key and a scripted interruption. Its
+[in-memory adapter](examples/account/offline.rs) checks the expected sequence only. A network
+application must additionally configure routing, TLS, durable accounting and key custody.
+
+1. Provision a dedicated signer. Bind the account claim to its versioned key fingerprint and
+   inventory. Use `AccountIdentity::new` to borrow the current directory and these collaborators.
+   Use `lookup_account` only with a key already recognized by the inventory. It never registers.
+2. For a new key, use `PendingAccount` and an explicit `Registration`. Review advertised terms
+   independently and pass `TermsConsent::approve` the exact reference. A refresh requires fresh
+   approval. Use `with_eab` for a provisioned external credential. A 200 for an existing account
+   cannot prove the external association. Call `require_external_association` if your policy
+   requires it, and enforce the same policy across workers.
+3. On success check `snapshot.usable()` and commit the exact account URL under the original claim.
+   The isolated inventory provides `record_confirmation`. A saved `AccountRecord` contains sensitive
+   plaintext observations. Authenticate and encrypt the bytes and keep an independent authoritative
+   revision. Use `resume_account` to check the actual key, then `read_account` with an unconfirmed
+   binding to obtain a new authenticated view.
+4. Send only an explicit `ContactUpdate::replace` or provider-approved `ContactUpdate::clear`. Check
+   `AccountOrigin` on success. A missing or different echo leaves the effect unknown. Reconcile with
+   a new read. No contact URI or terms link is followed automatically.
+
+A failed registration can still create an account. Retain its charge, original key and any
+`evidence.provisional_account` for comparison using `with_provisional`. A caller-approved lookup may
+recover a binding. Only an acknowledged HTTP 400 with a matching top-level `accountDoesNotExist`
+problem on that POST yields `AccountLookup::Absent`. A delayed creation can still take effect. Never
+treat a miss as permission to repeat the registration.
+
+If `evidence.operator_action()` returns a challenge, stop registration. Resolve it out of band. For
+a complete challenge, fetch the directory again, review the HTTPS terms and supply the original
+challenge and a fresh approval to `confirm_operator_action`. An incomplete challenge cannot be
+approved through this method. Record withdrawal and resolution in your shared policy.
 
 ## Address policy
 
