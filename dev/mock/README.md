@@ -54,7 +54,9 @@ its attempt count with `peer.shutdown()?.requests`. A server write does not prov
   cannot undo an effect or trigger another request.
 - Use `Step::await_client_close` to wait for the requester to stop after a scripted fragment.
   `Outcome::ClientClosed` records stream termination, including an unauthenticated disconnect. Extra
-  plaintext, server timeout and server shutdown have distinct outcomes.
+  plaintext, server timeout and server shutdown have distinct outcomes. Use
+  `Step::notify_then_await_client_close` to flush an authenticated TLS end while holding TCP open. A
+  close-delimited response must complete without waiting for the server to send FIN.
 - Use only synthetic inputs. The bounded journal contains counters and event categories. Controller
   shutdown interrupts pending waits and joins the worker. Keep the controller outside a client
   process that may be killed during a recovery test.

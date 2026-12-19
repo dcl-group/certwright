@@ -447,7 +447,12 @@ async fn exchange(
             tls.shutdown().await.map_err(|_| Outcome::Disconnected)
         }
         step::End::Abrupt => Err(Outcome::Abrupt),
-        step::End::AwaitClient => {
+        step::End::AwaitClient | step::End::NotifyThenWait => {
+            if matches!(step.end, step::End::NotifyThenWait) {
+                // RFC 5246 §7.2.1 and RFC 8446 §6.1. Alert without a TCP half-close.
+                tls.get_mut().1.send_close_notify();
+                tls.flush().await.map_err(|_| Outcome::Disconnected)?;
+            }
             let result = tls.read(&mut [0]).await;
             // A synthetic EOF from the input limiter is not evidence of peer closure.
             if tls.get_ref().0.reader().limit() == 0 {

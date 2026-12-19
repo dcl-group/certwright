@@ -60,6 +60,7 @@ pub(super) enum End {
     Notify,
     Abrupt,
     AwaitClient,
+    NotifyThenWait,
 }
 
 /// One request expectation and a bounded raw reply. The script owns temporary
@@ -248,10 +249,19 @@ impl Step {
     ///
     /// The reply may be incomplete. A TLS close or disconnected socket yields
     /// [`Outcome::ClientClosed`](crate::Outcome::ClientClosed). Extra plaintext is
-    /// invalid. The connection deadline still applies. The last call to this method
-    /// or [`Self::abrupt`] selects the ending. A prior scripted cut takes precedence.
+    /// invalid. The connection deadline still applies. The last choice of reply
+    /// ending wins. A prior scripted cut takes precedence.
     pub fn await_client_close(mut self) -> Self {
         self.end = End::AwaitClient;
+        self
+    }
+
+    /// Flush a TLS `close_notify` alert, keep TCP open and wait for the requester to close.
+    ///
+    /// Use this to distinguish authenticated end of message from a TCP half-close.
+    /// The last choice of reply ending wins. The connection timeout and earlier cuts apply.
+    pub fn notify_then_await_client_close(mut self) -> Self {
+        self.end = End::NotifyThenWait;
         self
     }
 

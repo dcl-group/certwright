@@ -100,3 +100,5 @@
   incoming byte counts so tests can order delivery and release without sleeps.
 - Added IPv6 loopback and an opt-in TLS session cache to the test peer. Verified full handshakes,
   exact Host spelling and the absence of SNI on IP literals.
+- Separated TLS close notification from TCP shutdown in the mock. Verified authenticated close
+  delimiting before TCP EOF on TLS 1.2 and 1.3.

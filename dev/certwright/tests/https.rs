@@ -721,6 +721,27 @@ fn serialized_bytes_limit_tiny_chunks_independently_of_decoded_bytes() {
 }
 
 #[test]
+fn authenticated_tls_end_completes_a_close_delimited_body_before_tcp_fin() {
+    // RFC 9112 §§6.3 and 9.8. An authenticated TLS end completes this
+    // representation, even though the peer does not send a TCP FIN first.
+    let head = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n";
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version).unwrap();
+        let body = data(&peer);
+        let step = script(&peer, head, &body).notify_then_await_client_close();
+        let result = exchange(&peer, step, limits()).unwrap();
+        assert_eq!(
+            result.evidence.decisive_attempt().unwrap().body_bytes,
+            Some(body.len())
+        );
+        let journal = peer.shutdown().unwrap();
+        assert_eq!((journal.requests, journal.connections), (1, 1));
+        assert_eq!(journal.events[0].outcome, PeerOutcome::ClientClosed);
+        assert_eq!(journal.events[0].body_bytes, body.len());
+    }
+}
+
+#[test]
 fn ninety_nine_percent_of_a_problem_still_requires_a_header_hold() {
     let peer = MockServer::start().unwrap();
     for status in [429, 503] {

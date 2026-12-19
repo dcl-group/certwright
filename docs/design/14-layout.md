@@ -120,6 +120,11 @@ not wait for EOF before replying. A later write cannot invalidate a committed ef
 explicit close observation to detect extra plaintext after the reply. Never interpret it as a new
 request.
 
+For a close-delimited reply, distinguish a TLS alert from a TCP half-close. One step can send
+[close_notify](https://www.rfc-editor.org/rfc/rfc8446#section-6.1) and wait for the requester with
+TCP still open. Check independently that the client can complete before TCP EOF. Compare against an
+abrupt end without the alert on both TLS versions.
+
 The first implementation uses Tokio, rustls with an explicit AWS-LC provider, httparse on the
 request side and rcgen for ephemeral test identities. Scripted effects are synthetic. ACME account
 state, JWS verification, nonce consumption and issuance remain future work. Keep mock-only

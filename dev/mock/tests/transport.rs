@@ -789,6 +789,28 @@ fn a_large_intermediate_uses_multiple_tls_records_with_explicit_trust() -> TestR
 }
 
 #[test]
+fn authenticated_tls_end_can_precede_a_tcp_half_close() -> TestResult {
+    // RFC 5246 §7.2.1 and RFC 8446 §6.1. Confirm EOF at TLS while the underlying
+    // TCP peer still waits for the client and has sent no FIN.
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version)?;
+        let step = ordinary()?.notify_then_await_client_close();
+        let id = peer.enqueue(step)?;
+        let mut tls = send(&peer, GET)?;
+        let mut response = Vec::new();
+        (&mut tls).take(1024).read_to_end(&mut response)?;
+        assert!(response == [OK, b"{}"].concat());
+        assert_eq!(peer.journal().events[id - 1].outcome, Outcome::Active);
+        tls.sock.set_nonblocking(true)?;
+        let pending = tls.sock.peek(&mut [0_u8]);
+        assert!(matches!(pending, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        drop(tls);
+        assert_eq!(peer.wait_done(id, WAIT)?.outcome, Outcome::ClientClosed);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_peer_observes_client_closure_separately_from_server_timeout() -> TestResult {
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         let peer = MockServer::start_with(version)?;
