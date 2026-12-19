@@ -118,9 +118,9 @@ pub trait Registry: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Reject a leaf, foreign claim, imported, confirmed, retired or purged account with
-    /// [`RegistryError::KeyConflict`]. Reject closed or changed bindings with
-    /// [`RegistryError::InvalidBinding`]. Fail closed if storage is unavailable.
+    /// Reject a closed or changed binding first with [`RegistryError::InvalidBinding`].
+    /// Otherwise reject a leaf, foreign claim, imported, confirmed, retired or purged account
+    /// with [`RegistryError::KeyConflict`]. Fail closed if storage is unavailable.
     fn reserve_account_key(
         &self,
         claim: &AccountClaim,

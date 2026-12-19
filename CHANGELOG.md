@@ -162,3 +162,5 @@
   appears in the read sequence.
 - Enforced the input nonce lifetime at the journal debit and immediately before handing off a signed
   request. A late acknowledgment cannot restart the lifetime.
+- Reported a changed or closed reservation as `InvalidBinding` even when the key role also became
+  ineligible. A fresh incompatible claim still reports `KeyConflict`.

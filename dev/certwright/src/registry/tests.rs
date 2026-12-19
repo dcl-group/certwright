@@ -173,6 +173,12 @@ fn lookup_is_read_only_and_confirmation_is_one_way() {
         Err(RegistryError::KeyConflict)
     );
     settle(&registry, &registration);
+    // Design §5.5. The same attempt changed from active to closed. A conflicting
+    // role cannot mask a stale attempt ID, even after the registration succeeded.
+    assert_eq!(
+        reserve(&registry, &registration),
+        Err(RegistryError::InvalidBinding)
+    );
 
     for id in 2..=4 {
         let binding = register(id);
@@ -181,6 +187,10 @@ fn lookup_is_read_only_and_confirmation_is_one_way() {
             Err(RegistryError::KeyConflict)
         );
         fence(&registry, &binding);
+        assert_eq!(
+            reserve(&registry, &binding),
+            Err(RegistryError::InvalidBinding)
+        );
         if id == 2 {
             assert_eq!(retire(), Ok(()));
             assert_eq!(retire(), Ok(()));

@@ -382,19 +382,20 @@ impl IsolatedRegistry {
         self.check_stores(binding)?;
         let mut inventory = self.inventory()?;
         let prior = inventory.phase(binding)?;
-        if binding.intent().claim() != &self.claim || !inventory.eligible(binding) {
-            if prior.is_none() {
-                inventory.record(binding, Phase::Denied(RegistryError::KeyConflict))?;
+        // A changed or closed attempt is stale independently of the current role.
+        // For a live attempt, eligibility still takes precedence over reusing a pin.
+        match prior {
+            Some(Phase::Closed(_)) => return Err(RegistryError::InvalidBinding),
+            _ if binding.intent().claim() != &self.claim || !inventory.eligible(binding) => {
+                if prior.is_none() {
+                    inventory.record(binding, Phase::Denied(RegistryError::KeyConflict))?;
+                }
+                return Err(RegistryError::KeyConflict);
             }
-            return Err(RegistryError::KeyConflict);
-        }
-        if let Some(phase) = prior {
-            return match phase {
-                Phase::Pinned(pin) => Ok(PinReservation::Pinned(binding.witness(pin))),
-                Phase::Deferred => Ok(PinReservation::Deferred(self.deferral)),
-                Phase::Denied(error) => Err(error),
-                Phase::Closed(_) => Err(RegistryError::InvalidBinding),
-            };
+            Some(Phase::Pinned(pin)) => return Ok(PinReservation::Pinned(binding.witness(pin))),
+            Some(Phase::Deferred) => return Ok(PinReservation::Deferred(self.deferral)),
+            Some(Phase::Denied(error)) => return Err(error),
+            None => {}
         }
         if matches!(binding.intent().purpose(), PinPurpose::Register(_)) && inventory.registering()
         {

@@ -358,6 +358,10 @@ fn an_existing_role_never_transfers_to_a_new_claim_or_generation() {
         );
         fence(&registry, &impostor);
         assert_eq!(
+            reserve(&registry, &impostor),
+            Err(RegistryError::InvalidBinding)
+        );
+        assert_eq!(
             registry.record_confirmation(&current, &other, &account()),
             Err(RegistryError::KeyConflict)
         );

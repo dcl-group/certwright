@@ -286,17 +286,21 @@ from a pin for an individual attempt. Enforce these comparisons atomically.
 
 For registration, bind `AccountClaim` to the provider, directory, caller's stable account ID and key
 fingerprint. Recheck generation and lifecycle at reservation and dispatch. Record the confirmed
-account URL once known. Apply these `reserve_account_key` outcomes in order.
+account URL once known. After validating the stores, arguments and operation purpose, apply these
+`reserve_account_key` outcomes in order. A changed binding includes an existing attempt ID offered
+with a different claim. A new valid binding for a foreign claim instead fails the role check. This
+makes stale attempts identifiable even if the role changed after settlement. Apply the same
+binding-first rule to finalization.
 
-| Registration state                                                                                            | Result                                                                                            |
-| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Leaf role, different claim, unlocated existing account, confirmed account URL, retired or purged account role | Return `KeyConflict` for registration. Preserve the existing role and URL.                        |
-| Fenced attempt ID or changed attempt binding                                                                  | Reject the call. A closed attempt can never regain authority.                                     |
-| Same pending claim, same active attempt and identical binding                                                 | Return its existing witness without adding a pin.                                                 |
-| Another worker still authorized to dispatch for this claim                                                    | Defer competing registration until the other worker has been fenced.                              |
-| Same pending claim, fresh eligible attempt after a committed badNonce rejection and prior pin release         | Return a **new** pin and witness for the same permanent role. Reusing the pending claim is valid. |
-| First approved attempt or another explicitly authorized attempt for the same pending claim                    | Establish or retain the pending role and create a distinct attempt pin.                           |
-| Any other case                                                                                                | Stop without a new pin or registration.                                                           |
+| Registration state                                                                                            | Result                                                                                             |
+| ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Fenced or settled attempt ID, or changed attempt binding                                                      | Return `InvalidBinding` before checking the key role. A closed attempt can never regain authority. |
+| Leaf role, different claim, unlocated existing account, confirmed account URL, retired or purged account role | Return `KeyConflict` for registration. Preserve the existing role and URL.                         |
+| Same pending claim, same active attempt and identical binding                                                 | Return its existing witness without adding a pin.                                                  |
+| Another worker still authorized to dispatch for this claim                                                    | Defer competing registration until the other worker has been fenced.                               |
+| Same pending claim, fresh eligible attempt after a committed badNonce rejection and prior pin release         | Return a **new** pin and witness for the same permanent role. Reusing the pending claim is valid.  |
+| First approved attempt or another explicitly authorized attempt for the same pending claim                    | Establish or retain the pending role and create a distinct attempt pin.                            |
+| Any other case                                                                                                | Stop without a new pin or registration.                                                            |
 
 The pin proves key-role compatibility. Permission to register still requires current
 [consent and EAB checks](06-directory-accounts.md#63-consent-and-external-binding), a fresh permit
