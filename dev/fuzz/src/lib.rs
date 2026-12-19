@@ -60,8 +60,10 @@ use protocol::{
     Relation, ResponseInfo, RetryAdvice, RetrySource, RetryStatus,
 };
 
+mod delay;
 mod framing;
 mod links;
+pub use delay::retry;
 pub use framing::framing;
 pub use links::link;
 
@@ -344,39 +346,6 @@ fn parts(input: &[u8]) -> impl Iterator<Item = &[u8]> {
 fn with_fields(mut fields: Vec<Field<'_>>) -> Sample {
     fields.push(("Content-Type", b"application/json"));
     sample(200, &fields, DIRECTORY)
-}
-
-/// Interpret a Date followed by zero or more Retry-After fields.
-///
-/// # Panics
-///
-/// Reports a fuzz failure if field multiplicity or receipt time disagrees with the resolved delay.
-pub fn retry(input: &[u8]) {
-    use certwright::RetryStatus;
-
-    let mut tokens = parts(input);
-    let date = tokens.next().unwrap();
-    let mut fields = vec![("Date", date)];
-    fields.extend(tokens.map(|v| ("Retry-After", v)));
-    let count = fields.len().saturating_sub(1);
-    let response = with_fields(fields);
-    if let Ok(observed) = response.outcome {
-        let attempt = observed.evidence.decisive_attempt().unwrap();
-        let advice = attempt.metadata.as_ref().unwrap().advice();
-        match count {
-            0 => assert_eq!(advice.status(), RetryStatus::Missing),
-            1 => {
-                if let Some(earliest) = advice.earliest() {
-                    assert_eq!(advice.status(), RetryStatus::Valid);
-                    assert_eq!(
-                        earliest.duration_since(advice.observed_at()).ok(),
-                        advice.delay()
-                    );
-                }
-            }
-            _ => assert_eq!(advice.status(), RetryStatus::Ambiguous),
-        }
-    }
 }
 
 #[cfg(test)]

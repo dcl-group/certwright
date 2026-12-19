@@ -40,7 +40,10 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   resource case the configured directory is at `/directory`. Check exact index spelling, anchor
   context, diagnostic precedence and separation of human and resource relations. Adding a matching
   index must preserve independent resource links unless it exceeds a limit.
-- `retry` supplies Date followed by zero or more Retry-After occurrences with the same delimiter.
+- [`retry`](src/delay.rs) supplies Date followed by zero or more Retry-After occurrences with the
+  same delimiter. Use `@0\0` to omit Date and `@2\0` to supply two dates. A separate grammar and
+  Gregorian day count check multiplicity, source, calendar, overflow, skew and exact time. The clock
+  is fixed at 2026-12-18T00:00:00Z. Its inclusive fiftieth anniversary is in 2076.
 - [`framing`](src/framing.rs) accepts an optional NUL-terminated tag. Use `G` for GET or `H` for
   HEAD followed by `200`, `204`, `304`, `429` or `503`. Untagged inputs still select GET 200. Each
   remaining NUL-delimited occurrence starts with a selector for Content-Length (`L`),

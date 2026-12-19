@@ -58,6 +58,24 @@ def framing_contexts():
                     yield tag + b"L1,1\0" + advice
 
 
+def delay_contexts():
+    """RFC 9110 §§5.6.7 and 10.2.3 at 2026-12-18T00:00:00Z, design §4.4."""
+    epoch = b"Thu, 01 Jan 1970 00:00:00 GMT"
+    last = b"Fri, 31 Dec 9999 23:59:59 GMT"
+    for value in (
+        b"", b" 000\t", b"251604748799", b"251604748800",
+        b"18446744073709551616", b"18446744073709551616x",
+        b"Mon, 01 Jan 1900 00:00:00 GMT", b"Tue, 29 Feb 2000 23:59:59 GMT",
+        b"Friday, 18-Dec-76 00:00:00 GMT", b"Saturday, 18-Dec-76 00:00:01 GMT",
+        b"Sunday, 06-Nov-94 08:49:37 GMT", b"Sun Nov  6 08:49:37 1994",
+        b"Sun Nov 06 08:49:37 1994", last,
+    ):
+        yield b"@0\0" + value
+    yield epoch + b"\0" + last
+    yield b"@2\0" + b"\0".join([epoch, epoch, last])
+    yield b"@2\0" + b"\0".join([last, epoch, b"0", b"1"])
+
+
 def index_contexts():
     """RFC 8288 §3, RFC 8555 §7.1 and design §4.2, including both precedence orders."""
     matched = b"</directory>; rel=index"
@@ -150,6 +168,7 @@ def seeds():
     }
     batches["framing"].extend(framing_contexts())
     batches["link"].extend(index_contexts())
+    batches["retry"].extend(delay_contexts())
     for n in (511, 512, 513, 8191, 8192, 8193):
         batches["url"].append(base.ljust(n, b"a"))
     for n in (65535, 65536, 65537):
