@@ -461,3 +461,92 @@ fn the_account_role_is_still_required_at_debit_for_both_resource_uses() {
         }
     }
 }
+
+// Design §§4.1 and 5.5. A pending registration can consume the last slot in the
+// bounded history without any HTTP debit. Its nonce child has no implicit capacity.
+#[test]
+fn the_volatile_history_limit_counts_the_signed_parent_and_its_nonce_child() {
+    use super::{CORRELATION, ENDPOINTS, OPERATION, SECOND};
+    use crate::{
+        AccountIdentity, CorrelationToken, OperationContext, PendingAccount, Registration,
+    };
+
+    for available in [1, 2] {
+        let warmup = 1_024 - available;
+        let mut replies: Vec<_> = (0..warmup)
+            .map(|_| Reply {
+                status: 200,
+                bytes: ENDPOINTS,
+                ..Reply::get(None)
+            })
+            .collect();
+        if available == 2 {
+            replies.push(Reply::head(200, Some("AA")));
+            replies.push(Reply {
+                status: 201,
+                bytes: br#"{"status":"valid"}"#,
+                extra: &[("Location", b"/id")],
+                ..Reply::success("AA", None)
+            });
+        }
+        let h = paused(Gate::Post(u128::MAX), replies);
+        let tag = CorrelationToken::new(CORRELATION).unwrap();
+        let context = |i: u128| OperationContext {
+            scope: h.client.scope(),
+            operation: OperationId::new(i.to_be_bytes()).unwrap(),
+            correlation: &tag,
+            deadline: h.client.deadline_after(OPERATION).unwrap(),
+            cancellation: h.log.control.as_ref(),
+            attempt_limit: 2,
+            commit_timeout: SECOND,
+        };
+        let discover = |i| {
+            drive(
+                h.client
+                    .directory(&context(i), h.client.scope().directory()),
+            )
+        };
+        for i in 1..=warmup {
+            assert!(discover(u128::try_from(i).unwrap()).is_ok());
+        }
+        let current = h.client.cached_directory().unwrap().unwrap();
+        let identity = AccountIdentity::new(&current, &h.key, &h.registry, &h.claim);
+        let outcome = drive(h.client.register_account(
+            &context(2_000),
+            &PendingAccount::new(&identity),
+            Registration::new(),
+        ));
+        if available == 1 {
+            let error = outcome.unwrap_err();
+            assert_eq!(error.kind, FailureKind::BudgetExhausted);
+            assert_eq!(error.effect, Certainty::Unsent);
+            let [parent] = error.evidence.attempts.as_slice() else {
+                panic!("unexpected child allocation")
+            };
+            assert!(!parent.dispatched());
+            assert_eq!(
+                parent.pin.as_ref().unwrap().released,
+                Some(ReleaseKind::Fenced)
+            );
+        } else {
+            let observed = outcome.unwrap();
+            assert!(observed.value.usable().is_some());
+            let [parent, child] = observed.evidence.attempts.as_slice() else {
+                panic!("expected nonce child")
+            };
+            assert_eq!(child.parent, Some(parent.id));
+            assert!(parent.settled && child.settled);
+            assert_eq!(parent.effect, Certainty::Confirmed);
+        }
+        let blocked = discover(2_001).unwrap_err();
+        assert_eq!(blocked.kind, FailureKind::BudgetExhausted);
+        assert!(blocked.evidence.attempts.is_empty());
+        assert_eq!(discover(1).unwrap_err().kind, FailureKind::PolicyDenied);
+        let submitted = usize::from(available == 2);
+        assert_eq!(h.log.count(Mark::Debit), warmup + 2 * submitted);
+        assert_eq!(h.log.count(Mark::Settle), warmup + 2 * submitted);
+        assert_eq!(h.log.count(Mark::Write), submitted);
+        assert_eq!(h.log.count(Mark::Sign), submitted);
+        assert!(h.client.transport.queue.lock().unwrap().is_empty());
+    }
+}
