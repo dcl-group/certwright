@@ -8,7 +8,7 @@ use rustls::{
     ProtocolVersion, ServerConfig, SupportedProtocolVersion,
     crypto::aws_lc_rs,
     pki_types::PrivatePkcs8KeyDer,
-    server::NoServerSessionStorage,
+    server::{NoServerSessionStorage, ServerSessionMemoryCache},
     sign::{CertifiedKey, SingleCertAndKey},
     version::{TLS12, TLS13},
 };
@@ -56,9 +56,11 @@ fn key_pair() -> Result<Zeroizing<KeyPair>, MockError> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Chain {
-    Direct,
-    Large,
+pub(super) enum TlsProfile {
+    Standard,
+    LargeChain,
+    Ipv6,
+    Resumable,
 }
 
 fn authority(name: &str, path_len: u8) -> CertificateParams {
@@ -72,15 +74,23 @@ fn authority(name: &str, path_len: u8) -> CertificateParams {
 
 pub(super) fn generate(
     version: TlsVersion,
-    chain: Chain,
+    profile: TlsProfile,
     alpn: Alpn,
 ) -> Result<(TlsAcceptor, Vec<u8>), MockError> {
-    let ca = authority("Mock root", u8::from(matches!(chain, Chain::Large)));
+    let ca = authority(
+        "Mock root",
+        u8::from(matches!(profile, TlsProfile::LargeChain)),
+    );
     let ca_key = key_pair()?;
     let issuer = CertifiedIssuer::self_signed(ca, &*ca_key).map_err(|_| MockError::Identity)?;
 
     // RFC 5280 §§4.2.1.6, 4.2.1.12. Trust is scoped to an individual test.
-    let mut leaf = CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])
+    let literal = if matches!(profile, TlsProfile::Ipv6) {
+        "::1"
+    } else {
+        "127.0.0.1"
+    };
+    let mut leaf = CertificateParams::new(vec!["localhost".into(), literal.into()])
         .map_err(|_| MockError::Identity)?;
     leaf.distinguished_name
         .push(DnType::CommonName, "Mock server");
@@ -88,14 +98,14 @@ pub(super) fn generate(
     leaf.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     leaf.use_authority_key_identifier_extension = true;
     let leaf_key = key_pair()?;
-    let certificates = match chain {
-        Chain::Direct => {
+    let certificates = match profile {
+        TlsProfile::Standard | TlsProfile::Ipv6 | TlsProfile::Resumable => {
             let cert = leaf
                 .signed_by(&*leaf_key, &issuer)
                 .map_err(|_| MockError::Identity)?;
             vec![cert.into()]
         }
-        Chain::Large => {
+        TlsProfile::LargeChain => {
             let mut intermediate = authority("Mock intermediate", 0);
             // RFC 5280 §4.2 and RFC 5612 §2. Use the example enterprise number
             // and a DER OCTET STRING containing exactly 32 KiB of zero octets.
@@ -134,14 +144,21 @@ pub(super) fn generate(
         .map_err(|_| MockError::Identity)?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(SingleCertAndKey::from(certified)));
-    // RFC 7301 §3.1. Only the negotiation fixture offers HTTP/2. Never resume a session.
+    // RFC 7301 §3.1. Only the negotiation fixture offers HTTP/2.
     config.alpn_protocols = match alpn {
         Alpn::Http11 => vec![b"http/1.1".to_vec()],
         Alpn::Absent => Vec::new(),
         Alpn::Http2Only => vec![b"h2".to_vec()],
     };
-    config.session_storage = Arc::new(NoServerSessionStorage {});
-    config.send_tls13_tickets = 0;
+    // RFC 5246 §7.3 and RFC 8446 §4.6.1. Only the positive control stores sessions.
+    // Bound the in-memory cache to this one disposable server and keep early data disabled.
+    if matches!(profile, TlsProfile::Resumable) {
+        config.session_storage = ServerSessionMemoryCache::new(8);
+        config.send_tls13_tickets = 2;
+    } else {
+        config.session_storage = Arc::new(NoServerSessionStorage {});
+        config.send_tls13_tickets = 0;
+    }
     config.max_early_data_size = 0;
     Ok((TlsAcceptor::from(Arc::new(config)), issuer.der().to_vec()))
 }

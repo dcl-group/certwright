@@ -7,7 +7,7 @@ mod step;
 
 use std::{
     error, fmt,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{Arc, mpsc},
     thread::{self, JoinHandle},
     time::Duration,
@@ -24,7 +24,7 @@ use tokio_rustls::TlsAcceptor;
 
 use control::Control;
 pub use control::{Event, Journal, Outcome};
-use identity::Chain;
+use identity::TlsProfile;
 pub use identity::{Alpn, TlsVersion};
 pub use step::{Barrier, Step};
 
@@ -139,7 +139,7 @@ impl MockServer {
     ///
     /// Returns the same startup failures as [`Self::start_with`].
     pub fn start_with_alpn(version: TlsVersion, alpn: Alpn) -> Result<Self, MockError> {
-        Self::launch(version, Chain::Direct, alpn)
+        Self::launch(version, TlsProfile::Standard, alpn)
     }
 
     /// Exercise handshake accounting with a valid intermediate larger than 32 KiB.
@@ -151,10 +151,31 @@ impl MockServer {
     ///
     /// Returns the same startup failures as [`Self::start_with`].
     pub fn start_with_large_chain(version: TlsVersion) -> Result<Self, MockError> {
-        Self::launch(version, Chain::Large, Alpn::Http11)
+        Self::launch(version, TlsProfile::LargeChain, Alpn::Http11)
     }
 
-    fn launch(version: TlsVersion, chain: Chain, alpn: Alpn) -> Result<Self, MockError> {
+    /// Bind only the IPv6 loopback address. The fresh certificate covers `localhost` and `::1`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same startup failures as [`Self::start_with`], including unavailable IPv6.
+    pub fn start_ipv6(version: TlsVersion) -> Result<Self, MockError> {
+        Self::launch(version, TlsProfile::Ipv6, Alpn::Http11)
+    }
+
+    /// Allow session resumption for a controlled comparison with one-shot clients.
+    ///
+    /// All other profiles disable resumption. This server keeps at most eight sessions
+    /// in memory, advertises two TLS 1.3 tickets and never enables early data.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same startup failures as [`Self::start_with`].
+    pub fn start_with_resumption(version: TlsVersion) -> Result<Self, MockError> {
+        Self::launch(version, TlsProfile::Resumable, Alpn::Http11)
+    }
+
+    fn launch(version: TlsVersion, profile: TlsProfile, alpn: Alpn) -> Result<Self, MockError> {
         let control = Arc::new(Control::new()?);
         let shared = Arc::clone(&control);
         let (ready, started) = mpsc::sync_channel(1);
@@ -162,7 +183,7 @@ impl MockServer {
         let worker = thread::Builder::new()
             .name("mock-loopback".into())
             .spawn(move || {
-                let result = run(version, chain, alpn, &shared, ready, stopped);
+                let result = run(version, profile, alpn, &shared, ready, stopped);
                 shared.close();
                 result
             })
@@ -308,20 +329,25 @@ impl Drop for MockServer {
 
 fn run(
     version: TlsVersion,
-    chain: Chain,
+    profile: TlsProfile,
     alpn: Alpn,
     control: &Control,
     ready: mpsc::SyncSender<(SocketAddr, Vec<u8>)>,
     mut stopped: oneshot::Receiver<()>,
 ) -> Result<(), MockError> {
-    let (acceptor, root) = identity::generate(version, chain, alpn)?;
+    let (acceptor, root) = identity::generate(version, profile, alpn)?;
     let runtime = runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .map_err(|_| MockError::Startup)?;
     runtime.block_on(async move {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        let loopback = if matches!(profile, TlsProfile::Ipv6) {
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+        let listener = TcpListener::bind((loopback, 0))
             .await
             .map_err(|_| MockError::Startup)?;
         #[cfg(test)]
@@ -384,7 +410,13 @@ async fn exchange(
         .await
         .map_err(|_| Outcome::TlsFailed)?;
     let session = tls.get_ref().1;
-    control.update(|e| e.tls = identity::negotiated(session.protocol_version()));
+    control.update(|e| {
+        e.tls = identity::negotiated(session.protocol_version());
+        e.sni_present = session.server_name().is_some();
+        e.resumed = session
+            .handshake_kind()
+            .map(|kind| kind == rustls::HandshakeKind::Resumed);
+    });
     if session.alpn_protocol() == Some(b"h2") {
         return Err(Outcome::UnsupportedProtocol);
     }

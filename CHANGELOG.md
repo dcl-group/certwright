@@ -98,3 +98,5 @@
   year beyond 9999. Retained the date source without scheduling a retry.
 - Kept the mock request boundary active through a pre-effect pause. Added a bounded wait for
   incoming byte counts so tests can order delivery and release without sleeps.
+- Added IPv6 loopback and an opt-in TLS session cache to the test peer. Verified full handshakes,
+  exact Host spelling and the absence of SNI on IP literals.

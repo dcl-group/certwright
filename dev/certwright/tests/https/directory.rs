@@ -378,3 +378,29 @@ fn optional_endpoint_refreshes_and_escaped_profile_limits() {
         assert_eq!(f.pinned.calls.load(SeqCst), cases.len());
     }
 }
+
+#[test]
+fn two_calls_on_one_client_use_fresh_handshakes_even_when_resumption_is_offered() {
+    // RFC 5246 §7.3 and RFC 8446 §4.6.1. The mock's independent positive
+    // control resumes with the same server configuration and a client session cache.
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with_resumption(version).unwrap();
+        let f = Fixture::new(&peer, limits());
+        for operation in [1, 2] {
+            let id = queue(&peer, &data(&peer));
+            let directory = rt.block_on(f.fetch(operation)).unwrap().value;
+            assert_eq!(directory.endpoint_revision(), 1);
+            let event = peer.wait_done(id, TIMEOUT).unwrap();
+            assert_eq!(event.resumed, Some(false));
+            assert_eq!(event.tls, Some(version));
+            assert!(event.sni_present && event.request);
+        }
+        let journal = peer.shutdown().unwrap();
+        assert_eq!(
+            (journal.requests, journal.connections, journal.effects),
+            (2, 2, 0)
+        );
+        assert_eq!(f.pinned.calls.load(SeqCst), 2);
+    }
+}

@@ -2,8 +2,8 @@
 
 A scriptable loopback HTTPS peer for client tests. Queue exact responses, pause delivery at specific
 offsets and compare the server's counters with a client's journal. Each instance has a fresh test
-root, an ephemeral IPv4 loopback port and one joined worker. It serves one request per connection.
-Use a separate instance for each independent scenario.
+root, an ephemeral loopback port and one joined worker. It serves one request per connection. Use a
+separate instance for each independent scenario.
 
 ## First script
 
@@ -35,6 +35,11 @@ its attempt count with `peer.shutdown()?.requests`. A server write does not prov
   multi-record handshake with a valid intermediate larger than 32 KiB. Never install a test root
   globally. Use `start_with_alpn` to omit ALPN or offer only HTTP/2. The latter is a negotiation
   fixture. It closes immediately on HTTP/2 selection and never runs an HTTP/2 server.
+- The default address is IPv4 loopback. `start_ipv6` binds only `::1` and includes it in the fresh
+  certificate. Use `start_with_resumption` for a separate IPv4 peer that accepts session reuse.
+  Other modes disable it. The comparison cache holds up to eight sessions for that instance. No mode
+  accepts early data. The event records `sni_present` and `resumed` without retaining names or
+  tickets.
 - A step can match exact headers, SNI and body bytes, trigger one synthetic effect or break the
   connection at a barrier. The server independently decodes requests and writes raw responses. The
   supplied status and purpose are local scenario labels. No server routine validates an ACME

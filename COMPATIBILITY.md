@@ -16,7 +16,10 @@ transport. [Response checks](dev/certwright/tests/protocol.rs) cover metadata an
 with synthetic inputs. [Loopback HTTPS checks](dev/certwright/tests/https/directory.rs) confirm the
 same cache, metadata, problem size and hold behavior through the bundled connector. The
 [negotiation tests](dev/certwright/tests/https.rs) cover both supported TLS versions and reject
-missing or incompatible ALPN. These checks establish no support for a CA or profile.
+missing or incompatible ALPN. Literal IPv4 and IPv6 loopback connections omit SNI and bypass the
+resolver. A [comparison peer](dev/mock/tests/transport.rs) resumes a session for a caching control
+client. The bundled connector performs a fresh handshake on each call. These checks establish no
+support for a CA or profile.
 
 ## Initial restrictions
 

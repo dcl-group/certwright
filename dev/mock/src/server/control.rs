@@ -57,6 +57,10 @@ pub struct Event {
     pub status: Option<u16>,
     /// Version after a completed TLS handshake, if any.
     pub tls: Option<TlsVersion>,
+    /// Whether a completed handshake carried a server name (RFC 6066 §3). No name is retained.
+    pub sni_present: bool,
+    /// Whether the handshake resumed a session. Absent if no handshake kind was observed.
+    pub resumed: Option<bool>,
     /// Whether a complete, supported request was read, including a mismatched one.
     pub request: bool,
     /// Whether the script's synthetic effect occurred.
@@ -173,6 +177,8 @@ impl Control {
             purpose: step.as_ref().map_or(0, |s| s.purpose),
             status: step.as_ref().and_then(|s| s.status),
             tls: None,
+            sni_present: false,
+            resumed: None,
             request: false,
             effect: false,
             request_bytes: 0,

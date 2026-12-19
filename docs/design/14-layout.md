@@ -97,6 +97,15 @@ bounded raw-byte writer for split informational heads, conflicting framing in ei
 coalesced body bytes, truncation and early connection closure. A normalizing server framework cannot
 substitute for these cases.
 
+The peer binds an ephemeral port on IPv4 or IPv6 loopback only. Keep the
+[no-resumption client rule](04-transport.md#42-routing-and-tls) observable. One comparison server
+can enable a bounded instance-local cache and two
+[TLS 1.3 tickets](https://www.rfc-editor.org/rfc/rfc8446#section-4.6.1). Prove a second handshake
+can resume with a caching control client. Require two fresh handshakes for the bundled client on
+both TLS versions. Never enable early data. Record only the negotiated version and whether a server
+name and a resumed session were observed. Require the exact Host and no
+[SNI on literal IP targets](https://www.rfc-editor.org/rfc/rfc6066#section-3).
+
 Apply a local one-request profile. Reject any Upgrade field and any case-insensitive upgrade option
 in a [Connection list](https://www.rfc-editor.org/rfc/rfc9110#section-7.6.1) before matching a
 script. A lone option does not establish a protocol switch under

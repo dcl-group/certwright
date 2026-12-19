@@ -38,7 +38,14 @@ fn negotiate(
     versions: &[&'static SupportedProtocolVersion],
     alpn: &[u8],
 ) -> TestResult<Client> {
-    assert!(address.ip().is_loopback());
+    open(address, client_config(root, versions, alpn)?, name, alpn)
+}
+
+fn client_config(
+    root: &[u8],
+    versions: &[&'static SupportedProtocolVersion],
+    alpn: &[u8],
+) -> TestResult<Arc<ClientConfig>> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(root.to_vec()))?;
     let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
@@ -47,7 +54,17 @@ fn negotiate(
         .with_no_client_auth();
     // RFC 7301 §3.1. Offer exactly one application protocol.
     config.alpn_protocols = vec![alpn.to_vec()];
-    let mut conn = ClientConnection::new(Arc::new(config), ServerName::try_from(name.to_owned())?)?;
+    Ok(Arc::new(config))
+}
+
+fn open(
+    address: SocketAddr,
+    config: Arc<ClientConfig>,
+    name: &str,
+    alpn: &[u8],
+) -> TestResult<Client> {
+    assert!(address.ip().is_loopback());
+    let mut conn = ClientConnection::new(config, ServerName::try_from(name.to_owned())?)?;
     let mut socket = TcpStream::connect_timeout(&address, WAIT)?;
     socket.set_read_timeout(Some(WAIT))?;
     socket.set_write_timeout(Some(WAIT))?;
@@ -71,6 +88,56 @@ fn receive(tls: Client) -> io::Result<Vec<u8>> {
 
 fn ordinary() -> Result<Step, MockError> {
     Step::new("GET", "localhost", "/", OK, b"{}")
+}
+
+#[test]
+fn the_resumption_fixture_distinguishes_fresh_and_reused_sessions() -> TestResult {
+    // A positive control for RFC 5246 §7.3 and RFC 8446 §4.6.1. Read the entire
+    // response to process TLS 1.3 tickets before reconnecting with the same cache.
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        for resumable in [false, true] {
+            let peer = if resumable {
+                MockServer::start_with_resumption(version)?
+            } else {
+                MockServer::start_with(version)?
+            };
+            let config = client_config(peer.root_der(), &[&TLS13, &TLS12], b"http/1.1")?;
+            for expected in [false, resumable] {
+                let id = peer.enqueue(ordinary()?)?;
+                let mut tls = open(peer.addr(), Arc::clone(&config), "localhost", b"http/1.1")?;
+                assert_eq!(
+                    tls.conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed),
+                    expected
+                );
+                tls.write_all(GET)?;
+                tls.flush()?;
+                assert!(receive(tls)?.ends_with(b"{}"));
+                let event = peer.wait_done(id, WAIT)?;
+                assert!(event.request && event.sni_present);
+                assert_eq!(event.tls, Some(version));
+                assert_eq!(event.resumed, Some(expected));
+            }
+            assert_eq!(peer.shutdown()?.connections, 2);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ipv6_loopback_uses_a_literal_certificate_and_no_server_name() -> TestResult {
+    // RFC 6066 §3 and RFC 5280 §4.2.1.6. No V4 fallback or resolver is involved.
+    let peer = MockServer::start_ipv6(TlsVersion::Tls13)?;
+    assert_eq!(peer.addr().ip(), std::net::Ipv6Addr::LOCALHOST);
+    let host = peer.addr().to_string();
+    let id = peer.enqueue(Step::new("GET", &host, "/", OK, b"{}")?)?;
+    let mut tls = connect(peer.addr(), peer.root_der(), "::1")?;
+    tls.write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes())?;
+    tls.flush()?;
+    assert!(receive(tls)?.ends_with(b"{}"));
+    let event = peer.wait_done(id, WAIT)?;
+    assert!(event.request && !event.sni_present);
+    assert_eq!(event.resumed, Some(false));
+    Ok(())
 }
 
 #[test]

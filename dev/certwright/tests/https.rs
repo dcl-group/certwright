@@ -78,6 +78,10 @@ fn limits() -> Limits {
 }
 
 fn routes(origin: &str, limits: &Limits) -> RoutingPolicy {
+    routes_at(origin, limits, LOOPBACK)
+}
+
+fn routes_at(origin: &str, limits: &Limits, address: IpAddr) -> RoutingPolicy {
     let directory = DirectoryUrl::new(&format!("{origin}{TARGET}"), limits).unwrap();
     let scope = Scope::new(ProviderId::new([1; 16]).unwrap(), 1, directory.clone());
     let mut policy = RoutingPolicy::new(scope);
@@ -88,7 +92,7 @@ fn routes(origin: &str, limits: &Limits) -> RoutingPolicy {
         Purpose::NewOrder,
     ] {
         policy = policy
-            .with_address(purpose, directory.target(), LOOPBACK)
+            .with_address(purpose, directory.target(), address)
             .unwrap();
     }
     policy
@@ -174,6 +178,55 @@ fn exchange(peer: &MockServer, step: Step, limits: Limits) -> Outcome<DirectoryS
     assert_eq!(attempt.effect, Certainty::NotApplicable);
     assert!(attempt.dispatched() && attempt.handed_off() && attempt.settled);
     result
+}
+
+#[test]
+fn literal_targets_skip_dns_and_sni_and_dns_authorities_keep_their_spelling() {
+    // RFC 6066 §3 excludes IP literals from SNI. RFC 9112 §3.2 and design §4.2
+    // require the original authority in Host, including case, brackets and port.
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        for name in ["127.0.0.1", "[::1]", "LoCaLhOsT"] {
+            let peer = if name == "[::1]" {
+                MockServer::start_ipv6(version).unwrap()
+            } else {
+                MockServer::start_with(version).unwrap()
+            };
+            let dns = name == "LoCaLhOsT";
+            let authority = format!("{name}:{}", peer.addr().port());
+            let origin = format!("https://{authority}");
+            let config = limits();
+            let policy = routes_at(&origin, &config, peer.addr().ip());
+            let pinned = Pinned::new(vec![peer.addr().ip()]);
+            let connector =
+                HttpsTransport::new(policy.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
+            let body = format!(
+                r#"{{"newOrder":"{origin}/order","newNonce":"{origin}/nonce","newAccount":"{origin}/account"}}"#
+            );
+            let step = Step::new(
+                "GET",
+                &authority,
+                TARGET,
+                fixed(body.len()).as_bytes(),
+                body.as_bytes(),
+            )
+            .unwrap();
+            let step = if dns {
+                step.expect_sni("localhost").unwrap()
+            } else {
+                step
+            };
+            let id = peer.enqueue(step).unwrap();
+            let value = run(connector, policy, config).unwrap().value;
+            let event = peer.wait_done(id, TIMEOUT).unwrap();
+            assert!(event.request && !event.effect);
+            assert_eq!(event.sni_present, dns);
+            assert_eq!(event.tls, Some(version));
+            assert_eq!(event.resumed, Some(false));
+            assert_eq!(pinned.calls.load(SeqCst), usize::from(dns));
+            assert_eq!(value.data().new_order().as_str(), format!("{origin}/order"));
+            assert_eq!(peer.shutdown().unwrap().connections, 1);
+        }
+    }
 }
 
 #[test]
