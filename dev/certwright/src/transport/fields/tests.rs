@@ -15,6 +15,28 @@ fn projected(fields: &[(&str, &[u8])]) -> ResponseFields {
 }
 
 #[test]
+fn nonce_and_cache_control_preserve_each_occurrence_without_formatting_values() {
+    // RFC 8555 sections 6.5.1 and 7.2. Projection does not combine or validate field values.
+    let fields = projected(&[
+        ("Replay-Nonce", b"private-marker"),
+        ("replay-nonce", b"second"),
+        ("Cache-Control", b"private"),
+        ("cache-control", b"no-store"),
+    ]);
+    assert!(
+        fields
+            .values("replay-nonce")
+            .eq([b"private-marker".as_slice(), b"second"])
+    );
+    assert!(
+        fields
+            .values("cache-control")
+            .eq([b"private".as_slice(), b"no-store"])
+    );
+    assert!(!format!("{fields:?}").contains("private-marker"));
+}
+
+#[test]
 fn validate_only_the_decoder_visible_fields() {
     let cl = ("CONTENT-length", b"2".as_slice());
     let te = ("Transfer-Encoding", b" \tChuNKeD\t".as_slice());

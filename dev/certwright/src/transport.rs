@@ -9,6 +9,9 @@ use crate::{
 };
 
 use self::fields::{Framing, Refusal};
+#[cfg(feature = "https")]
+pub(crate) use fields::transient;
+use zeroize::Zeroizing;
 
 mod fields;
 mod receipt;
@@ -373,6 +376,7 @@ impl BodyLimits {
     ///
     /// Rejects data over the ceiling or inconsistent with a declared length.
     pub fn finish(self, bytes: Vec<u8>) -> AdapterResult<BodyBytes> {
+        let bytes = Zeroizing::new(bytes);
         if bytes.len() > self.cap || self.length.is_some_and(|len| len != bytes.len()) {
             return Err(AdapterError::InvalidResponse);
         }
@@ -390,7 +394,7 @@ impl BodyLimits {
 /// The complete, bounded application data for one response.
 pub struct BodyBytes {
     key: Arc<()>,
-    bytes: Vec<u8>,
+    bytes: Zeroizing<Vec<u8>>,
 }
 
 impl fmt::Debug for BodyBytes {
@@ -402,7 +406,7 @@ impl fmt::Debug for BodyBytes {
 pub(crate) struct BodyKey(Arc<()>);
 
 impl BodyKey {
-    pub(crate) fn open(self, body: BodyBytes) -> AdapterResult<Vec<u8>> {
+    pub(crate) fn open(self, body: BodyBytes) -> AdapterResult<Zeroizing<Vec<u8>>> {
         if !Arc::ptr_eq(&self.0, &body.key) {
             return Err(AdapterError::InvalidResponse);
         }

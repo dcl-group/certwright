@@ -18,6 +18,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
+use zeroize::Zeroizing;
 
 use crate::{AdapterError, AdapterResult, Limits, Method, Target};
 
@@ -82,8 +83,14 @@ pub(super) fn request(
             .header(header::CONTENT_TYPE, "application/jose+json")
             .header(header::CONTENT_LENGTH, payload.len());
     }
+    // Keep a single wiping owner through all Bytes clones, including partial writes.
+    let bytes = if payload.is_empty() {
+        Bytes::new()
+    } else {
+        Bytes::from_owner(crate::transport::transient(payload)?)
+    };
     let request = builder
-        .body(Full::new(Bytes::copy_from_slice(payload)))
+        .body(Full::new(bytes))
         .map_err(|_| AdapterError::PolicyDenied)?;
     // Compare the entire origin-form, including any empty query marker, before resolution.
     let uri = request.uri();
@@ -203,7 +210,7 @@ impl HttpsBody {
             return Err(AdapterError::InvalidResponse);
         }
         self.input.resume(cap)?;
-        let mut bytes = Vec::new();
+        let mut bytes = Zeroizing::new(Vec::new());
         bytes
             .try_reserve_exact(expected)
             .map_err(|_| AdapterError::BudgetExhausted)?;
@@ -243,6 +250,7 @@ impl HttpsBody {
         if self.close_delimited && !self.input.clean_eof()? {
             return Err(AdapterError::InvalidResponse);
         }
-        Ok(bytes)
+        // Transfer directly to BodyLimits::finish. Errors and interrupted reads wipe here.
+        Ok(std::mem::take(&mut *bytes))
     }
 }

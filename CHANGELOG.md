@@ -108,3 +108,5 @@
   scope and size checks, directory metadata and problem identifiers.
 - Added distinct registry, account and pin IDs, signing failure categories and lowerable limits for
   PKCS #10, DNS names, external key IDs and nonce handling.
+- Separated admission from HTTP slot ownership. Retained Replay-Nonce and Cache-Control occurrences
+  for validation and added wiping storage for request, field and response bytes.

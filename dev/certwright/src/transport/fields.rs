@@ -2,11 +2,23 @@
 
 use std::fmt;
 
+use zeroize::Zeroizing;
+
 use crate::protocol::{ows, tchar};
 use crate::{AdapterError, AdapterResult, Limits, Method};
 
+// The caller must enforce the field or payload limit before requesting storage.
+pub(crate) fn transient(value: &[u8]) -> AdapterResult<Zeroizing<Vec<u8>>> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    bytes
+        .try_reserve_exact(value.len())
+        .map_err(|_| AdapterError::BudgetExhausted)?;
+    bytes.extend_from_slice(value);
+    Ok(bytes)
+}
+
 /// A single, unparsed date or delay within the aggregate field budget.
-pub(crate) struct BoundedRetryField(Box<[u8]>);
+pub(crate) struct BoundedRetryField(Zeroizing<Vec<u8>>);
 
 impl BoundedRetryField {
     pub(crate) fn as_bytes(&self) -> &[u8] {
@@ -21,11 +33,12 @@ pub(crate) enum RetryField {
 }
 
 impl RetryField {
-    fn record(&mut self, value: &[u8]) {
+    fn record(&mut self, value: &[u8]) -> AdapterResult<()> {
         *self = match self {
-            Self::Missing => Self::One(BoundedRetryField(value.into())),
+            Self::Missing => Self::One(BoundedRetryField(transient(value)?)),
             Self::Multiple | Self::One(_) => Self::Multiple,
         };
+        Ok(())
     }
 }
 
@@ -38,7 +51,9 @@ pub(crate) enum RetryEvidence {
 }
 
 /// Only interpreted fields survive projection. Charge every occurrence before filtering.
-pub(crate) struct ResponseFields(Vec<(Box<str>, Box<[u8]>)>);
+pub(crate) struct ResponseFields(Vec<Field>);
+
+type Field = (Box<str>, Zeroizing<Vec<u8>>);
 
 impl fmt::Debug for ResponseFields {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -49,7 +64,7 @@ impl fmt::Debug for ResponseFields {
 impl ResponseFields {
     pub(crate) fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a [u8]> {
         self.0.iter().filter_map(move |(key, value)| {
-            key.eq_ignore_ascii_case(name).then_some(value.as_ref())
+            key.eq_ignore_ascii_case(name).then_some(value.as_slice())
         })
     }
 
@@ -73,11 +88,12 @@ impl ResponseFields {
                 return Err(AdapterError::InvalidResponse);
             }
             match name.to_ascii_lowercase().as_str() {
-                "retry-after" => retry_after.record(value),
-                "date" => date.record(value),
+                "retry-after" => retry_after.record(value)?,
+                "date" => date.record(value)?,
                 "connection" | "content-length" | "content-type" | "content-encoding"
-                | "transfer-encoding" | "location" | "link" | "trailer" | "upgrade" => {
-                    values.push((name.into(), value.into()));
+                | "transfer-encoding" | "location" | "link" | "trailer" | "upgrade"
+                | "replay-nonce" | "cache-control" => {
+                    values.push((name.into(), transient(value)?));
                 }
                 _ => {}
             }

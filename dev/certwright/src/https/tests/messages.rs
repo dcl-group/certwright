@@ -45,6 +45,32 @@ fn exact_origin_form_host_and_post_payload_survive_short_writes() {
 }
 
 #[test]
+fn the_single_request_frame_owns_its_bytes_until_the_last_slice_is_released() {
+    use std::{future::poll_fn, pin::Pin};
+
+    use hyper::body::Body;
+
+    run(async {
+        let limits = limits();
+        let target = Target::parse("https://ca.example/post", &limits).unwrap();
+        let mut source = b"one-use".to_vec();
+        let request = driver::request(Method::Post, &target, AGENT, &source, &limits).unwrap();
+        source.fill(0);
+        let mut body = request.into_body();
+        let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+            .await
+            .unwrap()
+            .unwrap();
+        let bytes = frame.into_data().unwrap();
+        assert!(body.is_end_stream());
+        let last = bytes.slice(4..);
+        drop(bytes);
+        drop(body);
+        assert_eq!(last.as_ref(), b"use");
+    });
+}
+
+#[test]
 fn empty_query_and_empty_path_survive_serialization_and_payloads_are_bounded() {
     let limits = limits().with_request_body_bytes(1).unwrap();
     let target = Target::parse("https://ca.example?", &limits).unwrap();

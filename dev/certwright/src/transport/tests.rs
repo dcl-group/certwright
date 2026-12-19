@@ -14,7 +14,7 @@ fn response_binding_is_unique_even_for_identical_grants() {
     assert_eq!(key.open(wrong), Err(AdapterError::InvalidResponse));
     let key = first.key();
     let right = first.finish(b"private-marker".to_vec()).unwrap();
-    assert_eq!(key.open(right).unwrap(), b"private-marker");
+    assert_eq!(key.open(right).unwrap().as_slice(), b"private-marker");
 }
 
 #[test]

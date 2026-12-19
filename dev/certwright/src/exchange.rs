@@ -484,7 +484,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
         deadline: &Deadline,
         body: T::Body,
         limits: BodyLimits,
-    ) -> Result<Vec<u8>, FailureKind> {
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, FailureKind> {
         // A suspended driver may have waited through a storage transaction. Recheck the
         // connector's policy before authorizing any further network activity.
         self.client.check_transport()?;

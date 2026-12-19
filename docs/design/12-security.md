@@ -56,6 +56,13 @@ log template, metric label or executable link. Store only the
 Prevent lower-level dependency diagnostics from bypassing the allowlist. Keep reproduction fixtures
 synthetic. See [private reporting](../../SECURITY.md).
 
+The HTTPS adapter gives Hyper a shared, wiping owner for the bounded request body. Each slice keeps
+the allocation alive until its last user releases it. A response field copy has similar drop
+protection. Partial body collection wipes on interruption and the completed body passes to the
+parser without an additional copy. This covers the client's transient byte buffers. Decoded objects,
+third-party HTTP and TLS buffers, private adapter copies, operating system buffers and crash dumps
+have separate lifetimes. Abrupt process termination does not run Rust destructors.
+
 ## 12.4 Error and allocation boundaries
 
 Convert transport, OS, crypto, JSON and caller-adapter errors at the boundary into a finite set of
