@@ -11,8 +11,8 @@ use crate::{
 };
 
 use super::{
-    CertificateRecord, CollectionCharge, CollectionDebit, CollectionDispatch, CollectionSnapshot,
-    PrimaryReceipt,
+    CertificateRecord, CollectionCharge, CollectionDebit, CollectionDispatch, CollectionOperation,
+    CollectionSnapshot, Input, PrimaryReceipt, history,
 };
 
 #[derive(Default)]
@@ -27,19 +27,23 @@ pub(super) struct Totals {
 
 pub(super) fn check(
     version: RecordVersion,
-    parent: &CertificateRecord,
-    snapshot: &CollectionSnapshot<'_>,
+    input: &Input<'_>,
     routing: &RoutingPolicy,
     limits: &Limits,
     crypto: &impl Crypto,
 ) -> Result<Totals, ResumeError> {
+    let parent = input.parent;
+    let snapshot = input.snapshot;
     let grant = &snapshot.budget;
     if snapshot.formats != Formats::PemChain {
         return Err(ResumeError::Unsupported);
     }
     let order = &parent.order;
     order.recheck(routing, limits)?;
-    if version.id() != grant.collection() || parent.issuance() != grant.issuance() {
+    if version.id() != grant.collection()
+        || parent.issuance() != grant.issuance()
+        || order.reference().intent().creation().journal() != snapshot.journal
+    {
         return Err(ResumeError::BindingMismatch);
     }
     let ancestors = [
@@ -58,7 +62,11 @@ pub(super) fn check(
     if grant.check(limits).is_err() {
         return Err(ResumeError::LimitExceeded);
     }
-    if snapshot.attempts.len() != snapshot.debits.len() {
+    if snapshot.attempts.len() != snapshot.debits.len()
+        || input
+            .history
+            .is_some_and(|bindings| bindings.len() > snapshot.attempts.len())
+    {
         return Err(ResumeError::BindingMismatch);
     }
     let attempts =
@@ -79,7 +87,7 @@ pub(super) fn check(
         compare(row, debit, snapshot, parent)?;
         let target = row.target;
         let ceiling = match (row.method, row.purpose) {
-            (Method::Head | Method::Get, Purpose::NewNonce) if Some(target) == snapshot.nonce => {
+            (Method::Head | Method::Get, Purpose::NewNonce) => {
                 authorize(routing, Purpose::NewNonce, target, limits)?;
                 if row.primary.is_some() {
                     return Err(ResumeError::BindingMismatch);
@@ -110,7 +118,10 @@ pub(super) fn check(
         }
         totals.add(row, grant.byte_limit())?;
     }
-    operations(snapshot.attempts)?;
+    operations(input)?;
+    if let Some(history) = input.history {
+        history::check(parent, snapshot.nonce, history, routing, limits)?;
+    }
     Ok(totals)
 }
 
@@ -120,8 +131,10 @@ fn compare(
     snapshot: &CollectionSnapshot<'_>,
     parent: &CertificateRecord,
 ) -> Result<(), ResumeError> {
+    // Historical failures may reference an earlier revision. A completed fetch and
+    // its independently checked artifact both pin the exact current parent.
     if row.id != ObservationId::new(snapshot.journal, debit.attempt)
-        || row.certificate != parent.version()
+        || (row.primary.is_some() && row.certificate != parent.version())
         || !same_account(row.account, parent.order.reference().intent().account())
         || row.collection != snapshot.budget.collection()
         || row.collection != debit.collection
@@ -172,7 +185,9 @@ impl Totals {
     }
 }
 
-fn operations(attempts: &[CollectionDispatch<'_>]) -> Result<(), ResumeError> {
+fn operations(input: &Input<'_>) -> Result<(), ResumeError> {
+    let attempts = input.snapshot.attempts;
+    let mut history = input.history.map(<[_]>::iter);
     // At most one pointer per authenticated HTTP debit. No allocation based on the
     // serialized attempt_limit. Group independently of adapter-assigned ID ordering.
     let mut rows = Vec::<&CollectionDispatch<'_>>::new();
@@ -182,10 +197,31 @@ fn operations(attempts: &[CollectionDispatch<'_>]) -> Result<(), ResumeError> {
     rows.sort_unstable_by_key(|row| row.operation);
     for group in rows.chunk_by(|a, b| a.operation == b.operation) {
         let first = group.first().ok_or(ResumeError::InvalidRecord)?;
-        if u32::try_from(group.len()).map_err(|_| ResumeError::LimitExceeded)? > first.attempt_limit
+        // A one-to-one merge also rejects unsorted, duplicate and missing bindings.
+        // An operation may have spent only a HEAD or a HEAD and fallback GET.
+        let binding = match &mut history {
+            Some(entries) => entries
+                .next()
+                .filter(|entry| entry.operation == first.operation)
+                .ok_or(ResumeError::BindingMismatch)?,
+            None => &CollectionOperation {
+                operation: first.operation,
+                attempt_limit: first.attempt_limit,
+                certificate: input.parent,
+                nonce: input.snapshot.nonce,
+            },
+        };
+        if group.iter().any(|row| {
+            row.certificate != binding.certificate.version()
+                || (row.purpose == Purpose::NewNonce && Some(row.target) != binding.nonce)
+        }) {
+            return Err(ResumeError::BindingMismatch);
+        }
+        if u32::try_from(group.len()).map_err(|_| ResumeError::LimitExceeded)?
+            > binding.attempt_limit
             || group
                 .iter()
-                .any(|row| row.attempt_limit != first.attempt_limit)
+                .any(|row| row.attempt_limit != binding.attempt_limit)
         {
             return Err(ResumeError::LimitExceeded);
         }
@@ -196,6 +232,9 @@ fn operations(attempts: &[CollectionDispatch<'_>]) -> Result<(), ResumeError> {
         if heads > 1 || count(Method::Get) > heads || count(Method::Post) > usize::from(MAX_POSTS) {
             return Err(ResumeError::InvalidRecord);
         }
+    }
+    if history.is_some_and(|remaining| remaining.len() != 0) {
+        return Err(ResumeError::BindingMismatch);
     }
     Ok(())
 }

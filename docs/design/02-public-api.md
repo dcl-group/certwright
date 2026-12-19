@@ -132,7 +132,9 @@ candidates never grant mutation rights. Listing and candidate inspection share t
 [restart](10-recovery.md#restoring-budgets). Both path operations receive a shared
 `CollectionBudget` reference with collection ID, scope, issuance, limits and expiry. It identifies
 one [authoritative ledger](08-certificates.md#83-collection-budget). Copying a reference never
-copies spending rights.
+copies spending rights. Recheck that ledger with `Observer::check_budget` before a nonce child or
+signature. A [collection that outlives a refresh](10-recovery.md#current-issuance-projections)
+retains the original binding of each operation.
 
 ## 2.3 Consumer walkthroughs
 

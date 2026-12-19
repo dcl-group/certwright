@@ -4,9 +4,10 @@
 use std::{time::Duration, time::SystemTime};
 
 use certwright::{
-    AwsLcCrypto, CertificateRecord, CollectionCharge, CollectionDebit, CollectionDispatch,
-    CollectionRecord, CollectionSnapshot, Crypto, Digest, Formats, Limits, MediaType, Method,
-    ObservationId, PrimaryArtifact, Purpose, RecordVersion, ResumeError,
+    AccountReference, AwsLcCrypto, CertificateRecord, CollectionCharge, CollectionDebit,
+    CollectionDispatch, CollectionRecord, CollectionSnapshot, Crypto, Digest, Evidence, Formats,
+    Limits, MediaType, Method, ObservationId, PrimaryArtifact, PrimaryReceipt, Purpose, RecordId,
+    RecordVersion, ResumeError,
 };
 use certwright_mock::Step;
 use serde_json::{Value, json};
@@ -19,6 +20,9 @@ use super::{
     pki::{chain, leaf, pem},
     records::version,
 };
+
+#[path = "collection/history.rs"]
+mod history;
 
 struct Checkpoint<'a> {
     peer: &'a Peer,
@@ -85,6 +89,33 @@ fn fallback(p: &Peer) {
     );
 }
 
+fn dispatches<'a>(
+    evidence: &'a Evidence,
+    account: &'a AccountReference,
+    certificate: RecordVersion,
+    collection: RecordId,
+    receipt: Option<PrimaryReceipt>,
+) -> impl Iterator<Item = CollectionDispatch<'a>> + 'a {
+    let journal = evidence.journal.unwrap();
+    evidence.attempts.iter().map(move |attempt| {
+        assert!(attempt.dispatched() && attempt.settled);
+        CollectionDispatch {
+            id: ObservationId::new(journal, attempt.id),
+            operation: evidence.operation,
+            attempt_limit: 4,
+            account,
+            certificate,
+            collection,
+            method: attempt.method,
+            purpose: attempt.purpose,
+            target: head(attempt).target(),
+            reserved: attempt.body_grant.unwrap(),
+            charge: CollectionCharge::Settled(attempt.body_bytes.unwrap()),
+            primary: attempt.issuance.primary().map(|_| receipt.unwrap()),
+        }
+    })
+}
+
 fn scenario(test: impl Fn(&Checkpoint<'_>)) {
     both(10, &[3, 5, 7], |p, account| {
         let key = leaf();
@@ -131,28 +162,14 @@ fn scenario(test: impl Fn(&Checkpoint<'_>)) {
         )
         .unwrap();
         let journal = result.evidence.journal.unwrap();
-        let mut attempts = result
-            .evidence
-            .attempts
-            .iter()
-            .map(|attempt| {
-                assert!(attempt.dispatched() && attempt.settled);
-                CollectionDispatch {
-                    id: ObservationId::new(journal, attempt.id),
-                    operation: result.evidence.operation,
-                    attempt_limit: 4,
-                    account: order.reference().intent().account(),
-                    certificate: parent.version(),
-                    collection: budget.collection(),
-                    method: attempt.method,
-                    purpose: attempt.purpose,
-                    target: head(attempt).target(),
-                    reserved: attempt.body_grant.unwrap(),
-                    charge: CollectionCharge::Settled(attempt.body_bytes.unwrap()),
-                    primary: attempt.issuance.primary().map(|_| receipt),
-                }
-            })
-            .collect::<Vec<_>>();
+        let mut attempts = dispatches(
+            &result.evidence,
+            order.reference().intent().account(),
+            parent.version(),
+            budget.collection(),
+            Some(receipt),
+        )
+        .collect::<Vec<_>>();
         attempts.sort_by_key(|r| r.id.attempt());
         let debits = debits(&attempts);
         let snapshot = CollectionSnapshot {
@@ -714,5 +731,40 @@ fn the_operation_post_cap_and_collection_attempt_grant_survive_independently() {
         let extended = check(7, &separate).unwrap();
         assert_eq!(extended.target(), within.target());
         assert_eq!(extended.attempts_used(), 7);
+    });
+}
+
+// Design §10.1. Agreement between the debit and the dispatch cannot move a
+// collection to another journal while retaining the original order creation.
+#[test]
+fn the_ledger_namespace_must_match_the_creation_even_with_matching_dispatches() {
+    scenario(|c| {
+        let limits = c.peer.client.limits();
+        let base = c.snapshot;
+        let mut row = *base
+            .attempts
+            .iter()
+            .find(|r| r.method == Method::Post)
+            .unwrap();
+        row.primary = None;
+        row.charge = CollectionCharge::Settled(1);
+        let check = |dispatch: CollectionDispatch<'_>| {
+            let input = CollectionSnapshot {
+                journal: dispatch.id.journal(),
+                attempts: &[dispatch],
+                debits: &debits(&[dispatch]),
+                body: None,
+                artifact: None,
+                ..base
+            };
+            c.project(&input, limits)
+        };
+        assert_eq!(check(row).unwrap().attempts_used(), 1);
+        row.id = ObservationId::new(
+            certwright::JournalId::new([81; 16]).unwrap(),
+            row.id.attempt(),
+        );
+        assert_ne!(row.id.journal(), base.journal);
+        assert_eq!(check(row).unwrap_err(), ResumeError::BindingMismatch);
     });
 }

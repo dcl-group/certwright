@@ -118,6 +118,7 @@ borrowed!(
     Observation,
     Settlement,
     CollectionSnapshot,
+    CollectionOperation,
     PrimaryArtifact,
 );
 

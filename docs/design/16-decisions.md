@@ -443,3 +443,18 @@ Dropping the losing body could leave a ready order usable after confirmed failur
 order reads locally would still leave separate workers racing on the same record. Observers must
 protect the latest revision, permanent restrictions and immutable bindings in one transaction and
 honor them after restart. Existing order record fields are unchanged.
+
+## 16.19 Collection history across refreshes
+
+Keep original operation grants and resource revisions in the caller's authenticated journal.
+Validate a [one-to-one operation history](10-recovery.md#current-issuance-projections) when the
+certificate record or nonce endpoint changes. Check the original order journal as well as both
+dispatch tables. The ordinary constructor remains useful for collections with one shared binding.
+
+Restarting a collection would reset cumulative costs. Rewriting earlier rows would lose the original
+authorization. Adding the entire attempt history to the portable JSON would duplicate the journal
+and couple the codec to the host's storage. The new constructors instead borrow the historical
+facts. Joining by operation and comparing adjacent revisions takes bounded temporary space
+proportional to the recorded attempts. The v1 representation remains unchanged. When the original
+grants or parent associations are missing, retain the evidence for reconciliation and refuse further
+spending.

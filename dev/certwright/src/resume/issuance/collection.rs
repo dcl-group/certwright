@@ -14,6 +14,7 @@ use super::{
 };
 
 mod artifact;
+mod history;
 mod ledger;
 mod saved;
 
@@ -65,6 +66,23 @@ pub struct CollectionDispatch<'a> {
 
 redacted!(CollectionDispatch<'_>);
 
+/// Independently authenticated binding for one operation with recorded collection debits.
+/// Preserve it with the original intent, including when only a nonce child dispatched.
+/// A new directory or order observation cannot change an earlier operation's binding.
+#[derive(Clone, Copy)]
+pub struct CollectionOperation<'a> {
+    /// Unique logical operation shared by its nonce children and any signed retries.
+    pub operation: OperationId,
+    /// Original HTTP grant approved for this operation, independent of the collection grant.
+    pub attempt_limit: u32,
+    /// Exact certificate revision and order ancestry authorized for this operation.
+    pub certificate: &'a CertificateRecord,
+    /// Exact newNonce endpoint authorized at the time. Required for any HEAD or GET.
+    pub nonce: Option<&'a Target>,
+}
+
+redacted!(CollectionOperation<'_>);
+
 /// The corresponding debit from the authenticated ledger in its own journal namespace.
 #[derive(Clone, Copy)]
 pub struct CollectionDebit {
@@ -97,9 +115,11 @@ pub struct CollectionSnapshot<'a> {
     pub formats: Formats,
     /// Exact authenticated ledger ID and revision.
     pub ledger: RecordVersion,
-    /// One stable namespace for every dispatch in this ledger.
+    /// One stable namespace for the original order creation and every dispatch in this ledger.
     pub journal: JournalId,
-    /// Trusted exact newNonce endpoint, required for any nonce dispatch.
+    /// Trusted exact newNonce endpoint for all nonce dispatches in [`CollectionRecord::new`]
+    /// and [`CollectionRecord::decode`]. With explicit history this is the current endpoint,
+    /// if supplied. Each operation independently identifies its own endpoint.
     pub nonce: Option<&'a Target>,
     /// All recorded collection dispatches, including nonce acquisitions.
     pub attempts: &'a [CollectionDispatch<'a>],
@@ -112,6 +132,13 @@ pub struct CollectionSnapshot<'a> {
 }
 
 redacted!(CollectionSnapshot<'_>);
+
+// An explicitly empty history must never fall back to the single-binding API.
+struct Input<'a> {
+    parent: &'a CertificateRecord,
+    snapshot: &'a CollectionSnapshot<'a>,
+    history: Option<&'a [CollectionOperation<'a>]>,
+}
 
 /// A historical ordinary collection. Rechecking it never grants a download, resets a
 /// reservation, supplies an account permission or makes a certificate trusted.
@@ -127,6 +154,8 @@ record!(CollectionRecord, Collection);
 
 impl CollectionRecord {
     /// Project a host-authenticated snapshot under the current limits and routes.
+    /// Every dispatch must use this parent and every nonce request the same endpoint.
+    /// Use [`Self::new_with_history`] for a collection spanning a refresh.
     /// Exhaustion and elapsed expiry preserve historical evidence. Before any new work,
     /// the observer must enforce current time and all reservations in its transaction.
     ///
@@ -143,17 +172,51 @@ impl CollectionRecord {
         limits: &Limits,
         crypto: &impl Crypto,
     ) -> Result<Self, ResumeError> {
-        let meta = Metadata::new(version, parent.version(), observed_at, routing)?;
-        let totals = ledger::check(version, parent, snapshot, routing, limits, crypto)?;
-        let primary = artifact::check(parent, snapshot, &totals, limits, crypto)?;
-        Self {
-            meta,
-            ledger: snapshot.ledger,
-            budget: snapshot.budget,
-            totals,
-            primary,
+        Input {
+            parent,
+            snapshot,
+            history: None,
         }
-        .measured(limits)
+        .project(version, observed_at, routing, limits, crypto)
+    }
+
+    /// Project one collection across certificate revisions or newNonce endpoint changes.
+    /// Supply the current certificate as `parent` and exactly one [`CollectionOperation`]
+    /// per dispatched operation in strictly increasing operation ID order. Include failed
+    /// operations and those with only nonce debits. Omit operations without a dispatch.
+    /// A committed primary and its fetch must both reference the exact `parent` revision.
+    ///
+    /// Authenticate these bindings independently of the dispatch and debit rows. Verify
+    /// the original permits, nonce parent and retry links, chronological dispatch and
+    /// settlement decisions, and each parent revalidation in the protected store. Retain
+    /// stable account, order and certificate record IDs as their revisions advance.
+    /// ID ordering conveys no chronology. The v1 bytes omit this history. A successful
+    /// check grants no authority to retry, spend credit or trust a certificate.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing, extra or inconsistent operation bindings, conflicting revisions,
+    /// denied historical or current routes and any other failure of [`Self::new`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keep the existing projection arguments and add the independent history"
+    )]
+    pub fn new_with_history(
+        version: RecordVersion,
+        parent: &CertificateRecord,
+        snapshot: &CollectionSnapshot<'_>,
+        history: &[CollectionOperation<'_>],
+        observed_at: SystemTime,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+        crypto: &impl Crypto,
+    ) -> Result<Self, ResumeError> {
+        Input {
+            parent,
+            snapshot,
+            history: Some(history),
+        }
+        .project(version, observed_at, routing, limits, crypto)
     }
 
     /// Check a decrypted, authenticated v1 collection against independent protected rows.
@@ -173,27 +236,42 @@ impl CollectionRecord {
         limits: &Limits,
         crypto: &impl Crypto,
     ) -> Result<Self, ResumeError> {
-        let (observed_at, fields) = decode::read::<saved::Saved>(
-            bytes,
-            Self::KIND,
-            version,
-            parent.version(),
-            None,
-            routing,
-            limits,
-        )?;
-        fields.check(snapshot)?;
-        let record = Self::new(
-            version,
+        Input {
             parent,
             snapshot,
-            observed_at,
-            routing,
-            limits,
-            crypto,
-        )?;
-        fields.check_target(record.totals.target)?;
-        Ok(record)
+            history: None,
+        }
+        .decode(bytes, version, routing, limits, crypto)
+    }
+
+    /// Check authenticated v1 bytes against the current parent and the complete operation
+    /// history described by [`Self::new_with_history`]. Authenticate the latest ledger
+    /// revision and retain the original evidence on any error.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed or inconsistent portable fields as in [`Self::decode`] and
+    /// any failure of [`Self::new_with_history`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keep the existing decode arguments and add the independent history"
+    )]
+    pub fn decode_with_history(
+        bytes: &[u8],
+        version: RecordVersion,
+        parent: &CertificateRecord,
+        snapshot: &CollectionSnapshot<'_>,
+        history: &[CollectionOperation<'_>],
+        routing: &RoutingPolicy,
+        limits: &Limits,
+        crypto: &impl Crypto,
+    ) -> Result<Self, ResumeError> {
+        Input {
+            parent,
+            snapshot,
+            history: Some(history),
+        }
+        .decode(bytes, version, routing, limits, crypto)
     }
 
     /// Original independent collection grant, including the absolute expiry.
@@ -242,5 +320,51 @@ impl CollectionRecord {
     #[must_use]
     pub const fn primary(&self) -> Option<&RecoveredPrimary> {
         self.primary.as_ref()
+    }
+}
+
+impl Input<'_> {
+    fn project(
+        &self,
+        version: RecordVersion,
+        observed_at: SystemTime,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+        crypto: &impl Crypto,
+    ) -> Result<CollectionRecord, ResumeError> {
+        let meta = Metadata::new(version, self.parent.version(), observed_at, routing)?;
+        let totals = ledger::check(version, self, routing, limits, crypto)?;
+        let primary = artifact::check(self.parent, self.snapshot, &totals, limits, crypto)?;
+        CollectionRecord {
+            meta,
+            ledger: self.snapshot.ledger,
+            budget: self.snapshot.budget,
+            totals,
+            primary,
+        }
+        .measured(limits)
+    }
+
+    fn decode(
+        &self,
+        bytes: &[u8],
+        version: RecordVersion,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+        crypto: &impl Crypto,
+    ) -> Result<CollectionRecord, ResumeError> {
+        let (observed_at, fields) = decode::read::<saved::Saved>(
+            bytes,
+            CollectionRecord::KIND,
+            version,
+            self.parent.version(),
+            None,
+            routing,
+            limits,
+        )?;
+        fields.check(self.snapshot)?;
+        let record = self.project(version, observed_at, routing, limits, crypto)?;
+        fields.check_target(record.totals.target)?;
+        Ok(record)
     }
 }

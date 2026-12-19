@@ -249,6 +249,8 @@
 - Added caller-authenticated v1 order, authorization, challenge, certificate, search and ordinary
   collection records. Cross-check ledger debits against recorded dispatches and reparse the exact
   original representation on restore.
+- Check historical download grants and original nonce endpoints across certificate revisions.
+  Preserve v1 bytes and all debits. Require the ledger to share the order creation journal.
 - Aligned the error reported for a usable badNonce replacement without enough HTTP credit. Keep
   definitive rejection evidence and never allocate an unfunded retry.
 - Withdraw DNS-01 approvals for the whole affected order when any required authorization or selected

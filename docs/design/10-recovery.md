@@ -191,11 +191,12 @@ Save a complete order only after comparing its normalized identifiers with `expe
 mismatch quarantine evidence separately. The resume record needs only one copy of the validated set.
 
 Bind the immutable ordered `formats` list through the parent certificate revision. Each collection
-uses one journal identified by the ledger. Require its authenticated `journal: id` with the ledger
-revision. Resolve all attempt IDs in that namespace. Store SHA-256 of each exact resolved ASCII
-target URL in `targets` for each distinct path slot, including the primary. A nonce exchange has no
-such slot. Each element of `edges` references a protected `path` record and its pinned revision in
-the same authenticated store snapshot. Resolve its source via `source_attempt`. At most 16 distinct
+uses the journal of the original order creation. Require the same authenticated `journal: id` with
+the ledger revision. Resolve all attempt IDs in that namespace. Even if both tables agree, reject a
+journal different from that of the creation. Store SHA-256 of each exact resolved ASCII target URL
+in `targets` for each distinct path slot, including the primary. A nonce exchange has no such slot.
+Each element of `edges` references a protected `path` record and its pinned revision in the same
+authenticated store snapshot. Resolve its source via `source_attempt`. At most 16 distinct
 successfully fetched sources can each add 32 outgoing links. Keep at most 512 edges, merge repeated
 source-target observations and reject cycles as described in
 [section 8.2](08-certificates.md#82-link-traversal). Never truncate an oversized graph or record to
@@ -263,6 +264,15 @@ restore. Unsupported data stops the restore. Keep the protected original intact.
   gives no temporal ordering. The caller verifies the historical admission, dispatch sequence and
   authority for each refund. Preserve exhausted and elapsed collections as history. They grant no
   credit.
+- If any certificate revision or authorized nonce endpoint changed between requests, use
+  `CollectionRecord::new_with_history` and `decode_with_history`. Supply a protected
+  `CollectionOperation` per operation with at least one dispatch, including nonce-only work. Sort
+  these rows strictly by operation ID. Compare each attempt's operation grant, certificate revision
+  and original nonce endpoint, independently of the current endpoint. Each certificate, order and
+  account keeps its record ID as the revisions advance. Check every intervening parent association,
+  immutable order binding, issuance and target. Authenticate chronology and each revalidation
+  separately. Keep every debit and the original collection expiry. The completed primary and its
+  artifact must both bind the exact current certificate revision.
 - Prepare an unverified `PrimaryArtifact` and matching receipt from the original `Primary`. Commit
   the exact PEM bytes at their own pinned revision. The codec compares the receipt, artifact, ledger
   and original body and reparses the ordered chain. A `RecoveredPrimary` is evidence for an
