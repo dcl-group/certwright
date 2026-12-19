@@ -499,11 +499,13 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 if client.observer.namespace() != self.plan.journal() {
                     return Err(FailureKind::Observer);
                 }
-                client.time.check(deadline, self.op.cancellation)?;
-                request.check_endpoints()?;
+                // Use one tick for both limits. No host callback may follow the final
+                // directory check before handing over the capability.
+                let now = client.time.checked_now(deadline, self.op.cancellation)?;
                 if let Some(validity) = attempt.input_nonce {
-                    validity.check(client.time.clock().now())?;
+                    validity.check(now)?;
                 }
+                request.check_endpoints()?;
                 attempt.summary.stage = Stage::PossibleWrite;
                 client
                     .transport

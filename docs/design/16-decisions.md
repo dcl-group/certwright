@@ -223,6 +223,11 @@ signal inside a critical section could instead reenter the journal. Both locks c
 synchronous checks and the ledger update. No storage guard survives a wakeup or a return to the
 executor. The original commit timeout still applies.
 
+At handoff, check the deadline and the nonce against one new tick. The last directory check follows
+the host callbacks. Once the capability transfers, the transport repeats the binding check at its
+own boundaries. This preserves the distinction between an acknowledged stop before transfer and an
+uncertain send after it.
+
 Check closed and changed attempt bindings before role conflicts. A caller then has an unambiguous
 signal to reconcile the old attempt, even if the role has changed. A fresh incompatible claim
 continues to return `KeyConflict`.

@@ -204,7 +204,10 @@ impl Dispatched<'_> {
                 FailureKind::Cancelled => AdapterError::Cancelled,
                 FailureKind::Deadline => AdapterError::Deadline,
                 _ => AdapterError::PolicyDenied,
-            })
+            })?;
+        // A preflight, clock or cancellation callback can overlap a directory refresh.
+        self.check_endpoints()
+            .map_err(|_| AdapterError::PolicyDenied)
     }
 
     pub(crate) fn check_endpoints(&self) -> Result<(), FailureKind> {

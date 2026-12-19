@@ -146,8 +146,11 @@ struct Script {
     pause_commits: bool,
 }
 
+type ClockAction = Box<dyn FnOnce() + Send>;
+
 #[derive(Default)]
 struct Control {
+    next_sample: Mutex<Option<ClockAction>>,
     script: Script,
     trace: Mutex<Vec<Event>>,
     gate: Mutex<Option<Waker>>,
@@ -298,6 +301,10 @@ impl Clock for ManualClock {
     }
 
     fn now(&self) -> Duration {
+        let action = self.0.next_sample.lock().unwrap().take();
+        if let Some(action) = action {
+            action();
+        }
         Duration::from_secs(self.0.seconds.load(SeqCst))
     }
 

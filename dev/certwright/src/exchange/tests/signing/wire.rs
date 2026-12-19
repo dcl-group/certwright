@@ -112,10 +112,26 @@ impl Transport for Wire {
         true
     }
 
+    fn preflight(&self) -> AdapterResult<()> {
+        // Arm a one-shot clock boundary only after the parent and its HEAD were charged.
+        if self.log.count(Mark::Debit) == 2
+            && self.log.count(Mark::Sign) == 1
+            && let Some(action) = self.log.at_handoff.lock().unwrap().take()
+        {
+            *self.log.control.next_sample.lock().unwrap() = Some(action);
+        }
+        Ok(())
+    }
+
     fn start(
         &self,
         request: Dispatched<'_>,
     ) -> impl Future<Output = AdapterResult<Received<Reply>>> + Send {
+        if request.method() == Method::Post {
+            self.log
+                .signed_starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         let reply = self
             .queue
             .lock()
@@ -123,6 +139,14 @@ impl Transport for Wire {
             .pop_front()
             .expect("unexpected exchange");
         assert_eq!(request.method(), reply.method);
+        if request.method() == Method::Post
+            && let Some(action) = self.log.start_check.lock().unwrap().take()
+        {
+            *self.log.control.next_sample.lock().unwrap() = Some(action);
+            let error = request.check().unwrap_err();
+            assert_eq!(error, AdapterError::PolicyDenied);
+            return ready(Err(error));
+        }
         assert!(request.check().is_ok());
         if let Some(expected) = reply.expected {
             verify_envelope(&request, expected);

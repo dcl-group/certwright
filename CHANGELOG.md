@@ -168,3 +168,5 @@
   decisive attempt's problem via `Arc`, including when other attempts also have problems.
 - Rechecked the volatile journal's time and directory decisions after contention on either the
   journal or the inventory. No clock or cancellation callback runs under those locks.
+- Used one time sample for both the deadline and nonce age at signed handoff. Rechecked the
+  directory binding after local callbacks in the wrapper and transport.

@@ -116,15 +116,25 @@ impl<C: Clock> Time<C> {
         deadline: &Deadline,
         cancel: &dyn CancelSignal,
     ) -> Result<(), FailureKind> {
+        self.checked_now(deadline, cancel).map(drop)
+    }
+
+    /// Share the final authorized tick with other time-sensitive handoff checks.
+    pub(crate) fn checked_now(
+        &self,
+        deadline: &Deadline,
+        cancel: &dyn CancelSignal,
+    ) -> Result<Duration, FailureKind> {
         self.validate_domain(deadline)
             .map_err(|error| error.failure_kind())?;
         if cancel.is_cancelled() {
             return Err(FailureKind::Cancelled);
         }
-        if self.clock.now() >= deadline.at {
+        let now = self.clock.now();
+        if deadline.reached(now) {
             return Err(FailureKind::Deadline);
         }
-        Ok(())
+        Ok(now)
     }
 
     /// Poll the operation only while authorized. Put any side-effecting construction inside

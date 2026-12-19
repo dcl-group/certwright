@@ -128,3 +128,103 @@ fn nonce_age_still_bounds_the_debit_decision_and_transport_handoff() {
         }
     }
 }
+
+#[test]
+fn the_handoff_checks_one_tick_and_then_the_directory_guard() {
+    // Design sections 4.1 and 5.2. A fresh nonce has a longer lifetime than the operation.
+    // The final sample must also precede the last directory check.
+    use super::{OPERATION, SECOND};
+    use crate::ReleaseKind;
+    use std::sync::Arc;
+
+    for (writes, expected) in [
+        (0, Some(FailureKind::Deadline)),
+        (0, Some(FailureKind::BindingMismatch)),
+        (1, None),
+    ] {
+        let h = Arc::new(setup(
+            Log {
+                permit_lifetime: Some(OPERATION),
+                nonce_lifetime: Some(OPERATION + SECOND),
+                ..Log::default()
+            },
+            vec![Reply::head(200, Some("AA")), Reply::success("AA", None)],
+        ));
+        let weak = Arc::downgrade(&h);
+        *h.log.at_handoff.lock().unwrap() = Some(Box::new(move || {
+            let h = weak.upgrade().unwrap();
+            assert_eq!(h.log.signed_starts.load(SeqCst), 0);
+            match expected {
+                Some(FailureKind::Deadline) => h.log.control.advance_to(OPERATION),
+                Some(FailureKind::BindingMismatch) => {
+                    h.client.install_fixture(super::super::ENDPOINTS).unwrap();
+                }
+                _ => {
+                    // The next clock call must belong to the transport. If the wrapper
+                    // reads again for nonce age, that tick already signals expiry.
+                    let weak = Arc::downgrade(&h);
+                    *h.log.control.next_sample.lock().unwrap() = Some(Box::new(move || {
+                        let h = weak.upgrade().unwrap();
+                        if h.log.signed_starts.load(SeqCst) == 0 {
+                            h.log.control.advance_to(OPERATION);
+                        }
+                    }));
+                }
+            }
+        }));
+        let result = h.register(1, 2);
+        assert!(h.log.at_handoff.lock().unwrap().is_none());
+        assert_eq!(h.log.count(Mark::Debit), 2);
+        assert_eq!(h.log.count(Mark::Settle), 2);
+        assert_eq!(h.log.count(Mark::Release), 1);
+        if let Some(kind) = expected {
+            let failure = result.unwrap_err();
+            assert_eq!((failure.kind, failure.effect), (kind, Certainty::Unsent));
+            let parent = failure.evidence.decisive_attempt().unwrap();
+            assert!(parent.dispatched() && parent.settled && !parent.handed_off());
+            assert_eq!(
+                parent.pin.as_ref().unwrap().released,
+                Some(ReleaseKind::Settled)
+            );
+            assert_eq!(h.log.signed_starts.load(SeqCst), 0);
+        } else {
+            result.unwrap();
+            assert_eq!(h.log.signed_starts.load(SeqCst), 1);
+        }
+        assert_eq!(h.log.count(Mark::Write), writes);
+    }
+}
+
+#[test]
+fn a_refresh_during_the_adapters_clock_check_stops_work_after_transfer() {
+    // Design §4.1. Once transferred, local refusal cannot prove to the wrapper
+    // that the adapter performed no write. Keep the unresolved pin and charge.
+    use std::sync::Arc;
+
+    let h = Arc::new(setup(
+        Log::default(),
+        vec![Reply::head(200, Some("AA")), Reply::success("AA", None)],
+    ));
+    let weak = Arc::downgrade(&h);
+    *h.log.start_check.lock().unwrap() = Some(Box::new(move || {
+        let h = weak.upgrade().unwrap();
+        assert_eq!(h.log.signed_starts.load(SeqCst), 1);
+        h.client.install_fixture(super::super::ENDPOINTS).unwrap();
+    }));
+    let failure = h.register(1, 2).unwrap_err();
+    assert_eq!(
+        (failure.kind, failure.effect, failure.stage),
+        (
+            FailureKind::PolicyDenied,
+            Certainty::Unknown,
+            Stage::PossibleWrite
+        )
+    );
+    let parent = failure.evidence.decisive_attempt().unwrap();
+    assert!(parent.handed_off() && parent.settled);
+    assert!(parent.pin.as_ref().unwrap().released.is_none());
+    assert_eq!(h.log.count(Mark::Debit), 2);
+    assert_eq!(h.log.count(Mark::Settle), 2);
+    assert_eq!(h.log.count(Mark::Write), 0);
+    assert_eq!(h.log.count(Mark::Release), 0);
+}
