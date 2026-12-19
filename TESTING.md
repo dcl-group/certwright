@@ -116,10 +116,13 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
-client, compiles a positive Rust 2024 consumer, then checks 95 distinct invalid examples in
-isolation. The runner checks the primary diagnostic, including the code where available. A failure
-to build a dependency cannot count as a rejection. Review diagnostic changes when upgrading Rust.
-The check uses the archive's lockfile and accepts a clean checkout or an exported source tree.
+client and compiles a positive Rust 2024 consumer, including eight checks for `Send` futures. It
+then compiles 165 distinct invalid examples in isolation. The 70 account cases include four that
+import the locked Serde metadata to exclude automatic serialization and deserialization of an
+account record or an active authority. Each rejection needs the expected primary diagnostic,
+including the code where available. A dependency build failure cannot count as a rejection. Review
+diagnostic changes when upgrading Rust. The check uses the archive's lockfile and accepts a clean
+checkout or an exported source tree.
 
 The [provider consumer](dev/scripts/test_provider_consumer.py) builds a third application with both
 freshly extracted crates and a direct AWS-LC dependency. It checks the registry versions and
