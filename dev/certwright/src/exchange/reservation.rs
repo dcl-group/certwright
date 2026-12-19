@@ -23,6 +23,7 @@ pub(super) struct Conditions {
     pub(super) nonce_for_registration: bool,
     pub(super) leaf: Option<Leaf>,
     pub(super) issuance: Option<std::sync::Arc<crate::order::IssuePlan>>,
+    pub(super) revocation: Option<std::sync::Arc<crate::RevocationIntent>>,
 }
 
 /// Derived directly from one immutable checked request and the ready order.

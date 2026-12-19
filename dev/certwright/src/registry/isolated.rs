@@ -269,6 +269,7 @@ impl IsolatedRegistry {
         &self,
         parent: Option<&PinBinding>,
         account: Option<&Target>,
+        revocation: Option<&crate::RevocationIntent>,
         witness: Option<&ExclusionWitness>,
         child: bool,
     ) -> RegistryResult<Option<CheckedRole<'_>>> {
@@ -277,7 +278,19 @@ impl IsolatedRegistry {
             Err(TryLockError::WouldBlock) => return Ok(None),
             Err(TryLockError::Poisoned(_)) => return Err(RegistryError::Unavailable),
         };
-        if let Some(binding) = parent {
+        if let Some(intent) = revocation {
+            // Design §9.3. Never broaden the active-only rule on an ordinary account
+            // operation. A nonce child must qualify under its parent's exact access.
+            let issuer = intent.record().account();
+            self.check_account(issuer.scope(), issuer.claim())?;
+            if parent.is_some()
+                || witness.is_some()
+                || account != Some(issuer.url())
+                || !intent.permits(inventory.role()?)
+            {
+                return Err(RegistryError::KeyConflict);
+            }
+        } else if let Some(binding) = parent {
             self.check_stores(binding)?;
             let Some(Phase::Pinned(pin)) = inventory.phase(binding)? else {
                 return Err(RegistryError::InvalidBinding);

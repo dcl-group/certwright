@@ -314,6 +314,11 @@ impl<O: crate::Observer> Scenario<O> {
                 Purpose::NewAccount,
                 Certainty::NotApplicable,
             ),
+            Access::Revocation(work) => (
+                work.intent.target(),
+                work.intent.purpose(),
+                work.intent.effect(),
+            ),
             Access::Account { kid, .. } if resource == Purpose::ReadAccount => {
                 (*kid, resource, Certainty::NotApplicable)
             }

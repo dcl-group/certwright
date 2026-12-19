@@ -50,6 +50,7 @@ pub(crate) enum Access<'a> {
         kid: &'a Target,
         payload: &'a [u8],
     },
+    Revocation(&'a crate::account::RevocationRequest<'a>),
 }
 
 pub(crate) struct Request<'a, S, G> {
@@ -282,10 +283,12 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             Err(reason) => return Err(exchange.close(attempt, reason).await),
         };
         // Slot contention can outlast the witness, role, nonce or admission.
-        let ready = self
-            .recheck(exchange, attempt, state, &permit)
-            .await
-            .and_then(|()| state.session.freshness(self.client.time.clock().now()));
+        let ready = async {
+            self.check_revocation(exchange, &permit).await?;
+            self.recheck(exchange, attempt, state, &permit).await?;
+            state.session.freshness(self.client.time.clock().now())
+        }
+        .await;
         match ready {
             Ok(validity) => attempt.input_nonce = Some(validity),
             Err(reason) => {
@@ -352,6 +355,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             .await
             .map_err(|kind| exchange.permit_error(kind))?;
         self.input(state)?.preflight(&self.client.limits)?;
+        self.check_revocation(exchange, &permit).await?;
         self.recheck(exchange, attempt, state, &permit).await?;
         if state.origin == AttemptOrigin::Initial
             && !state.session.checkout(self.client.time.clock().now())?
@@ -360,7 +364,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 .await?;
         }
         history.credit()?;
-        self.check_budget(exchange, &permit).await?;
+        self.check_approval(exchange, &permit).await?;
         self.recheck(exchange, attempt, state, &permit).await?;
         let input = self.input(state)?;
         let payload = self

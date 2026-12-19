@@ -55,6 +55,10 @@ pub enum Rejection {
     OrderNotReady,
     /// HTTP 400 with a matching badCSR on finalize (RFC 8555 §7.4, design §7.4).
     BadCsr,
+    /// HTTP 400 alreadyRevoked for this certificate (RFC 8555 §7.6, design §9.3).
+    AlreadyRevoked,
+    /// HTTP 400 badRevocationReason on a revocation attempt (RFC 8555 §7.6).
+    BadRevocationReason,
 }
 
 impl Rejection {
@@ -70,6 +74,13 @@ impl Rejection {
                 Some(Self::OrderNotReady)
             }
             (Purpose::Finalize, 400, "urn:ietf:params:acme:error:badCSR") => Some(Self::BadCsr),
+            // RFC 8555 §7.6. Local policy (design §9.3) requires the example's HTTP 400.
+            (Purpose::RevokeCert, 400, "urn:ietf:params:acme:error:alreadyRevoked") => {
+                Some(Self::AlreadyRevoked)
+            }
+            (Purpose::RevokeCert, 400, "urn:ietf:params:acme:error:badRevocationReason") => {
+                Some(Self::BadRevocationReason)
+            }
             _ => None,
         }
     }
@@ -208,7 +219,10 @@ impl AttemptSummary {
         };
         if self.method == Method::Post
             && self.parent.is_none()
-            && matches!(self.purpose, Purpose::ReadAccount | Purpose::UpdateContacts)
+            && matches!(
+                self.purpose,
+                Purpose::ReadAccount | Purpose::ReadAccountForRevocation | Purpose::UpdateContacts
+            )
             && head.status() == 200
         {
             head.info().location_target()

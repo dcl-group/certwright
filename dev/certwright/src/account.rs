@@ -24,6 +24,7 @@ mod input;
 mod operations;
 mod reference;
 mod response;
+mod revocation;
 mod state;
 mod status;
 mod wire;
@@ -32,6 +33,11 @@ pub(crate) use book::{AccountBook, AccountGuard};
 pub use input::{Account, AccountIdentity, PendingAccount, Registration};
 pub use reference::{
     AccountReference, ExternalAssociation, ProvisionalAccountLocation, Unconfirmed,
+};
+pub(crate) use revocation::RevocationRequest;
+pub use revocation::{
+    IssuanceRecord, RevocationAccess, RevocationIntent, RevocationOnly, RevocationOutcome,
+    RevocationReason,
 };
 pub use state::{
     AccountLookup, AccountOrigin, AccountSnapshot, Confirmed, ContactDiscrepancy, ListingCapability,

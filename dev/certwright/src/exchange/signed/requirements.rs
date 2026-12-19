@@ -58,6 +58,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             return issue.check(client.time.clock().utc());
         }
         match &r.access {
+            Access::Revocation(work) => self.approved_revocation(work, &current)?,
             Access::Register { external, .. } => {
                 if r.purpose != Purpose::NewAccount
                     || data.new_account() != r.target
@@ -108,6 +109,34 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         Ok(())
     }
 
+    fn approved_revocation(
+        &self,
+        work: &crate::account::RevocationRequest<'_>,
+        current: &crate::DirectorySnapshot,
+    ) -> Result<(), FailureKind> {
+        let client = self.client;
+        let r = &self.request;
+        if !client.observer.supports_revocation() {
+            return Err(FailureKind::Unsupported);
+        }
+        let intent = &work.intent;
+        let account = intent.record().account();
+        if intent.purpose() != r.purpose
+            || intent.target() != r.target
+            || intent.effect() != r.effect
+            || account.scope() != self.op.scope
+            || account.claim() != r.claim
+            || r.account_guard.is_none()
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        client
+            .routing
+            .authorize(Purpose::ReadAccount, work.kid(), &client.limits)
+            .map_err(|_| FailureKind::PolicyDenied)?;
+        work.check(current, client.crypto())
+    }
+
     pub(super) async fn start(&self) -> Result<State<'_>, FailureKind> {
         self.approved()?;
         let original = self.account().await?;
@@ -129,7 +158,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             return Err(FailureKind::KeyConflict);
         }
         let partition = match r.access {
-            Access::Account { .. } => Partition::Account(r.claim.clone()),
+            Access::Account { .. } | Access::Revocation(_) => Partition::Account(r.claim.clone()),
             Access::Lookup { .. } | Access::Register { .. } => Partition::Pending(fingerprint),
         };
         let session = self
@@ -158,6 +187,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             claim: Some(r.claim.clone()),
             account_url: match r.access {
                 Access::Account { kid, .. } => Some(kid.clone()),
+                Access::Revocation(work) => Some(work.kid().clone()),
                 _ => None,
             },
             registration: matches!(r.access, Access::Register { .. }),
@@ -173,6 +203,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             ),
             nonce_for_registration: false,
             issuance: r.issuance.clone(),
+            revocation: match r.access {
+                Access::Revocation(work) => Some(work.intent.clone()),
+                _ => None,
+            },
             leaf: r.issuance.as_ref().and_then(|issue| match &issue.action {
                 crate::Issuance::Finalize { order, csr } => Some(super::super::reservation::Leaf {
                     order: order.observation().reference().url().clone(),
@@ -216,16 +250,42 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         self.client.time.check(deadline, self.op.cancellation)
     }
 
+    // Design §9.3. Re-read the current decision after waits, including on a badNonce retry.
+    // The host also enforces this decision atomically with the debit, including on a child.
+    pub(super) async fn check_revocation(
+        &self,
+        exchange: &Exchange<'_, T, O, C, K>,
+        permit: &Permit<'_>,
+    ) -> Result<(), FailureKind> {
+        if exchange.plan.revocation().is_none() {
+            return Ok(());
+        }
+        let client = self.client;
+        let eligible = client
+            .time
+            .wait(&permit.expiry, self.op.cancellation, async {
+                client.observer.check_revocation(&exchange.plan).await
+            })
+            .await
+            .map_err(|kind| exchange.permit_error(kind))?
+            .map_err(|_| FailureKind::Observer)?;
+        self.stores()?;
+        if !eligible {
+            return Err(FailureKind::PolicyDenied);
+        }
+        Ok(())
+    }
+
     // Design §4.1. A settled nonce can spend the final shared credit even though
     // this operation has more. This read never reserves credit or consumes the permit.
-    pub(super) async fn check_budget(
+    pub(super) async fn check_approval(
         &self,
         exchange: &Exchange<'_, T, O, C, K>,
         permit: &Permit<'_>,
     ) -> Result<(), FailureKind> {
         let plan = &exchange.plan;
         if plan.listing().is_none() && plan.download().is_none() {
-            return Ok(());
+            return self.check_revocation(exchange, permit).await;
         }
         let client = self.client;
         let status = client
@@ -321,6 +381,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                     .as_slice(),
             ),
             Access::Account { kid, payload } => (jose::Authorization::Kid(kid), payload),
+            Access::Revocation(work) => (jose::Authorization::Kid(work.kid()), work.payload()),
         };
         Ok(jose::Input {
             target: self.request.target,

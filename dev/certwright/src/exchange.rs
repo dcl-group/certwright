@@ -265,6 +265,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             account_url: conditions.account_url,
             consent: conditions.consent,
             issuance: conditions.issuance,
+            revocation: conditions.revocation,
             external: conditions.external,
             operation: op.operation,
             scope: op.scope.clone(),
@@ -727,6 +728,9 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 .plan
                 .download()
                 .is_some_and(|request| request.formats().permits(head.info())),
+            // RFC 8555 §7.6. Read through end of message before confirming an empty
+            // response. No media type is required, but the coding must still be usable.
+            200 if self.plan.purpose() == Purpose::RevokeCert => head.info().accepts_coding(),
             200 => head.info().accepts_json(),
             201 if self.plan.method() == Method::Post
                 && matches!(self.plan.purpose(), Purpose::NewAccount | Purpose::NewOrder) =>

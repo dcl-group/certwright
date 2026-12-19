@@ -51,6 +51,8 @@ pub enum Purpose {
     NewAccount,
     /// Read a confirmed account URL with POST-as-GET (RFC 8555 sections 6.3 and 7.3).
     ReadAccount,
+    /// Refresh a locally retired issuer for one approved issuance (RFC 8555 §6.3, design §9.3).
+    ReadAccountForRevocation,
     /// Replace or explicitly clear contacts (RFC 8555 §7.3.2).
     UpdateContacts,
     /// Read the authenticated account's order list or its next page (RFC 8555 §7.1.2.1).
@@ -69,7 +71,7 @@ pub enum Purpose {
     Finalize,
     /// Download a certificate chain from a valid order (RFC 8555 §7.4.2).
     Download,
-    /// Revoke a certificate.
+    /// Revoke a certificate through its issuing account (RFC 8555 §7.6).
     RevokeCert,
     /// Retrieve renewal information (RFC 9773 §4).
     RenewalInfo,

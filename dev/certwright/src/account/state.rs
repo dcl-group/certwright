@@ -6,7 +6,7 @@ use crate::{
     AccountRecord, Limits, ObservedContacts, RecordVersion, ResumeError, RoutingPolicy, Target,
 };
 
-use super::{AccountGuard, AccountStatus, Unconfirmed};
+use super::{AccountStatus, RevocationOnly, Unconfirmed};
 
 /// Result of an original-key lookup (RFC 8555 §7.3.1).
 #[derive(Debug)]
@@ -69,8 +69,7 @@ redacted!(ListingCapability);
 /// current status across workers, and retain the original inventory and key.
 #[derive(Clone)]
 pub struct Confirmed {
-    pub(crate) reference: Unconfirmed,
-    pub(crate) guard: AccountGuard,
+    pub(super) revocation: RevocationOnly,
     pub(crate) listing: ListingCapability,
 }
 
@@ -80,7 +79,15 @@ impl Confirmed {
     /// Borrows a reference for a fresh account read (RFC 8555 §6.3).
     #[must_use]
     pub const fn as_unconfirmed(&self) -> &Unconfirmed {
-        &self.reference
+        self.revocation.as_unconfirmed()
+    }
+
+    /// Narrows this confirmation to issuing-account revocation (RFC 8555 §7.6).
+    /// The original active role must still hold. After local retirement use
+    /// [the dedicated refresh](crate::Client::read_account_for_revocation).
+    #[must_use]
+    pub const fn as_revocation_only(&self) -> &RevocationOnly {
+        &self.revocation
     }
 
     /// The listing capability observed with this binding. No request is made.
@@ -156,7 +163,9 @@ impl AccountSnapshot {
     /// The active inventory role is separately required at the time of use.
     #[must_use]
     pub fn usable(&self) -> Option<&Confirmed> {
-        self.confirmed.as_ref().filter(|state| state.guard.live())
+        self.confirmed
+            .as_ref()
+            .filter(|state| state.revocation.guard().live())
     }
 
     /// UTC at receipt of this attempt's response headers.

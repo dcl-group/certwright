@@ -201,7 +201,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         update: ContactUpdate,
     ) -> Outcome<AccountSnapshot> {
         let refuse = |kind| op.local_failure(kind, Certainty::Unsent);
-        let reference = account.state.reference.reference();
+        let reference = account.state.as_unconfirmed().reference();
         let guard = self.confirmed_guard(op, account).map_err(refuse)?;
         update
             .check(self.scope(), &self.limits)
@@ -232,12 +232,12 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         self.account_guard(
             op,
             account.identity,
-            Some(account.state.reference.reference()),
-            Some(&account.state.guard),
+            Some(account.state.as_unconfirmed().reference()),
+            Some(account.state.as_revocation_only().guard()),
         )
     }
 
-    fn account_guard<S: Signer, G: Registry>(
+    pub(super) fn account_guard<S: Signer, G: Registry>(
         &self,
         op: &OperationContext<'_>,
         identity: &AccountIdentity<'_, S, G>,

@@ -69,6 +69,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 Ok(None)
             }
             (Access::Lookup { .. }, AccountRole::Active(url)) => Ok(Some(url)),
+            (Access::Revocation(work), role) if work.intent.permits(&role) => {
+                Ok(Some(work.kid().clone()))
+            }
             (Access::Account { kid, .. }, AccountRole::Active(url)) if **kid == url => {
                 Ok(Some(url))
             }

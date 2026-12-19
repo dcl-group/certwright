@@ -11,6 +11,7 @@ use crate::{
 };
 
 mod der;
+pub(crate) use der::check as check_der;
 pub(crate) mod pem;
 
 // Design §12.3. Never delegate formatting to certificate bytes, paths, links or hashes.

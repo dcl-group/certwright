@@ -42,6 +42,11 @@ const MAX_ATTEMPTS: usize = 1_024;
 /// needs operator confirmation, a fresh ready read and the identical checked CSR. Reuse never
 /// extends outside this isolated process.
 ///
+/// For revocation and retired refresh, an explicit operation is the caller's approval of
+/// the authenticated classic history and exact [intent](Plan::revocation). The journal
+/// checks the role at debit and blocks a second revocation on an unresolved write. Use an
+/// application observer if approvals can be withdrawn independently of this inventory.
+///
 /// Valid holds use the client's monotonic clock. Missing or unusable advice, unresolved
 /// dispatches and stops that can hide a body-only hold block the scope until operator review.
 /// There is no automatic reset. This observer
@@ -148,6 +153,7 @@ impl Operation {
                     && self.first.phase == Phase::Admitted
                     && self.first.key.strong_count() != 0
                     && self.first.revision == plan.endpoint_revision()
+                    && self.first.same_revocation(plan)
                     && self.children.iter().any(|child| {
                         child.id == plan.attempt() && child.method == Some(plan.method())
                     })
@@ -166,12 +172,34 @@ struct Entry {
     revision: Option<u64>,
     binding: Option<PinBinding>,
     account: Option<Target>,
+    revocation: Option<Arc<crate::RevocationIntent>>,
     live: Weak<()>,
     phase: Phase,
     grant: Option<usize>,
     head: Option<(ObservationKind, u16)>,
     body_hold: bool,
     rejection: Option<Rejection>,
+}
+
+impl Entry {
+    fn same_revocation(&self, plan: &Plan) -> bool {
+        match (&self.revocation, &plan.revocation) {
+            (Some(original), Some(current)) => Arc::ptr_eq(original, current),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    fn unresolved_revocation(&self) -> bool {
+        match self.phase {
+            Phase::Allocated | Phase::Closed => false,
+            Phase::Admitted => self.key.strong_count() != 0,
+            Phase::Recorded => true,
+            Phase::Settled { stage, .. } => {
+                !matches!(stage, Stage::Dispatched | Stage::Validated) && self.rejection.is_none()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -238,6 +266,34 @@ impl Ledger {
             }
             Hold::Clear | Hold::Until(_) => Ok(()),
         }
+    }
+
+    // Design §§9.3 and 10.3. No new operation ID may bypass an unresolved write.
+    // Once admitted, the same history must bind the same original digest in this inventory.
+    fn check_revocation(&self, plan: &Plan) -> Result<(), FailureKind> {
+        let Some(intent) = plan.revocation() else {
+            return Ok(());
+        };
+        let record = intent.record();
+        for (operation, prior) in &self.operations {
+            let Some(other) = &prior.first.revocation else {
+                continue;
+            };
+            let same_id = record.issuance() == other.record().issuance();
+            let same_leaf = record.digest() == other.record().digest();
+            if same_id != same_leaf {
+                return Err(FailureKind::BindingMismatch);
+            }
+            if same_id
+                && *operation != plan.operation()
+                && intent.purpose() == Purpose::RevokeCert
+                && other.purpose() == Purpose::RevokeCert
+                && prior.first.unresolved_revocation()
+            {
+                return Err(FailureKind::PolicyDenied);
+            }
+        }
+        Ok(())
     }
 
     fn entry(&mut self, plan: &Plan) -> AdapterResult<&mut Entry> {
@@ -343,6 +399,7 @@ impl VolatileObserver {
             revision: None,
             binding: allocation.binding().cloned(),
             account: None,
+            revocation: None,
             live: Weak::new(),
             phase: Phase::Allocated,
             grant: None,
@@ -404,6 +461,21 @@ impl VolatileObserver {
                     && plan.account_url() == Some(plan.target())
                     && plan.binding().is_none()
             }
+            (
+                Purpose::ReadAccountForRevocation | Purpose::RevokeCert,
+                Method::Post,
+                AttemptOrigin::Initial,
+            ) => plan.revocation().is_some_and(|intent| {
+                let issuer = intent.record().account();
+                claim == Some(issuer.claim())
+                    && plan.claim() == claim
+                    && plan.account_url() == Some(issuer.url())
+                    && plan.scope() == issuer.scope()
+                    && plan.purpose() == intent.purpose()
+                    && plan.target() == intent.target()
+                    && plan.endpoint_revision().is_some()
+                    && plan.binding().is_none()
+            }),
             (Purpose::NewAccount, Method::Post, AttemptOrigin::Initial) => {
                 claim.is_some()
                     && plan.claim() == claim
@@ -453,6 +525,7 @@ impl VolatileObserver {
         }
         match ledger
             .check(now)
+            .and_then(|()| ledger.check_revocation(plan))
             .and_then(|()| ledger.orders.admit(plan))
             .and_then(|()| ledger.collections.admit(plan))
             .and_then(|()| ledger.searches.admit(plan))
@@ -463,6 +536,7 @@ impl VolatileObserver {
                 row.method = Some(plan.method());
                 row.revision = plan.endpoint_revision();
                 row.account = plan.account_url().cloned();
+                row.revocation.clone_from(&plan.revocation);
                 Ok(request.grant())
             }
             Err(FailureKind::Deferred(delay)) => Ok(Admission::Defer(delay)),
@@ -527,6 +601,7 @@ impl VolatileObserver {
             match registry.try_guard_dispatch(
                 operation.first.binding.as_ref(),
                 operation.first.account.as_ref(),
+                operation.first.revocation.as_deref(),
                 request.witness,
                 matches!(plan.origin(), AttemptOrigin::NonceFor(_)),
             ) {
@@ -546,6 +621,7 @@ impl VolatileObserver {
         {
             match ledger
                 .check(sample.now)
+                .and_then(|()| ledger.check_revocation(plan))
                 .and_then(|()| ledger.orders.check(plan))
                 .and_then(|()| ledger.searches.check(plan))
                 .and_then(|()| ledger.collections.allowance(plan))
@@ -683,6 +759,22 @@ impl VolatileObserver {
 impl Observer for VolatileObserver {
     fn supports_issuance(&self) -> bool {
         self.registry.is_some()
+    }
+
+    fn supports_revocation(&self) -> bool {
+        self.registry.is_some()
+    }
+
+    fn check_revocation(&self, plan: &Plan) -> impl Future<Output = AdapterResult<bool>> + Send {
+        ready(self.ledger().and_then(|mut ledger| {
+            let row = ledger.entry(plan)?;
+            Ok(plan.revocation().is_some()
+                && plan.method() == Method::Post
+                && self.allows(plan)
+                && row.phase == Phase::Admitted
+                && row.same_revocation(plan)
+                && ledger.check_revocation(plan).is_ok())
+        }))
     }
 
     fn namespace(&self) -> JournalId {

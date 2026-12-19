@@ -8,7 +8,8 @@ use crate::{
 
 use super::{
     AccountGuard, AccountIdentity, AccountOrigin, AccountReference, AccountSnapshot, AccountStatus,
-    Confirmed, ContactDiscrepancy, ExternalAssociation, ListingCapability, Unconfirmed,
+    Confirmed, ContactDiscrepancy, ExternalAssociation, ListingCapability, RevocationOnly,
+    Unconfirmed,
     wire::{self, OrdersField},
 };
 
@@ -90,8 +91,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let confirmed = (status == AccountStatus::Valid
             && (!identity.require_association || association != ExternalAssociation::Unproven))
             .then(|| Confirmed {
-                reference: reference.clone(),
-                guard: guard.clone(),
+                revocation: RevocationOnly::active(reference.clone(), guard.clone()),
                 listing: listing.clone(),
             });
         Ok(Decoded {
@@ -108,7 +108,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         })
     }
 
-    fn account_location<'a, S, G>(
+    pub(super) fn account_location<'a, S, G>(
         &self,
         identity: &AccountIdentity<'_, S, G>,
         intent: Intent<'a>,

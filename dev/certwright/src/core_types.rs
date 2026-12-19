@@ -407,6 +407,7 @@ define_limits! {
     resume_bytes, with_resume_bytes, 1_048_576, "Bytes per resume document other than a complete order, independently of HTTP.";
     body_bytes, with_body_bytes, 1_048_576, "Decoded bytes in other response bodies.";
     csr_bytes, with_csr_bytes, 524_288, "Bytes of original PKCS #10 DER.";
+    revocation_der_bytes, with_revocation_der_bytes, 524_288, "Bytes of original certificate DER in a revocation request (design §4.3).";
     identifiers, with_identifiers, 128, "DNS identifiers in a single requested set.";
     order_resume_bytes, with_order_resume_bytes, 1_179_648, "Bytes of a complete order record, independently of HTTP.";
     authorizations, with_authorizations, 128, "Authorization references per order.";

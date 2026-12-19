@@ -94,6 +94,31 @@ pub trait Observer: Send + Sync {
         false
     }
 
+    /// Opt in only with authoritative issuing-account history and revocation approval.
+    ///
+    /// At admission and atomically with every dispatch, including nonce acquisitions,
+    /// compare [the intent](Plan::revocation) with the current authorization, inventory
+    /// role, account status and authenticated issuance. Keep an unresolved revocation
+    /// blocked across operations until the caller reconciles it (design §§9.3 and 10.3).
+    fn supports_revocation(&self) -> bool {
+        false
+    }
+
+    /// Check the admitted signed parent's current revocation or retired refresh approval.
+    ///
+    /// This cancellable inquiry never grants a permit or spends credit. Compare the exact
+    /// operation, generation, account, role, issuance, digest, purpose, target and reason.
+    /// The client rechecks before nonce acquisition, signing and dispatch. A true result
+    /// never replaces the atomic authorization in [dispatch](Self::dispatch).
+    ///
+    /// # Errors
+    ///
+    /// Return false for a definitive denial, including missing approval. Return an error
+    /// for an unavailable or uncertain decision. The default refuses both operations.
+    fn check_revocation(&self, _plan: &Plan) -> impl Future<Output = AdapterResult<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
+
     /// Recheck the shared budget of an admitted signed parent without mutating it.
     ///
     /// The client calls this for a page, candidate or download before nonce child
@@ -316,6 +341,7 @@ pub struct Plan {
     pub(super) account_url: Option<Target>,
     pub(super) consent: Option<TermsConsent>,
     pub(super) issuance: Option<Arc<crate::order::IssuePlan>>,
+    pub(super) revocation: Option<Arc<crate::RevocationIntent>>,
     pub(super) external: bool,
     pub(super) binding: Option<PinBinding>,
     pub(super) operation: OperationId,
@@ -400,6 +426,14 @@ impl Plan {
         reference
             .header_conflict(head.info())
             .map(|kind| (reference, kind))
+    }
+
+    /// Issuing-account revocation or retired refresh intent, also on its nonce children.
+    /// On a child, compare the admitted parent by ID and revalidate the parent's authority.
+    /// Never treat the child as signed work or transfer a permit (design §§4.1 and 9.3).
+    #[must_use]
+    pub fn revocation(&self) -> Option<&crate::RevocationIntent> {
+        self.revocation.as_deref()
     }
 
     /// Shared search grant for a page, a read-only candidate or an auxiliary nonce exchange.
