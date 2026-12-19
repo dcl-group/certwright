@@ -547,38 +547,3 @@ fn mixed_index_cannot_hide_a_parent_or_next_page() {
         assert!(info.links().is_empty());
     }
 }
-
-#[test]
-fn only_the_exact_pebble_header_can_opt_in_to_the_local_profile() {
-    // Pebble v2.10.3 wfe/wfe.go:2590. RFC 8555 §9.1 defines no optional parameters.
-    let caps = limits();
-    let target = Target::parse(BASE, &caps).unwrap();
-    let check = |fields: &[(&str, &[u8])]| {
-        let (projected, _) = ResponseFields::project(fields.iter().copied(), &caps).unwrap();
-        let reply = inspect(
-            &projected,
-            &target,
-            &routing(&caps),
-            &caps,
-            Purpose::Download,
-        );
-        assert!(!crate::Formats::PemChain.permits(&reply));
-        crate::Formats::LocalPebble.permits(&reply)
-    };
-    let correct = (
-        "Content-Type",
-        b"application/pem-certificate-chain; charset=utf-8".as_slice(),
-    );
-    assert!(check(&[correct]));
-    assert!(!check(&[correct, correct]));
-    assert!(!check(&[correct, ("Content-Encoding", b"gzip")]));
-    for other in [
-        "charset=UTF-8",
-        "charset=utf-16",
-        "charset=utf-8;",
-        "charset=utf-8; charset=utf-8",
-    ] {
-        let raw = format!("application/pem-certificate-chain; {other}");
-        assert!(!check(&[("Content-Type", raw.as_bytes())]));
-    }
-}

@@ -33,3 +33,6 @@ pub use details::{OrderDetails, OrderStatus};
 pub use reference::{
     BindingConflict, CreationAction, ObservationId, OrderInput, OrderIntent, OrderReference,
 };
+
+#[cfg(test)]
+mod tests;

@@ -188,31 +188,3 @@ fn cap_subproblems_without_truncation_or_promotion() {
         .is_err()
     );
 }
-
-#[test]
-fn finalize_refusals_require_the_operation_status_and_exact_problem() {
-    // RFC 8555 §7.4 and design §3.2. Only badNonce is retryable.
-    use crate::{Purpose, Rejection};
-
-    for (name, status, expected) in [
-        ("badCSR", 400, Rejection::BadCsr),
-        ("orderNotReady", 403, Rejection::OrderNotReady),
-    ] {
-        let classify = |purpose, code, body: &str| {
-            let item = problem(body.as_bytes(), &limits()).unwrap();
-            Rejection::for_problem(purpose, code, &item)
-        };
-        let kind = format!("urn:ietf:params:acme:error:{name}");
-        let wire = format!(r#"{{"type":"{kind}"}}"#);
-        assert_eq!(classify(Purpose::Finalize, status, &wire), Some(expected));
-        assert_eq!(classify(Purpose::NewOrder, status, &wire), None);
-        assert_eq!(classify(Purpose::Finalize, 500, &wire), None);
-        for body in [
-            format!(r#"{{"type":"{kind}","status":500}}"#),
-            format!(r#"{{"type":"{kind}x"}}"#),
-            format!(r#"{{"type":"urn:example:parent","subproblems":[{wire}]}}"#),
-        ] {
-            assert_eq!(classify(Purpose::Finalize, status, &body), None);
-        }
-    }
-}
