@@ -35,16 +35,29 @@ jobs:
         working-directory: .
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
       - run: cargo +1.100.1 fmt --all --check
-      - run: rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs
+      - run:
+          rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs
       - run: cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
       - run: cargo +1.100.1 doc --workspace --locked --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
+      - name: Lint the portable client, standalone provider and HTTPS independently
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          check_client() {
+            cargo +1.100.1 clippy --locked -p certwright --all-targets "$@" -- -D warnings
+            cargo +1.100.1 doc --locked -p certwright --no-deps "$@"
+          }
+          check_client
+          check_client --no-default-features
+          check_client --no-default-features --features aws-lc-rs
+          check_client --no-default-features --features https
 
   test:
     name: Workspace and packages (${{ matrix.toolchain }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -60,12 +73,12 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
           key: cargo-${{ runner.os }}-${{ matrix.toolchain }}-${{ hashFiles('dev/Cargo.lock') }}
-      - name: Check dependency guards, workspace, archives and offline consumer
+      - name: Check each feature in the workspace, archives and offline consumers
         run: python3 scripts/verify.py ${{ matrix.toolchain }}
 
   dependencies:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -89,7 +102,7 @@ jobs:
           cd "$snapshot/dev"
           cargo +1.99.0 generate-lockfile
           cargo +1.99.0 deny --locked check
-          cargo +1.99.0 check --workspace --locked --all-targets --all-features
+          python3 scripts/verify.py 1.99.0
 
   fuzz:
     name: Offline parser fuzzing

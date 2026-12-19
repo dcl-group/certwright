@@ -140,3 +140,5 @@
   Covered ledger capacity, script budget, protected fields and EAB binding.
 - Added an offline OpenSSL cross-check for caller-signed PKCS #10 requests covering both EC curves,
   all three ML-DSA parameter sets and ordinary and wildcard DNS sets.
+- Checked feature wiring, direct dependencies and package contents in the workspace, extracted
+  crates and offline consumers. Added a full verification run after fresh MSRV resolution.

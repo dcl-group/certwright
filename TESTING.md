@@ -10,9 +10,9 @@ own evidence.
 Use rustup with Rust 1.99.0 (MSRV), stable and 1.100.1, Python 3.12 or newer, cargo-deny 0.20.2 and
 [Node.js](.node-version) with npm. Install Clippy and rustfmt on 1.100.1. Pin the strict lint and
 format toolchain so new stable lints enter through a reviewed update. Keep testing on rolling
-stable. The mock and optional client HTTPS connector build AWS-LC and need a C compiler and native
-build tools. Socket tests require IPv4 and IPv6 loopback access. From the root of a clean checkout
-run
+stable. The mock, standalone provider and HTTPS connector build AWS-LC and need a C compiler and
+native build tools. Socket tests require IPv4 and IPv6 loopback access. From the root of a clean
+checkout run
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
@@ -20,7 +20,7 @@ npm run format:check
 npm run vectors
 cd dev
 cargo +1.100.1 fmt --all --check
-rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs
+rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs certwright/tests/support/signed_peer.rs
 cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
 python3 scripts/verify.py 1.99.0
@@ -35,8 +35,11 @@ The [CI workflow](.github/workflows/ci.yml) runs on Linux on pull requests and p
 actions, formatter, Node.js or lint toolchain requires rerunning these checks. Downloading tools,
 dependencies and security advisories uses the network. All tests must work without external services
 or credentials. Frozen Cargo commands constrain Cargo itself. They do not prevent arbitrary test
-code from opening sockets. The dependency job also exports a fresh checkout without the workspace
-lockfile and resolves, audits and builds it with the MSRV. It never replaces the reviewed lockfile.
+code from opening sockets. The dependency job exports a fresh checkout without the workspace
+lockfile, resolves and audits it, then runs the full verifier with the MSRV. It never replaces the
+reviewed lockfile. CI also runs strict Clippy and rustdoc on the client alone with defaults, without
+defaults, with only `aws-lc-rs` and with `https`. Repeat with the corresponding
+`--no-default-features` and `--features` flags when changing the matrix.
 
 The [URI reference test](dev/certwright/tests/support/uri_reference.rs) enumerates 382,338 cases
 using six fixed bases, a systematic prefix and xorshift64 with seed `0x1234567890ABCDEF` per base.
@@ -55,39 +58,45 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    eligible local dependency between packages is a direct development dependency from `certwright`
    to `../mock`. Reject renamed, versioned and target-specific variants. The
    [path exception](dev/deny.toml) is paired with this check. Remove it if the test edge disappears.
-2. Fetch locked dependencies. Check all targets and run tests separately with no default features
-   and all features. Keep the regular test command for doctests. Rerun the JSON budget tests with
-   `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together. Cargo can
-   activate these features when another dependency shares the same parser.
+2. Check each direct dependency and its default features before fetching locked dependencies. Check
+   all targets and run tests under defaults, no defaults and all features. Run the client with the
+   provider alone and with HTTPS, each without defaults. Include normal doctests. Rerun the JSON
+   budget tests with `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled
+   together. Cargo can activate these features when another dependency shares the same parser.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
 3. Enforce the [license gate](dev/deny.toml) against unused exceptions. Check normal, build and
    development edges across all targets for unexpected cryptography providers. Inspect the minimal
-   client separately for dependencies on the mock, a bundled runtime or TLS. As features land, check
-   all targets and run tests for each one alone with defaults disabled and the combined `https,mtc`
-   selection when both exist. Review new feature interactions separately.
+   client separately for dependencies on the mock, a bundled runtime or TLS. Require both AWS-LC
+   packages in the standalone provider build while excluding the TLS and runtime packages. Require
+   the provider and all transport components for HTTPS. Check exact version restrictions on license
+   exceptions and duplicates at protocol boundaries. As features land, check all targets and run
+   tests for each one alone with defaults disabled and the combined `https,mtc` selection when both
+   exist. Review new feature interactions separately.
 4. Check that both packages use the workspace repository URL. Build both locked packages. Inspect
-   the archive allowlist, licenses, manifest, sources, generated lockfile and example targets.
-   Verify that the repository URL and any publication guard survive packaging. Extract to a
-   temporary directory outside the workspace. Check all targets and run tests there under both
-   feature selections. Reject additional local packages and registry versions outside the workspace
-   lock. Build and run a separate offline consumer against the extracted client with both
-   selections. The consumer must resolve without the mock or any path into the workspace. Override
-   both Cargo output and intermediate build directories for each isolated build. A shared
+   the archive allowlist, licenses, manifest, exact source inventory and bytes, generated lockfile
+   and example targets. Verify that the repository URL and any publication guard survive packaging.
+   Extract to a temporary directory outside the workspace. Repeat all applicable feature selections
+   there. Reject additional local packages and registry versions outside the workspace lock. Build
+   and run a [separate offline consumer](dev/scripts/consumer.rs) against the extracted client with
+   all five selections. The consumer must resolve without the mock or any path into the workspace.
+   Override both Cargo output and intermediate build directories for each isolated build. A shared
    intermediate directory can otherwise supply artifacts from a different source tree. The mock
    archive contains no integration tests. Copy the repository's Rust test sources into a second
    external consumer that imports only the extracted mock and the matching rustls configuration.
-   Verify the resolved paths and registry versions. Run each integration target offline and leave
-   the extracted package unchanged.
+   Verify the resolved paths and registry versions. Run the limits, transport and signed integration
+   targets offline and leave the extracted package unchanged.
 5. Require and run the [offline discovery example](dev/certwright/examples/directory.rs) from the
    extracted crate. Compile and run the same source as the separate consumer to detect dependencies
-   that are available only in the repository. Run `minimal`, `scheduler` and `restart` with their
-   declared features as they land. Discovery alone does not meet the full PACKAGE gate.
+   that are available only in the repository. Also check provider attachment, a synthetic registry,
+   fixed key and CSR inputs and HTTPS construction from that consumer. Use the same license and MSRV
+   as the package. Run `minimal`, `scheduler` and `restart` with their declared features as they
+   land. Discovery alone does not meet the full PACKAGE gate.
 
-For uncommitted local changes only, append `--allow-dirty` to each Python invocation. This mode is a
-preview. Require a clean checkout for release evidence. The metadata check runs locally. Confirm
-public reachability at the [publication gate](docs/design/17-open-points.md). No check publishes a
-package. Keep [external checks](live/README.md) separate and opt-in.
+For uncommitted local changes only, append `--allow-dirty` to each `verify.py` invocation. This mode
+is a preview. Require a clean checkout for release evidence. The metadata check runs locally.
+Confirm public reachability at the [publication gate](docs/design/17-open-points.md). No check
+publishes a package. Keep [external checks](live/README.md) separate and opt-in.
 
 ## Loopback HTTPS and worker loss
 
