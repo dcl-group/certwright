@@ -77,6 +77,16 @@ impl Observer for Journal {
         if pause && self.0.pause_dispatch == Some((purpose, super::StopAt::BeforeRecord)) {
             self.0.control.wait_for_release().await;
         }
+        // The application commits the current approval and credential eligibility
+        // in the same transaction as the proposed signed debit (design §6.3).
+        if self.0.policy_withdrawn.load(super::SeqCst) {
+            assert!(request.plan().uses_external_binding());
+            assert_eq!(
+                request.plan().terms_consent().unwrap().revision(),
+                Some("policy-1")
+            );
+            return Ok(request.deny());
+        }
         let binding = request.plan().binding();
         assert_eq!(binding, request.witness().map(ExclusionWitness::binding));
         let mut grant = request.plan().body_limit();

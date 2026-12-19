@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
     time::Duration,
 };
@@ -98,6 +98,8 @@ struct Log {
     control: Arc<Control>,
     public: AtomicUsize,
     capability: AtomicUsize,
+    credential_spent: AtomicBool,
+    policy_withdrawn: AtomicBool,
     pause_after: Option<Mark>,
     pause_signed_observation: Option<Mark>,
     pause_dispatch: Option<(Purpose, StopAt)>,
@@ -150,7 +152,7 @@ impl Crypto for Provider {
     }
     fn supports_eab(&self, handle: &EabHandle) -> bool {
         self.0.capability.fetch_add(1, SeqCst);
-        handle.key::<()>().is_some()
+        handle.key::<()>().is_some() && !self.0.credential_spent.load(SeqCst)
     }
     fn hs256(
         &self,
@@ -170,7 +172,7 @@ impl Signer for Key {
     async fn sign(&self, _: &[u8]) -> AdapterResult<Signature> {
         self.log.note(Mark::Sign)?;
         if self.log.pause_after == Some(Mark::Sign) {
-            std::future::pending::<()>().await;
+            self.log.control.wait_for_release().await;
         }
         if !self.log.signer_delay.is_zero() {
             self.log.control.advance_to(self.log.signer_delay);

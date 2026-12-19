@@ -1,12 +1,20 @@
 //! RFC 8555 §7.3.3 and design §6.3. Challenges and application consent are separate decisions.
 
-use std::sync::{Arc, atomic::Ordering::SeqCst};
-
-use crate::{
-    Certainty, EabHandle, FailureKind, OperatorAction, Purpose, Receipt, Rejection, TermsConsent,
+use std::{
+    pin::pin,
+    sync::{Arc, atomic::Ordering::SeqCst},
 };
 
-use super::{Access, Log, Mark, Reply, drive, registration_with_eab, setup};
+use crate::{
+    AccountIdentity, Certainty, CorrelationToken, EabHandle, FailureKind, OperatorAction,
+    PendingAccount, Purpose, Receipt, Registration, Rejection, ReleaseKind, TermsConsent,
+    exchange::tests::poll,
+};
+
+use super::{
+    Access, CORRELATION, Log, Mark, Reply, StopAt, drive, lifecycle::op, registration_with_eab,
+    setup,
+};
 
 const TERMS: &str = "https://ca.example/terms";
 const DIRECTORY: &[u8] = br#"{
@@ -167,4 +175,104 @@ fn missing_or_superseded_terms_stop_before_key_or_nonce_work() {
     assert_eq!(h.log.public.load(SeqCst), 0);
     assert_eq!(h.log.capability.load(SeqCst), 0);
     assert!(h.log.marks.lock().unwrap().is_empty());
+}
+
+// RFC 8555 §§6.5, 7.3.3 and 7.3.4. The typed registration must use live authority,
+// including after a signature completes or an earlier nonce rejection is acknowledged.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Change {
+    Terms,
+    Credential,
+    HostPolicy,
+    RetryTerms,
+    RetryCredential,
+}
+
+#[test]
+fn withdrawal_during_signing_debit_or_retry_cannot_leak_another_submission() {
+    for change in [
+        Change::Terms,
+        Change::Credential,
+        Change::HostPolicy,
+        Change::RetryTerms,
+        Change::RetryCredential,
+    ] {
+        let retry = matches!(change, Change::RetryTerms | Change::RetryCredential);
+        let mut replies = vec![Reply::head(200, Some("AA"))];
+        if retry {
+            replies.push(Reply::rejection("AA", Some("AQ")));
+        }
+        let log = Log {
+            pause_after: match change {
+                Change::Terms | Change::Credential => Some(Mark::Sign),
+                Change::RetryTerms | Change::RetryCredential => Some(Mark::Reject),
+                Change::HostPolicy => None,
+            },
+            pause_dispatch: (change == Change::HostPolicy)
+                .then_some((Purpose::NewAccount, StopAt::BeforeRecord)),
+            ..Log::default()
+        };
+        let h = setup(log, replies);
+        let directory = h.client.install_fixture(DIRECTORY).unwrap();
+        let credential = EabHandle::new(
+            h.client.scope().clone(),
+            directory.data().new_account().clone(),
+            h.claim.fingerprint(),
+            "test",
+            Arc::new(()),
+            32,
+            h.client.limits(),
+        )
+        .unwrap();
+        let consent = TermsConsent::approve(&directory, TERMS, Some("policy-1")).unwrap();
+        let registration = Registration::new().with_consent(consent);
+        let identity = AccountIdentity::new(&directory, &h.key, &h.registry, &h.claim);
+        let pending = PendingAccount::new(&identity).with_eab(&credential);
+        let correlation = CorrelationToken::new(CORRELATION).unwrap();
+        let operation = op(&h, &correlation, 1);
+        let mut work = pin!(
+            h.client
+                .register_account(&operation, &pending, registration)
+        );
+        assert!(poll(work.as_mut()).is_pending());
+        assert_eq!(h.log.count(Mark::Sign), 1);
+        assert_eq!(h.log.count(Mark::Write), usize::from(retry));
+        let expected = match change {
+            Change::Terms | Change::RetryTerms => {
+                let revised = str::from_utf8(DIRECTORY)
+                    .unwrap()
+                    .replace(TERMS, "https://ca.example/new");
+                let published = h.client.install_fixture(revised.as_bytes()).unwrap();
+                assert_eq!(published.endpoint_revision(), directory.endpoint_revision());
+                FailureKind::BindingMismatch
+            }
+            Change::Credential | Change::RetryCredential => {
+                h.log.credential_spent.store(true, SeqCst);
+                FailureKind::Unsupported
+            }
+            Change::HostPolicy => {
+                h.log.policy_withdrawn.store(true, SeqCst);
+                FailureKind::PolicyDenied
+            }
+        };
+        h.log.control.release();
+        let failure = drive(work).unwrap_err();
+        assert_eq!(failure.kind, expected);
+        let row = failure.evidence.decisive_attempt().unwrap();
+        let release = if retry {
+            assert_eq!(failure.effect, Certainty::Rejected);
+            assert!(row.rejection.unwrap().acknowledged && row.settled);
+            ReleaseKind::Settled
+        } else {
+            assert_eq!(failure.effect, Certainty::Unsent);
+            assert!(!row.dispatched() && !row.handed_off());
+            ReleaseKind::Fenced
+        };
+        assert_eq!(row.pin.as_ref().unwrap().released, Some(release));
+        for mark in [Mark::Reserve, Mark::Release, Mark::Sign, Mark::Mac] {
+            assert_eq!(h.log.count(mark), 1);
+        }
+        assert_eq!(h.log.count(Mark::Debit), 1 + usize::from(retry));
+        assert_eq!(h.log.count(Mark::Write), usize::from(retry));
+    }
 }

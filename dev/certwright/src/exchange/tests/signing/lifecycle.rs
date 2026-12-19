@@ -19,7 +19,7 @@ const KID: &str = "https://ca.example/id";
 const LOCATION: &[(&str, &[u8])] = &[("Location", b"/id")];
 const VALID: &[u8] = br#"{"status":"valid","orders":"https://ca.example/orders","contact":["mailto:private@example.test"]}"#;
 
-fn op<'h>(
+pub(super) fn op<'h>(
     h: &'h Scenario<Journal>,
     correlation: &'h CorrelationToken,
     step: u8,
