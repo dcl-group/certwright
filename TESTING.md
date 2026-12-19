@@ -214,8 +214,12 @@ six signed POSTs. It requires exact reflection of the external binding, one remo
 separate caller commitment of the account URL. Continue on a separate run with the confirmed
 account. Spend three more credits on a nonce HEAD, a contact update rejected with badNonce and one
 newly authorized update using the rejection's nonce. Verify the KID and exact contact payload, no
-reservation on either attempt, and exactly one contact change. The observer simulates durable
-acknowledgments. No order or certificate is created.
+reservation on either attempt and exactly one contact change. On a third run, use the registration
+nonce for an original-key lookup and a fresh HEAD for a KID read. Require each operation to recover
+from exactly one rejection, spend its replacement nonce, and retain its own association evidence.
+The [account continuation](dev/certwright/tests/support/account_retry.rs) checks 14 exchanges, seven
+acknowledged rejections and a single registration effect across this sequence. The observer
+simulates durable acknowledgments. No order or certificate is created.
 
 For signed interruption tests, run
 `cargo test -p certwright --locked --lib exchange::tests::signing::recovery` from the same

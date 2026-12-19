@@ -28,6 +28,10 @@ def prepare(dest, *, node):
     # Cargo validates explicitly declared example paths when loading the client manifest.
     shutil.copytree(DEV / "certwright/examples", root / "examples")
     install(root / "src/exchange/tests/signing.rs", "signed_peer", "loopback", "https")
+    shutil.copyfile(
+        DEV / "certwright/tests/support/account_retry.rs",
+        root / "src/exchange/tests/signing/account_retry.rs",
+    )
     tests = root / "src/jose/tests.rs"
     install(tests, "jws_vectors", "vectors", "aws-lc-rs")
     for filename in ("classic.json", "flow.json", "requests.json"):
@@ -126,6 +130,7 @@ def main():
             for name in (
                 "empty_paths_preserve_signed_bytes_and_wait_for_the_receipt",
                 "public_contact_change_retries_only_the_rejected_kid_request",
+                "public_lookup_and_read_keep_distinct_retry_credentials",
                 "public_registration_binds_the_original_credential_on_the_sixth_post",
                 "rejection_and_eab_over_both_tls_versions",
                 "the_sixth_post_can_succeed_but_a_lower_budget_still_wins",

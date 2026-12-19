@@ -1,5 +1,5 @@
 //! The peer independently decodes and verifies signed requests. Both ends use AWS-LC.
-//! The test runner adds only this test module in a disposable copy. No public raw POST API.
+//! The test runner installs these test modules in a disposable copy. No public raw POST API.
 
 use std::{
     collections::HashSet,
@@ -33,6 +33,9 @@ use crate::{
 };
 
 use super::{Journal, Log, Mark, delay, journal_id, registration_with_eab};
+
+#[path = "account_retry.rs"]
+mod account_retry;
 
 const WAIT: Duration = Duration::from_secs(30);
 const IP: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -916,7 +919,7 @@ fn empty_paths_preserve_signed_bytes_and_wait_for_the_receipt() {
 fn public_registration_binds_the_original_credential_on_the_sixth_post() {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
-        runtime.block_on(enroll_with_retry(version, false));
+        runtime.block_on(enroll_with_retry(version, Continuation::Finish));
     }
 }
 
@@ -925,11 +928,27 @@ fn public_registration_binds_the_original_credential_on_the_sixth_post() {
 fn public_contact_change_retries_only_the_rejected_kid_request() {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
-        runtime.block_on(enroll_with_retry(version, true));
+        runtime.block_on(enroll_with_retry(version, Continuation::Contacts));
     }
 }
 
-async fn enroll_with_retry(version: TlsVersion, update: bool) {
+// RFC 8555 §§6.2–6.5 and 7.3.1. The JWK lookup can use the registration nonce.
+// A KID read of the same account has its own nonce pool and no payload.
+#[test]
+fn public_lookup_and_read_keep_distinct_retry_credentials() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        runtime.block_on(enroll_with_retry(version, Continuation::Refresh));
+    }
+}
+
+enum Continuation {
+    Finish,
+    Contacts,
+    Refresh,
+}
+
+async fn enroll_with_retry(version: TlsVersion, next: Continuation) {
     let peer = MockServer::start_with(version).unwrap();
     let log = Arc::new(Log {
         permit_lifetime: Some(WAIT),
@@ -992,92 +1011,28 @@ async fn enroll_with_retry(version: TlsVersion, update: bool) {
         .await
         .unwrap();
     assert_eq!(role.active_target().unwrap(), reference.url());
-    if update {
-        let active = result.value.usable().unwrap();
-        let point = registration
+    let account = account_retry::Fixture {
+        client: &client,
+        peer: &peer,
+        point: registration
             .signer
             .public()
             .unwrap()
             .public_key()
-            .key_bytes();
-        update_contacts(&client, &peer, point, &identity, active).await;
-        verify_operations(peer, version, &log, 12, &[9, 12], 6, false);
-    } else {
-        check_journal(peer, version, Mode::LastAccepted, &log);
-    }
-}
-
-// RFC 8555 sections 6.2–6.5 and 7.3.2. Validate every protected target, exact payload and
-// nonce at the independent peer. Discard the JWK partition after registration.
-async fn update_contacts(
-    client: &Host,
-    peer: &MockServer,
-    point: &[u8],
-    identity: &AccountIdentity<'_, AwsLcSigner, IsolatedRegistry>,
-    active: &crate::Confirmed,
-) {
-    let kid = active.as_unconfirmed().reference().url();
-    let fresh = "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReplay-Nonce: CA\r\n\r\n";
-    peer.enqueue(
-        step(peer, "HEAD", NONCE, fresh, &[])
-            .issue_nonce("CA")
-            .unwrap(),
-    )
-    .unwrap();
-    let post = |nonce, header: &str, body: &[u8]| {
-        step(peer, "POST", "/acct/%61?ref=%2F", header, body)
-            .expect_kid(
-                kid.as_str(),
-                point,
-                kid.as_str(),
-                nonce,
-                br#"{"contact":[]}"#,
-            )
-            .unwrap()
+            .key_bytes(),
+        identity: &identity,
+        active: result.value.usable().unwrap(),
     };
-    let problem = br#"{"type":"urn:ietf:params:acme:error:badNonce","status":400}"#;
-    let rejection = format!(
-        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nReplay-Nonce: CQ\r\nContent-Length: {}\r\n\r\n",
-        problem.len()
-    );
-    peer.enqueue(post("CA", &rejection, problem).issue_nonce("CQ").unwrap())
-        .unwrap();
-    let echoed = br#"{"status":"valid","contact":[]}"#;
-    let success = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
-        echoed.len()
-    );
-    peer.enqueue(post("CQ", &success, echoed).effect()).unwrap();
-
-    let tag = CorrelationToken::new("durable-update").unwrap();
-    let mut op = operation(client, &tag, 3);
-    op.attempt_limit = 3;
-    let account = crate::Account::new(identity, active);
-    let response = client
-        .update_contacts(&op, &account, crate::ContactUpdate::clear(client.scope()))
-        .await
-        .unwrap();
-    let [first, child, second] = response.evidence.attempts.as_slice() else {
-        panic!("expected two contact attempts and one nonce acquisition")
-    };
-    for row in [first, child, second] {
-        assert!(row.dispatched() && row.handed_off() && row.headers_recorded && row.settled);
-        assert!(row.pin.is_none());
+    match next {
+        Continuation::Finish => check_journal(peer, version, Mode::LastAccepted, &log),
+        Continuation::Contacts => {
+            account.update_contacts().await;
+            verify_operations(peer, version, &log, 12, &[9, 12], 6, false);
+        }
+        Continuation::Refresh => {
+            account.lookup(url.as_str()).await;
+            account.read().await;
+            verify_operations(peer, version, &log, 14, &[9], 7, false);
+        }
     }
-    assert_eq!(child.parent, Some(first.id));
-    assert_eq!(child.method, Method::Head);
-    assert_eq!(child.purpose, Purpose::NewNonce);
-    assert_eq!(first.purpose, Purpose::UpdateContacts);
-    assert_eq!(second.purpose, Purpose::UpdateContacts);
-    assert_eq!(first.effect, Certainty::Rejected);
-    let rejected = first.rejection.unwrap();
-    assert_eq!(rejected.reason, crate::Rejection::BadNonce);
-    assert!(rejected.acknowledged);
-    assert_ne!(first.id, second.id);
-    assert_eq!(second.retry_of, Some(first.id));
-    assert_eq!(second.effect, Certainty::Confirmed);
-    assert_eq!(response.evidence.decisive, Some(second.id));
-    assert_eq!(response.value.origin(), AccountOrigin::Updated);
-    assert!(response.value.usable().is_some());
-    assert_eq!(response.value.contacts().unwrap().as_slice().len(), 0);
 }
