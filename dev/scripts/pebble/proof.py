@@ -134,6 +134,46 @@ def inspect(case, port, names, evidence, key):
             )
 
 
+def check_rejections(evidence, public):
+    """Design §15.1 PATH. Use only inputs from the five successful local verifications."""
+
+    def reject(expected, case, identifiers, key, bundle):
+        try:
+            inspect(case, CASES[case][0], identifiers, bundle, key)
+        except RuntimeError as err:
+            require(str(err) == expected, "Unexpected certificate control failure")
+        else:
+            raise RuntimeError("Accepted mismatched certificate evidence")
+
+    # A reused authorization and an identical DNS name still require the selected leaf key.
+    reject(
+        "The leaf public key does not match the request",
+        5,
+        CASES[6][1],
+        public[6],
+        evidence,
+    )
+    reject(
+        "The complete SAN set differs",
+        3,
+        CASES[3][1][:1],
+        public[3],
+        evidence,
+    )
+    swapped = {
+        **evidence,
+        "1-0.der": evidence["1-1.der"],
+        "1-1.der": evidence["1-0.der"],
+    }
+    reject("Decoded certificate mismatch", 1, CASES[1][1], public[1], swapped)
+    # Both chains already validated. Change just the anchor to another private test issuer.
+    foreign = {**evidence, "root-14001.pem": evidence["root-14000.pem"]}
+    reject("Local OpenSSL verify failed", 2, CASES[2][1], public[2], foreign)
+    print(
+        "Rejected a different leaf key, incomplete SAN set, reversed DER and foreign root."
+    )
+
+
 def verify(evidence, public):
     names = {f"root-{port}.pem" for port, _ in CASES.values()}
     names.update(
@@ -142,6 +182,7 @@ def verify(evidence, public):
     require(evidence.keys() == names, "Missing or unexpected fixture output")
     for case, (port, identifiers) in CASES.items():
         inspect(case, port, identifiers, evidence, public[case])
+    check_rejections(evidence, public)
     print(
         "Verified five chains, exact ordered DER, independent anchors, TLS server purpose, validity, six SAN entries and five distinct CSR keys."
     )

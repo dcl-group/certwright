@@ -74,8 +74,9 @@ The normal system trust store is unchanged.
   succeeds.
 - [OpenSSL checks](proof.py) independently verify five CSR signatures, leaf public keys, exact SAN
   sets, ordered DER bytes, TLS server purpose, validity and chains against the appropriate
-  management roots. Approval of a local fixture does not establish public trust or application
-  policy.
+  management roots. After the five checks pass, require specific failures with a different leaf key
+  for the same DNS name, an incomplete SAN expectation, reversed DER blocks and a root from another
+  local issuer. Approval of a local fixture does not establish public trust or application policy.
 
 The driver prints aggregate counters, keeps generated keys out of Git and removes its containers on
 normal completion and handled failures. A machine or daemon crash can interrupt cleanup. Identify
