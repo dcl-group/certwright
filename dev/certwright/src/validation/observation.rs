@@ -142,6 +142,22 @@ pub struct AuthorizationObservation {
 redacted!(AuthorizationObservation);
 
 impl AuthorizationObservation {
+    // RFC 8555 §7.1.6 and design §7.2. An invalid selected challenge is terminal
+    // even if the issuer has not yet updated the authorization's status.
+    pub(crate) fn stops_issuance(&self) -> bool {
+        matches!(
+            self.status,
+            AuthorizationStatus::Invalid
+                | AuthorizationStatus::Expired
+                | AuthorizationStatus::Deactivated
+                | AuthorizationStatus::Revoked
+        ) || (self.status == AuthorizationStatus::Pending
+            && self.challenges.iter().any(|challenge| {
+                challenge.challenge_type() == "dns-01"
+                    && challenge.status() == &ChallengeStatus::Invalid
+            }))
+    }
+
     /// Original order creation, distinct from the current authorization read.
     #[must_use]
     pub const fn creation(&self) -> ObservationId {

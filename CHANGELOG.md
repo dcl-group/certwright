@@ -251,6 +251,8 @@
   original representation on restore.
 - Aligned the error reported for a usable badNonce replacement without enough HTTP credit. Keep
   definitive rejection evidence and never allocate an unfunded retry.
+- Withdraw DNS-01 approvals for the whole affected order when any required authorization or selected
+  challenge has a terminal failure. Keep separate reconciliation reads available.
 - Keep delayed order responses and restored records from reopening a terminal order or returning
   from processing to a new validation or submission.
 - Allow an explicit finalization after a definitive terms refusal, complete operator confirmation

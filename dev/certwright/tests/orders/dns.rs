@@ -757,3 +757,93 @@ fn an_acknowledgment_with_a_different_parent_keeps_its_trigger_debit() {
         );
     });
 }
+
+// RFC 8555 §7.1.6 and design §7.2. The two DNS-01 values have independent
+// propagation decisions, but every required authorization must remain eligible.
+#[test]
+fn a_terminal_sibling_stops_dns_material_approval_and_submission_on_this_order() {
+    for status in ["invalid", "expired", "deactivated", "revoked", "pending"] {
+        both(8, &[3, 5], |p, account| {
+            let order = p.profiled_order(account, "pending");
+            let wildcard = STAR.observe(p, account, &order, "pending", ("BA", "BQ"));
+            let held = STAR.material(p, &order, &wildcard);
+            let value = held.value().to_owned();
+            let approval = STAR
+                .material(p, &order, &wildcard)
+                .approve(OWNER, &value)
+                .unwrap();
+            let challenge = ORDINARY.challenge_body(p, "invalid");
+            let body = ORDINARY.authorization_body(p, status, &challenge);
+            p.queue(p.kid(APEX, "BQ", "", &Reply::json(200, &body).nonce("Bg")));
+            let apex = p
+                .run(
+                    p.client
+                        .read_authorization(&p.op(), account, ORDINARY.member(p, &order)),
+                )
+                .unwrap();
+            assert_eq!(apex.value.status().as_str(), status);
+
+            let key = p.account_key();
+            let before = p.identities();
+            let blocked = p.client.dns01(&p.op(), key, &order, &wildcard).unwrap_err();
+            local(
+                &blocked,
+                FailureKind::BindingMismatch,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(
+                held.approve(OWNER, &value).unwrap_err(),
+                FailureKind::BindingMismatch
+            );
+            let blocked = p
+                .run(p.client.acknowledge(&p.op(), account, approval))
+                .unwrap_err();
+            local(&blocked, FailureKind::BindingMismatch, Certainty::Unsent);
+            assert_eq!(before, p.identities());
+
+            // The original reference remains usable for a separately admitted order read.
+            let failed = p.order("invalid", ECHO);
+            p.queue(p.kid(ORDER, "Bg", "", &Reply::json(200, &failed)));
+            let latest = p
+                .run(p.client.read_order(&p.op(), account, order.reference()))
+                .unwrap();
+            p.check_order(&latest, OrderOrigin::Read);
+            assert_eq!(latest.value.status(), &OrderStatus::Invalid);
+        });
+    }
+}
+
+// RFC 8555 §§7.1.5–6. A separate pending authorization does not erase the first
+// observation. Its terminal challenge, even before an order refresh, stops new work.
+#[test]
+fn an_invalid_direct_challenge_withdraws_an_earlier_sibling_approval() {
+    both(8, &[3, 5], |p, account| {
+        let order = p.profiled_order(account, "pending");
+        let wildcard = STAR.observe(p, account, &order, "pending", ("BA", "BQ"));
+        let held = STAR.material(p, &order, &wildcard);
+        let apex = ORDINARY.observe(p, account, &order, "pending", ("BQ", "Bg"));
+        let approval = held
+            .approve(OWNER, &expected_txt(&p.point, STAR.token))
+            .unwrap();
+        let body = ORDINARY.challenge_body(p, "invalid");
+        p.queue(p.kid(
+            ORDINARY.challenge,
+            "Bg",
+            "",
+            &ORDINARY.response(&body, "Bw"),
+        ));
+        let failed = p
+            .run(
+                p.client
+                    .read_challenge(&p.op(), account, apex.challenge().unwrap()),
+            )
+            .unwrap();
+        assert_eq!(failed.value.status(), &ChallengeStatus::Invalid);
+        let before = p.identities();
+        let blocked = p
+            .run(p.client.acknowledge(&p.op(), account, approval))
+            .unwrap_err();
+        local(&blocked, FailureKind::BindingMismatch, Certainty::Unsent);
+        assert_eq!(p.identities(), before);
+    });
+}

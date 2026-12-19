@@ -70,6 +70,14 @@ even when a cached order still says ready. Reread the order. Keep the CA's obser
 separately from local ineligibility. A later authorization expiry alone does not revoke a
 certificate.
 
+Check the entire set of required authorizations before deriving DNS-01 material and admitting or
+dispatching a trigger. The selected authorization must still match its own observation. A different
+pending sibling can proceed independently. A terminal failed member, including a failed selected
+challenge, withdraws every outstanding propagation decision for orders requiring that member on this
+account. This includes decisions made before a sibling was first read. Keep distinct orders without
+that member usable. Preserve the terminal fact through subsequent reads and reconcile the original
+order. Never use an expired sibling to extend a validation window.
+
 | Authorization                           | Action                                                                               |
 | --------------------------------------- | ------------------------------------------------------------------------------------ |
 | pending                                 | Require one unambiguous DNS-01 choice to present. Ignore unrelated challenge types.  |

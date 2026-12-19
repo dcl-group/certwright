@@ -161,14 +161,14 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             }
             Issuance::ReadChallenge(reference) => {
                 self.check_order(parent, reference.authorization().order().reference())?;
-                let (guard, expires) = reference.window(false)?;
+                let (guard, expires) = reference.window(None)?;
                 self.orders.current(&guard)?;
                 (Some(guard), expires)
             }
             Issuance::Acknowledge(approval) => {
                 let reference = approval.challenge();
                 self.check_order(parent, reference.authorization().order().reference())?;
-                let (guard, expires) = reference.window(true)?;
+                let (guard, expires) = reference.window(Some(&self.validations))?;
                 self.orders.current(&guard)?;
                 (Some(guard), expires)
             }

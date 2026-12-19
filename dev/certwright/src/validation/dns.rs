@@ -12,6 +12,7 @@ use crate::{
 use super::{ChallengeRef, material};
 
 struct Publication {
+    guard: crate::order::Guard,
     reference: ChallengeRef,
     owner: String,
     value: Zeroizing<String>,
@@ -19,7 +20,7 @@ struct Publication {
 
 /// The exact owner and unquoted TXT value for one pending DNS-01 challenge.
 /// Keep other values at the same owner intact. Distribution and cleanup belong to the caller.
-pub struct Dns01Material(Publication);
+pub struct Dns01Material(Arc<Publication>);
 
 redacted!(Dns01Material);
 
@@ -38,7 +39,7 @@ impl Dns01Material {
 
     /// The scoped authorization and challenge that produced this exact value.
     #[must_use]
-    pub const fn challenge(&self) -> &ChallengeRef {
+    pub fn challenge(&self) -> &ChallengeRef {
         &self.0.reference
     }
 
@@ -51,10 +52,10 @@ impl Dns01Material {
     /// Rejects different bytes or an invalidated observation. The signed operation also
     /// checks the active account, current authorization, resource deadlines and key.
     pub fn approve(self, owner: &str, value: &str) -> Result<DnsApproval, FailureKind> {
-        if owner != self.owner() || value != self.value() || !self.challenge().live() {
+        if owner != self.owner() || value != self.value() || !self.0.guard.live() {
             return Err(FailureKind::BindingMismatch);
         }
-        Ok(DnsApproval(Acknowledgment(Arc::new(self.0))))
+        Ok(DnsApproval(Acknowledgment(self.0)))
     }
 }
 
@@ -100,7 +101,7 @@ impl Acknowledgment {
             .claim()
             .fingerprint();
         let value = material::txt(key, fingerprint, &reference.token, crypto, limits)?;
-        if !reference.live()
+        if !self.0.guard.live()
             || self.0.owner != reference.facts.name().dns01_owner()
             || self.0.value.as_str() != value.as_str()
         {
@@ -133,7 +134,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let reference = authorization
             .challenge()
             .ok_or_else(|| local(FailureKind::Unsupported))?;
-        let (guard, cutoff) = reference.window(true).map_err(local)?;
+        let (guard, cutoff) = reference.window(Some(&self.validations)).map_err(local)?;
         self.orders.current(&guard).map_err(local)?;
         if !guard.matches(&order.view.guard)
             || order.observation().observed_by() != reference.parent.order().observed_by()
@@ -164,12 +165,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         }
         self.orders.current(&guard).map_err(local)?;
         let publication = Publication {
+            guard,
             reference: reference.clone(),
             owner,
             value,
         };
         Ok(Observed {
-            value: Dns01Material(publication),
+            value: Dns01Material(Arc::new(publication)),
             evidence: Evidence::local(op),
         })
     }

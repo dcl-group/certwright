@@ -116,7 +116,6 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             plan.guard.as_ref().ok_or(FailureKind::BindingMismatch)?,
             reference,
             &observed,
-            selected.as_ref().map(|(details, _)| details),
         )?;
         let selected = selected.map(|(details, token)| ChallengeRef {
             parent: reference.clone(),

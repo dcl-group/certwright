@@ -20,6 +20,7 @@ struct Authorization {
     read: ObservationId,
     pending: Option<Target>,
     valid: bool,
+    terminal: bool,
 }
 
 impl Validation {
@@ -29,9 +30,13 @@ impl Validation {
             read: ObservationId::new(plan.journal(), plan.attempt()),
             pending: None,
             valid: false,
+            terminal: false,
         };
         if let Some(row) = self.observed.iter_mut().find(|row| row.url == fresh.url) {
-            *row = fresh;
+            *row = Authorization {
+                terminal: row.terminal,
+                ..fresh
+            };
         } else {
             self.observed
                 .try_reserve(1)
@@ -61,12 +66,25 @@ impl Validation {
         }
     }
 
-    fn ready(&self, order: &OrderObservation) -> Result<(), FailureKind> {
+    // RFC 8555 §7.1.6 and design §7.2. A terminal sibling rules out
+    // validation work, while reconciliation reads stay independent.
+    fn trigger(&self, challenge: &ChallengeRef) -> Result<(), FailureKind> {
+        self.selected(challenge)?;
+        let order = challenge.authorization().order();
         if self
             .observed
             .iter()
-            .any(|row| !row.valid && order.details().authorizations().contains(&row.url))
+            .any(|row| row.terminal && order.details().authorizations().contains(&row.url))
         {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Ok(())
+    }
+
+    fn ready(&self, order: &OrderObservation) -> Result<(), FailureKind> {
+        if self.observed.iter().any(|row| {
+            (!row.valid || row.terminal) && order.details().authorizations().contains(&row.url)
+        }) {
             return Err(FailureKind::PolicyDenied);
         }
         Ok(())
@@ -77,7 +95,7 @@ impl Validation {
             Some(Issuance::ReadAuthorization(reference)) => self.begin(plan, reference),
             Some(Issuance::ReadChallenge(reference)) => self.selected(reference),
             Some(Issuance::Acknowledge(proof)) => {
-                self.selected(proof.challenge())?;
+                self.trigger(proof.challenge())?;
                 if let Some((_, owner)) = self
                     .triggers
                     .iter()
@@ -110,7 +128,7 @@ impl Validation {
         match plan.issuance() {
             Some(Issuance::ReadChallenge(reference)) => self.selected(reference),
             Some(Issuance::Acknowledge(proof)) => {
-                self.selected(proof.challenge())?;
+                self.trigger(proof.challenge())?;
                 if self.triggers.iter().any(|(target, owner)| {
                     target == plan.target() && owner.attempt == plan.attempt() && !owner.recorded
                 }) {
@@ -142,13 +160,13 @@ impl Validation {
     pub(super) fn finish(&mut self, settlement: &Settlement<'_>) {
         let attempt = settlement.attempt();
         if let Some(facts) = attempt.issuance.authorization()
-            && let Some(row) = self
-                .observed
-                .iter_mut()
-                .find(|row| row.read == facts.observed_by())
+            && let Some(row) = self.observed.iter_mut().find(|row| &row.url == facts.url())
         {
-            row.valid = facts.status() == &AuthorizationStatus::Valid;
-            if facts.status() == &AuthorizationStatus::Pending {
+            row.terminal |= facts.stops_issuance();
+            if row.read == facts.observed_by() {
+                row.valid = facts.status() == &AuthorizationStatus::Valid;
+            }
+            if row.read == facts.observed_by() && facts.status() == &AuthorizationStatus::Pending {
                 row.pending = facts
                     .challenges()
                     .iter()
@@ -156,6 +174,25 @@ impl Validation {
                         c.challenge_type() == "dns-01" && c.status() != &ChallengeStatus::Invalid
                     })
                     .map(|c| c.url().clone());
+            }
+        }
+        if attempt
+            .issuance
+            .challenge()
+            .is_some_and(|fact| fact.details().status() == &ChallengeStatus::Invalid)
+        {
+            let parent = match settlement.plan().issuance() {
+                Some(Issuance::ReadChallenge(reference)) => Some(reference.authorization()),
+                Some(Issuance::Acknowledge(proof)) => Some(proof.challenge().authorization()),
+                _ => None,
+            };
+            if let Some(parent) = parent
+                && let Some(row) = self
+                    .observed
+                    .iter_mut()
+                    .find(|row| &row.url == parent.url())
+            {
+                row.terminal = true;
             }
         }
         // An independent host can reconcile with both reads plus evidence that excludes a

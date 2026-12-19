@@ -33,7 +33,10 @@ struct Entry {
     authorization: Arc<()>,
     challenge: Arc<()>,
     state: State,
-    terminal: bool,
+    // A normal refresh may change this member's own selection. Only a
+    // terminal failure withdraws issuance for every order requiring this URL.
+    eligible: Option<Arc<()>>,
+    expires: Option<SystemTime>,
 }
 
 enum State {
@@ -67,7 +70,8 @@ fn entry<'a>(
         authorization: Arc::new(()),
         challenge: Arc::new(()),
         state: State::Unseen,
-        terminal: false,
+        eligible: Some(Arc::new(())),
+        expires: None,
     });
     rows.last_mut().ok_or(FailureKind::Observer)
 }
@@ -92,7 +96,7 @@ impl ValidationBook {
         let mut rows = self.entries()?;
         for url in details.authorizations() {
             let row = entry(&mut rows, observed, url)?;
-            if row.terminal
+            if row.eligible.is_none()
                 || row
                     .name
                     .as_ref()
@@ -139,30 +143,23 @@ impl ValidationBook {
         guard: &Guard,
         reference: &AuthorizationRef,
         facts: &AuthorizationObservation,
-        selected: Option<&ChallengeDetails>,
     ) -> Result<(Weak<()>, Weak<()>), FailureKind> {
         let mut rows = self.entries()?;
         let row = entry(&mut rows, reference.order(), reference.url())?;
-        if !guard.live() {
-            return Err(FailureKind::BindingMismatch);
+        let live = guard.live();
+        let mismatch = row.name.as_ref().is_some_and(|known| known != facts.name());
+        if mismatch || facts.stops_issuance() {
+            row.stop();
         }
-        if row.name.as_ref().is_some_and(|known| known != facts.name()) {
-            row.terminal = true;
+        if !live || mismatch {
             return Err(FailureKind::BindingMismatch);
         }
         row.name = Some(facts.name().clone());
-        row.terminal |= matches!(
-            facts.status(),
-            AuthorizationStatus::Invalid
-                | AuthorizationStatus::Expired
-                | AuthorizationStatus::Deactivated
-                | AuthorizationStatus::Revoked
-        ) || selected
-            .is_some_and(|selection| selection.status() == &ChallengeStatus::Invalid);
+        row.expires = facts.expires();
         if facts.status() == &AuthorizationStatus::Valid {
             row.state = State::Valid(facts.expires().ok_or(FailureKind::InvalidResponse)?);
         }
-        if row.terminal {
+        if row.eligible.is_none() {
             // Retain the observation for diagnosis, with no live permission.
             return Ok((Weak::new(), Weak::new()));
         }
@@ -180,17 +177,25 @@ impl ValidationBook {
         let parent = reference.authorization();
         let mut rows = self.entries()?;
         let row = entry(&mut rows, parent.order(), parent.url())?;
-        if !reference.live() {
+        let live = reference.live();
+        if details.is_some_and(|details| details.status() == &ChallengeStatus::Invalid) {
+            row.stop();
+        }
+        if !live {
             return Err(FailureKind::BindingMismatch);
         }
         row.challenge = Arc::new(());
-        row.terminal |=
-            details.is_some_and(|details| details.status() == &ChallengeStatus::Invalid);
-        if row.terminal {
-            row.authorization = Arc::new(());
+        if row.eligible.is_none() {
             return Ok(Weak::new());
         }
         Ok(Arc::downgrade(&row.challenge))
+    }
+}
+
+impl Entry {
+    fn stop(&mut self) {
+        self.eligible = None;
+        self.authorization = Arc::new(());
     }
 }
 
@@ -201,11 +206,13 @@ impl ChallengeRef {
             && self.challenge_epoch.strong_count() != 0
     }
 
-    pub(crate) fn window(&self, submit: bool) -> Result<Window, FailureKind> {
+    // Keep an explicit read available for reconciliation. A trigger also needs
+    // a live approval window across all required authorizations (design §7.2).
+    pub(crate) fn window(&self, trigger: Option<&ValidationBook>) -> Result<Window, FailureKind> {
         if !self.live()
             || self.parent.order().details().status() != &OrderStatus::Pending
             || self.facts.status() != &AuthorizationStatus::Pending
-            || (submit && self.details.status() != &ChallengeStatus::Pending)
+            || (trigger.is_some() && self.details.status() != &ChallengeStatus::Pending)
             || matches!(
                 self.details.status(),
                 ChallengeStatus::Invalid | ChallengeStatus::Unknown(_)
@@ -213,16 +220,21 @@ impl ChallengeRef {
         {
             return Err(FailureKind::BindingMismatch);
         }
-        let guard = self.parent.view.guard.restricted(vec![
+        let order = self.parent.order();
+        let mut cutoff = earlier(order.details().expires(), self.facts.expires());
+        let mut dependencies = vec![
             self.authorization_epoch.clone(),
             self.challenge_epoch.clone(),
-        ]);
-        Ok((
-            guard,
-            earlier(
-                self.parent.order().details().expires(),
-                self.facts.expires(),
-            ),
-        ))
+        ];
+        if let Some(book) = trigger {
+            let mut rows = book.entries()?;
+            for url in order.details().authorizations() {
+                let row = entry(&mut rows, order, url)?;
+                let eligible = row.eligible.as_ref().ok_or(FailureKind::BindingMismatch)?;
+                dependencies.push(Arc::downgrade(eligible));
+                cutoff = earlier(cutoff, row.expires);
+            }
+        }
+        Ok((self.parent.view.guard.restricted(dependencies), cutoff))
     }
 }
