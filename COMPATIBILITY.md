@@ -3,13 +3,13 @@
 Development status as of 2026-12-19. **No CA has been tested with certwright.** Local tests of a
 scripted peer do not establish interoperability with a provider.
 
-| Surface                                                  | Wire baseline                                                                                                                                                                                          | Client evidence |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------- |
-| DNS-01 and certificate revocation by the issuing account | [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and optional HS256 External Account Binding (EAB)                                                                               | Untested        |
-| ACME Renewal Information (ARI)                           | [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773), AKI and serial content octets                                                                                                                      | Untested        |
-| Profiles                                                 | [ACME Profiles 03](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03), exact advertised names                                                                                          | Untested        |
-| ML-DSA leaf CSR                                          | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), caller-signed DER                                                                                                                                  | Untested        |
-| Extended paths                                           | [MTC 09](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09), [TAI 08](https://datatracker.ietf.org/doc/html/draft-ietf-tls-trust-anchor-ids-08), strict PEM with properties | Untested        |
+| Surface                                                  | Wire baseline                                                                                                                                                                                          | Client evidence                                       |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| DNS-01 and certificate revocation by the issuing account | [RFC 8555](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and optional HS256 External Account Binding (EAB)                                                                               | Untested                                              |
+| ACME Renewal Information (ARI)                           | [RFC 9773](https://www.rfc-editor.org/rfc/rfc9773), AKI and serial content octets                                                                                                                      | Untested                                              |
+| Profiles                                                 | [ACME Profiles 03](https://datatracker.ietf.org/doc/html/draft-ietf-acme-profiles-03), exact advertised names                                                                                          | Untested                                              |
+| ML-DSA leaf CSR                                          | [RFC 9881](https://www.rfc-editor.org/rfc/rfc9881), caller-signed DER                                                                                                                                  | [Local checks](TESTING.md#fresh-certificate-requests) |
+| Extended paths                                           | [MTC 09](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09), [TAI 08](https://datatracker.ietf.org/doc/html/draft-ietf-tls-trust-anchor-ids-08), strict PEM with properties | Untested                                              |
 
 [Directory discovery](dev/certwright/tests/discovery.rs) exercises an unsigned GET with an injected
 transport. [Response checks](dev/certwright/tests/protocol.rs) cover metadata and error handling
@@ -20,6 +20,16 @@ missing or incompatible ALPN. Literal IPv4 and IPv6 loopback connections omit SN
 resolver. A [comparison peer](dev/mock/tests/transport.rs) resumes a session for a caching control
 client. The bundled connector performs a fresh handshake on each call. These checks establish no
 support for a CA or profile.
+
+[Signed exchange checks](TESTING.md#loopback-https-and-worker-loss) exercise ES256 with both account
+key forms, a nested HS256 binding and the exact badNonce replacement over TLS 1.2 and 1.3. The
+independent mock checks each signed request before recording an effect. Both peers use AWS-LC for
+those exchanges. The [fixed vectors](docs/vectors/README.md) use a separate verification path.
+
+The [PKCS #10 consumer](dev/scripts/csr_interop.rs) compares fresh OpenSSL requests for both EC
+curves and all three ML-DSA parameter sets. OpenSSL checks the signature. The client checks its
+encoding, the identifier set, the original SPKI and the two SHA-256 digests. Neither check
+establishes ACME acceptance of a leaf profile or support for ML-DSA account keys.
 
 ## Initial restrictions
 

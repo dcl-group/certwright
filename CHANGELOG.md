@@ -138,3 +138,5 @@
   EAB, rejection, account partitioning, connection loss and the 64 KiB nonce error limit.
 - Made signed mock expectations single-use. The verifier drops its key before any effect barrier.
   Covered ledger capacity, script budget, protected fields and EAB binding.
+- Added an offline OpenSSL cross-check for caller-signed PKCS #10 requests covering both EC curves,
+  all three ML-DSA parameter sets and ordinary and wildcard DNS sets.

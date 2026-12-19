@@ -127,6 +127,26 @@ before a new reservation, signature or dispatch. The fixture never persists keys
 fields or payloads. It proves refusal after process loss. Storage authentication, power loss and
 distributed reconciliation need separate evidence.
 
+## Fresh certificate requests
+
+The [optional cross-check](dev/scripts/test_csr_interop.py) needs an OpenSSL CLI with
+[ML-DSA](https://docs.openssl.org/4.1/man7/EVP_PKEY-ML-DSA/) support. Run from `dev/` with the
+locked dependencies already available. This is separate from the mandatory fixed-input tests in
+[the CSR suite](dev/certwright/tests/csr.rs). The client has no OpenSSL runtime dependency.
+
+```sh
+python3 -I -B scripts/test_csr_interop.py 1.99.0
+python3 -I -B scripts/test_csr_interop.py 1.100.1 --lint
+```
+
+Each invocation generates 15 fresh PKCS #10 requests. It combines P-256, P-384 and ML-DSA-44, 65 and
+87 with an ordinary DNS name, a wildcard and both names together. The
+[CLI](https://docs.openssl.org/4.1/man1/openssl-req/) discards private key output and checks each
+self-signature. A separate [Rust consumer](dev/scripts/csr_interop.rs) uses only the client with
+`aws-lc-rs`. It checks the exact input DER, normalized DNS set, key algorithm, public-key DER and
+SHA-256 digests against the corresponding public values and requires a different DNS set to fail.
+All inputs are synthetic and local. The temporary project and generated inputs are removed on exit.
+
 ## Parser fuzzing
 
 The [isolated harness](dev/fuzz/README.md) runs under AddressSanitizer. Follow its setup and run
