@@ -32,6 +32,8 @@ mod parser {
         reason = "The protocol module also contains JSON parsers and accessors used only by the client"
     )]
     pub(super) mod protocol;
+    #[path = "ari/renewal.rs"]
+    pub(super) mod renewal;
     pub(super) mod transport {
         mod fields;
         pub(crate) use fields::{ResponseFields, RetryEvidence, RetryField};
@@ -61,6 +63,7 @@ use protocol::{
 };
 
 mod account;
+mod ari;
 mod csr;
 mod delay;
 mod documents;
@@ -69,6 +72,7 @@ mod issuance;
 mod links;
 mod references;
 pub use account::account;
+pub use ari::ari;
 pub use csr::csr;
 pub use delay::retry;
 pub use documents::json;

@@ -5,10 +5,11 @@ uses no optional features. No test starts a socket, resolves a name or loads cre
 
 The [harness](src/lib.rs) also compiles the client's
 [protocol module](../certwright/src/protocol.rs) and
-[decoded field checks](../certwright/src/transport/fields.rs) by path. This lets two targets vary
-the response context without exposing a request constructor or a client feature. Keep the four
-parser dependencies aligned with the [workspace](../Cargo.toml). The ordinary Rust tests exercise
-the same input handlers as libFuzzer and also run the included modules' own tests.
+[decoded field checks](../certwright/src/transport/fields.rs) and
+[renewal body parser](../certwright/src/ari/renewal.rs) by path. This lets the harness vary the
+response context without exposing a request constructor or a client feature. Keep the four parser
+dependencies aligned with the [workspace](../Cargo.toml). The ordinary Rust tests exercise the same
+input handlers as libFuzzer and also run the included modules' own tests.
 
 Use Python 3.12 or newer, cargo-deny 0.20.2, cargo-fuzz 0.13.2, Clang and a nightly Rust toolchain
 that supports AddressSanitizer. From [dev](../Cargo.toml), install and fetch dependencies once.
@@ -73,6 +74,11 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   runner also wraps the public leaf and issuer from [the signed flow](../../docs/vectors/flow.json).
   This checks [ordinary envelope syntax](../../docs/design/08-certificates.md#81-primary-candidate)
   and preservation. No certificate, signature or trust path is verified.
+- [`ari`](src/ari.rs) processes raw DER and JSON separately. Generated certificates vary the key
+  identifier and positive serial from
+  [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1). Decode the resulting path
+  components independently. Compare generated window instants and the display reference. The harness
+  limits renewal JSON to 64 KiB and certificate DER to 1 MiB.
 - [`url`](src/references.rs) checks exact spelling, reference resolution, route authorization and
   lowered limits. A separate RFC 3986 comparison covers dot-segment-free paths, including empty
   queries and network-path references. It also requires acceptance for a known-valid subset. The

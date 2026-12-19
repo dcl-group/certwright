@@ -93,3 +93,10 @@ path = "fuzz_targets/chain.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "ari"
+path = "fuzz_targets/ari.rs"
+test = false
+doc = false
+bench = false

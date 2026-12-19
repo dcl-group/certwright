@@ -12,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VECTORS = HERE.parents[1] / "docs" / "vectors"
-TARGETS = ("url", "json", "link", "retry", "framing", "account", "csr", "order", "chain")
+TARGETS = ("url", "json", "link", "retry", "framing", "account", "csr", "order", "chain", "ari")
 ENV = {
     **os.environ,
     "CARGO_NET_OFFLINE": "true",
@@ -365,6 +365,55 @@ def chain_contexts():
         yield first.ljust(size, b"\0")
 
 
+def ari_contexts():
+    """RFC 9773 §§4.1–4.2 and Appendix A, RFC 5280 §§4.1–4.2, design §§4.3 and 9.1."""
+    sample = json.loads((VECTORS / "classic.json").read_bytes())["ari"]
+    der = decode_base64url(sample["certificateDer"])
+    flow = json.loads((VECTORS / "flow.json").read_bytes())
+    yield from (der, der[:-1], der + b"\0", der * 2)
+    for name in ("predecessorDer", "leafDer", "issuerDer"):
+        yield decode_base64url(flow[name])
+    # Keep Appendix A's enclosing lengths intact with two equal keyIdentifier fields.
+    yield der[:220] + (b"\x80\x09" + bytes(9)) * 2 + der[242:]
+    # RFC 5280 Appendix A.2. Optional issuer with serial, including a bad Name.
+    issuer = b"\xa1\x09\x82\x07ca.test"
+    yield der[:220] + b"\x80\x06sample" + issuer + b"\x82\x01\x01" + der[242:]
+    for name in (b"\x30\x00", b"\x05\x00"):
+        fields = b"\x80\x0b" + bytes(11) + b"\xa1\x04\xa4\x02" + name + b"\x82\x01\x01"
+        yield der[:220] + fields + der[242:]
+    for serial in (bytes(5), b"\x80" * 5, b"\x00\x01\x02\x03\x04"):
+        yield der[:14] + serial + der[19:]
+    for size in (1048575, 1048576, 1048577):
+        yield der.ljust(size, b"\0")
+    for selector in (0, 62, 63, 128, 191):
+        yield bytes((selector, 139, 255))
+
+    start = "2025-01-02T04:00:00Z"
+    end = "2025-01-03T04:00:00Z"
+    window = {"start": start, "end": end}
+    doc = {"suggestedWindow": window}
+    for change in (
+        {"explanationURL": "https://acme.example.com/docs/ari"},
+        {"explanationURL": "https://ca.example/\0"},
+        {"explanationURL": None},
+        {"suggestedWindow": window | {"end": start}},
+        {"suggestedWindow": window | {"start": end, "end": start}},
+        {"suggestedWindow": window | {"start": "2025-01-02t00:00:00.01-04:00"}},
+        {"suggestedWindow": [start, end]},
+        {"suggestedWindow": window | {"start": None}},
+    ):
+        yield json.dumps(doc | change, separators=(",", ":")).encode()
+    body = json.dumps(doc, separators=(",", ":")).encode()
+    yield body
+    yield rb'{"x":[{"k":true,"\u006b":0}],' + body[1:]
+    yield body[:-2] + rb',"\u0065nd":"2025-01-03T04:00:00Z"}}'
+    yield b'{"x":"\xff",' + body[1:]
+    for size in (8191, 8192, 8193):
+        yield json.dumps(doc | {"explanationURL": "a" * size}).encode()
+    for size in (65535, 65536, 65537):
+        yield body.ljust(size)
+
+
 def seeds():
     """Combine the independent HTTP cases with synthetic structural boundaries."""
     http = json.loads((VECTORS / "http.json").read_bytes())
@@ -377,6 +426,7 @@ def seeds():
         "csr": list(csr_contexts()),
         "order": list(order_contexts()),
         "chain": list(chain_contexts()),
+        "ari": list(ari_contexts()),
         "account": list(account_contexts()),
         "url": [
             b"../a?x=%2f&x=%2F&y=",
@@ -476,7 +526,7 @@ def campaign(executable, root, name, inputs, seconds):
     work = root / name
     work.mkdir()
     digest = seed_directory(work / "corpus", inputs)
-    cap = {"csr": 524289, "url": 8193}.get(name, 65537)
+    cap = {"ari": 1048577, "csr": 524289, "url": 8193}.get(name, 65537)
     print(f"{name} initial corpus SHA-256 {digest}", flush=True)
     log = work / "run.log"
     with log.open("wb") as stream:
