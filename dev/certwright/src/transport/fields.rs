@@ -7,6 +7,12 @@ use zeroize::Zeroizing;
 use crate::protocol::{ows, tchar};
 use crate::{AdapterError, AdapterResult, Limits, Method};
 
+// RFC 9112 §6.3, step 1. Only for a final head. Hypothetical GET metadata
+// affects neither permission to read nor the settled body charge.
+pub(crate) fn bodyless(method: Method, status: u16) -> bool {
+    method == Method::Head || matches!(status, 204 | 304)
+}
+
 // The caller must enforce the field or payload limit before requesting storage.
 pub(crate) fn transient(value: &[u8]) -> AdapterResult<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::new());
@@ -139,7 +145,7 @@ impl ResponseFields {
             return Err(Refusal::Local);
         }
         // RFC 9110 §8.6 and RFC 9112 §6.1. On HEAD and 304, framing describes a hypothetical GET.
-        if super::bodyless(method, status) {
+        if bodyless(method, status) {
             return Ok(Framing::Bodyless);
         }
         Ok(match length {

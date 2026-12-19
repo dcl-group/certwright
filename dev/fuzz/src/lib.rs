@@ -269,7 +269,14 @@ fn sample(status: u16, fields: &[Field<'_>], data: &[u8]) -> Sample {
     if reads != 0 {
         assert!(attempt.headers_recorded && matches!(attempt.metadata, Some(Receipt::Headers(_))));
     }
-    if let Some(len) = attempt.body_bytes {
+    // RFC 9112 §6.3. Accepted 204 and 304 responses on this GET settle at
+    // zero bytes independently of the unused body supplied by the script.
+    if matches!(status, 204 | 304) {
+        let accepted = matches!(attempt.metadata, Some(Receipt::Headers(_)));
+        assert_eq!(reads, 0);
+        assert_eq!(attempt.body_bytes, accepted.then_some(0));
+    } else if let Some(len) = attempt.body_bytes {
+        assert_eq!(reads, 1);
         assert_eq!(len, data.len());
         assert!(len <= 65_536);
     }

@@ -58,12 +58,13 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   [authorization](src/issuance/order/authorization.rs) on a known pending order. Each script starts
   with a fresh, explicitly confirmed synthetic account. Compare accepted fields with a separate
   Serde value tree, including exact URL spellings, the apex and wildcard set, status, challenge
-  order and eligibility for local DNS-01 material. Direct byte tests cover escaped duplicate names
-  that the tree cannot distinguish. A generated sequence varies the order status, profile and URL
-  echoes, challenge status and position, wildcard flag, expiry and literal token. Check original
-  creation and later observation IDs, quarantine, ready and certificate handles and the exact digest
-  input for [literal tokens](../../docs/vectors/tokens.json). Distinct sentinel digests distinguish
-  the public JWK from the SPKI. The script never publishes DNS or acknowledges a challenge.
+  order and eligibility for local DNS-01 material. Compare the token-free facts retained when
+  routing denies a selected challenge. Direct byte tests cover escaped duplicate names that the tree
+  cannot distinguish. A generated sequence varies the order status, profile and URL echoes,
+  challenge status and position, wildcard flag, expiry and literal token. Check original creation
+  and later observation IDs, quarantine, ready and certificate handles and the exact digest input
+  for [literal tokens](../../docs/vectors/tokens.json). Distinct sentinel digests distinguish the
+  public JWK from the SPKI. The script never publishes DNS or acknowledges a challenge.
 - [`chain`](src/issuance/chain.rs) reconciles a valid order before passing the input to
   `Client::download` as an ordinary PEM response. Inputs starting with the DER SEQUENCE tag through
   48,000 bytes also get a strict PEM wrapper. Compare accepted PEM and the digest input byte for
@@ -102,7 +103,8 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   supply an ignored field. For example, `H503\0W17\0L2\0L02` describes a local refusal with 17
   seconds of advice. Changing the last field to `L3` requires discarding the advice. The selected
   method reaches the framing parser. The public exchange remains a GET at the selected status and
-  checks the actual receipt and body reads. The harness sees only decoded fields. Raw socket cases
+  checks the actual receipt and body reads. For a 204 or 304 compare a proven zero count on accepted
+  heads with an unknown count on refusal. The harness sees only decoded fields. Raw socket cases
   require the loopback tests.
 
 The [runner](run.py) derives seeds from [wire fixtures](../../docs/vectors/README.md) and synthetic

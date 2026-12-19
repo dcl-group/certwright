@@ -154,10 +154,13 @@ fn no_substitution_for_an_ambiguous_or_ineligible_choice() {
     );
     body["identifier"]["value"] = json!("unit.example");
     body["challenges"][0]["url"] = json!("https://other.example/validate");
-    assert_eq!(
-        authorization::raw(&to_vec(&body).unwrap()),
-        Err(FailureKind::PolicyDenied)
-    );
+    for status in ["pending", "processing", "other", "invalid"] {
+        body["challenges"][0]["status"] = json!(status);
+        assert_eq!(
+            authorization::raw(&to_vec(&body).unwrap()),
+            Err(FailureKind::PolicyDenied)
+        );
+    }
 }
 
 #[test]

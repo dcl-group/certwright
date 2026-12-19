@@ -149,11 +149,14 @@ impl<'a> Reply<'a> {
                     Stage::Headers
                 }
             );
-            assert!(
-                post.issuance.order().is_none()
-                    && post.issuance.authorization().is_none()
-                    && post.issuance.primary().is_none()
-            );
+            assert!(post.issuance.order().is_none() && post.issuance.primary().is_none());
+            // A well-formed authorization can still deny a direct challenge route.
+            // Design §7.2 requires the facts even on that policy refusal.
+            let denied = self.purpose == Purpose::ReadAuthorization
+                && outcome
+                    .as_ref()
+                    .is_err_and(|e| e.kind == certwright::FailureKind::PolicyDenied);
+            assert_eq!(post.issuance.authorization().is_some(), denied);
         }
         id
     }

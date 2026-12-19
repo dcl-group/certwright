@@ -1,7 +1,9 @@
 //! RFC 8555 §§7.1.4–7.1.6, 7.5, 8.1 and 8.4 with errata 5732 and 6364.
 //! Design §§7.2–7.3. Choice and eligibility are separate observations.
 
-use certwright::{AuthorizationSnapshot, Clock, FailureKind, OrderSnapshot, Purpose};
+use certwright::{
+    AuthorizationObservation, AuthorizationSnapshot, Clock, FailureKind, OrderSnapshot, Purpose,
+};
 use serde_json::{Value, from_slice, json, to_vec};
 
 use crate::{
@@ -96,6 +98,17 @@ pub(super) fn read(
                     | FailureKind::PolicyDenied
                     | FailureKind::BindingMismatch
             ));
+            if e.kind == FailureKind::PolicyDenied {
+                let post = e.evidence.decisive_attempt().unwrap();
+                let facts = post.issuance.authorization().unwrap();
+                assert_eq!(facts.observed_by(), id);
+                assert_eq!(facts.creation(), parent.reference().intent().creation());
+                assert!(facts.url().as_str().eq(AUTH));
+                let source: Value = from_slice(response.body).unwrap();
+                compare_facts(facts, &source);
+                assert_eq!(facts.status(), &certwright::AuthorizationStatus::Pending);
+                assert!(selected(&source).is_some());
+            }
             s.check_digest(None);
             e.kind
         })?
@@ -131,10 +144,10 @@ pub(super) fn read(
     Ok(eligible)
 }
 
-fn compare<'a>(auth: &AuthorizationSnapshot, source: &'a Value) -> Option<&'a Value> {
-    let facts = auth.observation();
+fn compare_facts(facts: &AuthorizationObservation, source: &Value) {
     assert!(
-        auth.status()
+        facts
+            .status()
             .as_str()
             .eq(source["status"].as_str().unwrap())
     );
@@ -181,19 +194,34 @@ fn compare<'a>(auth: &AuthorizationSnapshot, source: &'a Value) -> Option<&'a Va
             );
         }
     }
-    assert_eq!(auth.challenge().is_some(), source["status"] == "pending");
-    let choice = auth.challenge()?;
-    assert_eq!(
-        choice.authorization_observation().observed_by(),
-        facts.observed_by()
-    );
-    assert_eq!(choice.authorization().url(), facts.url());
+}
+
+fn selected(source: &Value) -> Option<&Value> {
+    if source["status"] != "pending" {
+        return None;
+    }
+    let all = source["challenges"].as_array().unwrap();
     assert_eq!(all.iter().filter(|c| c["type"] == "dns-01").count(), 1);
     let selected = all.iter().find(|c| c["type"] == "dns-01").unwrap();
     assert_eq!(
         all.iter().filter(|c| c["url"] == selected["url"]).count(),
         1
     );
+    Some(selected)
+}
+
+fn compare<'a>(auth: &AuthorizationSnapshot, source: &'a Value) -> Option<&'a Value> {
+    let facts = auth.observation();
+    compare_facts(facts, source);
+    let expected = selected(source);
+    assert_eq!(auth.challenge().is_some(), expected.is_some());
+    let choice = auth.challenge()?;
+    assert_eq!(
+        choice.authorization_observation().observed_by(),
+        facts.observed_by()
+    );
+    assert_eq!(choice.authorization().url(), facts.url());
+    let selected = expected.unwrap();
     assert!(
         choice.url().as_str() == selected["url"]
             && choice.details().status().as_str() == selected["status"]
