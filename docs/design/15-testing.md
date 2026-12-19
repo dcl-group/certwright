@@ -318,6 +318,12 @@ challenge. Verify that a new discovery alone cannot lift the block. Deliver two 
 in sequence and accept only the latest challenge with a fresh receipt. Test unsafe
 userActionRequired links separately and require operator intervention.
 
+On the first completed certificate, send a separately budgeted ordinary read. Verify a parameterized
+HTTP 200 stops before body consumption and retains its grant. With the
+[explicit local fixture](08-certificates.md#81-primary-candidate), fetch the same unmodified
+representation and verify the actual media type before decoding. Independently validate the ordered
+DER against the original PEM, the management root and the caller's reserved leaf key.
+
 **INTEROP.** Independently provision a CA, log, verifier and authenticated trust material.
 Demonstrate standalone acceptance, delayed retrieval, restart, matching landmark path and primary
 fallback. Check the [distinct anchor IDs for log 8](11-mtc.md#issuance-identity-and-path-selection).

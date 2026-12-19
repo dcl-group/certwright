@@ -7,8 +7,19 @@ accepted media types. Parse the actual response type and parameters before decod
 issuance uses `application/pem-certificate-chain` under
 [RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.4.2). For `Purpose::Download` the
 adapter sends the single Accept field from `Dispatched::accept`. It omits that field on auxiliary
-nonce requests. A parameter on a successful chain media type prevents decoding. Empty parameter
-slots follow [the general field rule](03-semantics.md#32-result-contract).
+nonce requests. Under `Formats::PemChain` a parameter on a successful chain media type prevents
+decoding. Empty parameter slots follow [the general field rule](03-semantics.md#32-result-contract).
+
+[The pinned local Pebble build](https://github.com/letsencrypt/pebble/blob/v2.10.3/wfe/wfe.go#L2590)
+adds an unregistered parameter. For this test fixture only, opt in with `Formats::LocalPebble`
+before starting the collection. It accepts the ordinary representation or exactly
+`application/pem-certificate-chain; charset=utf-8` after outer HTTP whitespace removal. The latter
+is reported as `MediaType::PebblePemChain`. The wire Accept list, DER checks, clock and ledger stay
+identical. Require the exact inline fixture terms, a current directory, explicit loopback pins for
+discovery, nonce, registration and download, and a certificate target on the directory origin. The
+caller pins the isolated test TLS root. Reject a policy change within the collection. This
+compatibility setting has no v1 persistence or alternate traversal. See
+[the decision](16-decisions.md#1614-isolating-the-local-certificate-media-exception).
 
 [Verified erratum 5983](https://www.rfc-editor.org/errata/eid5983) places the next BEGIN boundary
 immediately after the previous block's terminating line ending. There is no blank line. The final

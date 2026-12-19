@@ -688,7 +688,10 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         // representation plus the operation's own status and resource checks.
         let permitted = match status {
             // RFC 8555 §7.4.2. A download has its own success representation.
-            200 if self.plan.purpose() == Purpose::Download => head.info().accepts_pem_chain(),
+            200 if self.plan.purpose() == Purpose::Download => self
+                .plan
+                .download()
+                .is_some_and(|request| request.formats().permits(head.info())),
             200 => head.info().accepts_json(),
             201 if self.plan.method() == Method::Post
                 && matches!(self.plan.purpose(), Purpose::NewAccount | Purpose::NewOrder) =>

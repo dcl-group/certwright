@@ -249,7 +249,8 @@ completed download, record the artifact reference in the fetch Attempt in the sa
 validate the reverse join. A 200 header or byte settlement alone cannot establish that the caller
 committed the candidate. Reject
 [parameters on a certificate type](03-semantics.md#32-result-contract), including on restore. Never
-substitute the requested Accept list for the actual response type.
+substitute the requested Accept list for the actual response type. The process-local Pebble
+exception cannot supply a portable v1 completed artifact or collection.
 
 Keep the bounded bytes outside the resume JSON. Enforce the original grant, 1 MiB per body and 8 MiB
 across the collection. Check lengths before reading, then authenticate and reparse under the pinned

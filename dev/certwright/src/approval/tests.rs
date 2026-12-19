@@ -206,3 +206,34 @@ fn the_local_exception_checks_both_hosts_and_the_actual_publication() {
         }
     }
 }
+
+#[test]
+fn the_pebble_chain_exception_requires_pinned_local_routes_on_the_original_origin() {
+    // Design §8.1. The fixture's terms and name are both necessary, neither is sufficient.
+    for (host, terms, eligible) in [
+        ("localhost", Some(FIXTURE_REFERENCE), true),
+        ("127.0.0.1", Some(FIXTURE_REFERENCE), true),
+        ("localhost", Some(TERMS), false),
+        ("localhost", None, false),
+        ("ca.example", Some(FIXTURE_REFERENCE), false),
+    ] {
+        let c = client(host, host, 1, 1);
+        let snapshot = publish(&c, host, terms);
+        let target = Target::parse(&format!("https://{host}/cert"), c.limits()).unwrap();
+        let other = Target::parse(&format!("https://{host}:8443/cert"), c.limits()).unwrap();
+        let check =
+            |policy: &RoutingPolicy, url| policy.check_fixture_download(&snapshot, url, c.limits());
+        assert_eq!(check(&c.routing, &target), Err(FailureKind::PolicyDenied));
+        let pins = c
+            .routing
+            .clone()
+            .with_address(Purpose::Download, &target, Ipv4Addr::LOCALHOST.into())
+            .unwrap()
+            .with_origin(Purpose::Download, &other)
+            .unwrap()
+            .with_address(Purpose::Download, &other, Ipv4Addr::LOCALHOST.into())
+            .unwrap();
+        assert_eq!(check(&pins, &target).is_ok(), eligible);
+        assert_eq!(check(&pins, &other), Err(FailureKind::PolicyDenied));
+    }
+}

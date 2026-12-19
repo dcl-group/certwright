@@ -114,7 +114,7 @@ const MAX_REVISION_BYTES: usize = 256;
 
 // Pebble v2.10.3, wfe/wfe.go ToSURL. Design §15.3 and docs/vectors/pebble.json
 // pin both strings independently. Never decode a data URL to obtain the reviewed text.
-const FIXTURE_REFERENCE: &str = "data:text/plain,Do%20what%20thou%20wilt";
+pub(crate) const FIXTURE_REFERENCE: &str = "data:text/plain,Do%20what%20thou%20wilt";
 const FIXTURE_TEXT: &str = "Do what thou wilt";
 
 #[derive(Clone)]

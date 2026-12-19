@@ -26,6 +26,9 @@ pub enum MediaType {
     ProblemJson,
     /// A parameter-free PEM certificate chain (RFC 8555 §9.1).
     PemChain,
+    /// Exact parameterized fixture type emitted by Pebble v2.10.3. Rejected by the
+    /// ordinary profile even when the response arrived on loopback.
+    PebblePemChain,
 }
 
 /// Observation of Content-Encoding (RFC 9110 §8.4).
@@ -92,7 +95,7 @@ impl ResponseInfo {
         self.media == MediaType::PemChain && self.accepts_coding()
     }
 
-    fn accepts_coding(&self) -> bool {
+    pub(crate) fn accepts_coding(&self) -> bool {
         matches!(
             self.coding,
             ContentCoding::Missing | ContentCoding::Identity
@@ -187,6 +190,13 @@ pub(crate) fn inspect(
     let media = match single(fields.values("content-type")) {
         Err(()) => MediaType::Ambiguous,
         Ok(None) => MediaType::Missing,
+        // Pebble v2.10.3 wfe/wfe.go:2590. Classify this spelling separately.
+        // RFC 8555 §9.1 defines no optional parameters. Do not normalize the exception.
+        Ok(Some(b"application/pem-certificate-chain; charset=utf-8"))
+            if purpose == Purpose::Download =>
+        {
+            MediaType::PebblePemChain
+        }
         Ok(Some(raw)) => media_type(raw).unwrap_or(MediaType::Invalid),
     };
     let coding = match single(fields.values("content-encoding")) {

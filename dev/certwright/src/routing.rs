@@ -236,6 +236,31 @@ impl RoutingPolicy {
         Ok(())
     }
 
+    // The test-only media exception in design §8.1 needs the pinned fixture identity
+    // and a same-origin download with only explicitly approved loopback addresses.
+    pub(crate) fn check_fixture_download(
+        &self,
+        directory: &crate::DirectorySnapshot,
+        target: &Target,
+        limits: &Limits,
+    ) -> Result<(), crate::FailureKind> {
+        self.check_fixture(directory, limits)?;
+        if directory.scope() != self.scope()
+            || directory
+                .data()
+                .terms_of_service()
+                .map(crate::DisplayReference::as_str)
+                != Some(crate::approval::FIXTURE_REFERENCE)
+            || !target.same_origin(self.scope.directory().target())
+            || !target.is_loopback_name()
+            || !matches!(self.checked_pins(Purpose::Download, target, limits), Ok(Some(pins))
+                if pins.iter().all(IpAddr::is_loopback))
+        {
+            return Err(crate::FailureKind::PolicyDenied);
+        }
+        Ok(())
+    }
+
     fn checked_pins(
         &self,
         purpose: Purpose,

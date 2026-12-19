@@ -133,7 +133,9 @@ parameters or a single UTF-8 charset, case-insensitive and optionally quoted. Va
 An empty [parameter slot](https://www.rfc-editor.org/rfc/rfc9110#section-5.6.6) supplies no
 parameter. Ignore empty slots within the field budget. Reject duplicate parameters, unknown
 charsets, other parameters and ambiguous or missing required media types. Certificate formats accept
-no parameters. No media type is required for a successful bodyless response.
+no parameters in the ordinary profile.
+[The isolated local fixture](08-certificates.md#81-primary-candidate) has a separate, explicit
+exception for one wire spelling. No media type is required for a successful bodyless response.
 [Check the entire JSON structure](14-layout.md#142-json-boundary) before interpreting fields.
 
 An action based on a problem requires the expected operation, HTTP status, a complete

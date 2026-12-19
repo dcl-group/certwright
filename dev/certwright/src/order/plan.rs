@@ -88,6 +88,7 @@ impl Issuance {
 
     pub(crate) fn strict_directory(&self) -> bool {
         matches!(self, Self::Create(input) if input.profile().is_some())
+            || matches!(self, Self::Download(request) if request.formats() == crate::Formats::LocalPebble)
     }
 }
 
@@ -168,25 +169,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 (Some(guard), expires)
             }
             Issuance::Download(request) => {
-                let certificate = request.certificate();
-                let order = certificate.order();
-                self.check_order(parent, order.reference())?;
-                self.orders.current(&certificate.view.guard)?;
-                request.budget().check(&self.limits)?;
-                if order.details().status() != &crate::OrderStatus::Valid
-                    || order.requires_reconciliation()
-                    || order.details().certificate() != Some(certificate.url())
-                {
-                    return Err(FailureKind::BindingMismatch);
-                }
-                let end = order
-                    .details()
-                    .expires()
-                    .ok_or(FailureKind::BindingMismatch)?;
-                (
-                    Some(certificate.view.guard.clone()),
-                    Some(request.budget().expires().min(end)),
-                )
+                let (guard, cutoff) = self.download_window(parent, directory, request)?;
+                (Some(guard), Some(cutoff))
             }
             Issuance::Finalize { order, csr } => {
                 let observation = order.observation();
@@ -214,6 +198,37 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         });
         plan.check(self.time.clock().utc())?;
         Ok(plan)
+    }
+
+    fn download_window(
+        &self,
+        parent: &AccountReference,
+        directory: &DirectorySnapshot,
+        request: &crate::Download,
+    ) -> Result<(Guard, SystemTime), FailureKind> {
+        let certificate = request.certificate();
+        let order = certificate.order();
+        self.check_order(parent, order.reference())?;
+        self.orders.current(&certificate.view.guard)?;
+        request.budget().check(&self.limits)?;
+        if request.formats() == crate::Formats::LocalPebble {
+            self.routing
+                .check_fixture_download(directory, certificate.url(), &self.limits)?;
+        }
+        if order.details().status() != &crate::OrderStatus::Valid
+            || order.requires_reconciliation()
+            || order.details().certificate() != Some(certificate.url())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        let end = order
+            .details()
+            .expires()
+            .ok_or(FailureKind::BindingMismatch)?;
+        Ok((
+            certificate.view.guard.clone(),
+            request.budget().expires().min(end),
+        ))
     }
 
     pub(super) fn check_order(

@@ -341,3 +341,20 @@ behavior to a dependency. A plain vector would leave clearing to the application
 the allocation without copying it. Code using the earlier proposed buffer can replace implicit
 borrows with `as_bytes()`. The stored JSON is unchanged. Check both formatting modes on the returned
 value and on the successful Result. Text marker scans alone can miss a byte dump.
+
+## 16.14 Isolating the local certificate media exception
+
+[RFC 8555 §9.1](https://www.rfc-editor.org/rfc/rfc8555#section-9.1) registers no optional
+parameters. [Pebble v2.10.3](https://github.com/letsencrypt/pebble/blob/v2.10.3/wfe/wfe.go#L2590)
+adds exactly one charset. A strict read from the isolated server returned HTTP 200 and stopped
+before consuming the body. Preserve that rejection as a control. Select
+[the fixture profile](08-certificates.md#81-primary-candidate) on a separately approved read of the
+same certificate. Count both dispatches and keep the original charged allowance on the first. Never
+perform this switch automatically.
+
+A permissive media parser would affect ordinary providers. Changing the server or rewriting the
+response in a proxy would lose direct evidence from the pinned build. A scoped option keeps that
+evidence and leaves JSON, ordinary certificate and extended format validation unchanged. It adds one
+request policy and one observed media variant. Match extensible enums with a fallback. Callers using
+the ordinary policy need no migration. Recheck the upstream field on a fixture update and retire the
+exception once the pinned server no longer needs it.

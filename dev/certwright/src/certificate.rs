@@ -30,14 +30,25 @@ macro_rules! redacted {
 pub enum Formats {
     /// Only application/pem-certificate-chain, without parameters (RFC 8555 §9.1).
     PemChain,
+    /// Explicit local Pebble v2.10.3 fixture only. Accept its exact extra UTF-8 parameter
+    /// on the isolated pinned origin. Use a dedicated test trust root and separate
+    /// collection. No compatibility exception applies to ordinary providers or storage.
+    LocalPebble,
 }
 
 impl Formats {
+    pub(crate) fn permits(self, info: &crate::ResponseInfo) -> bool {
+        info.accepts_pem_chain()
+            || (self == Self::LocalPebble
+                && info.media_type() == MediaType::PebblePemChain
+                && info.accepts_coding())
+    }
+
     /// The exact ordered Accept list. No implicit content negotiation.
     #[must_use]
     pub const fn accept(self) -> &'static str {
         match self {
-            Self::PemChain => PEM_CHAIN,
+            Self::PemChain | Self::LocalPebble => PEM_CHAIN,
         }
     }
 }
@@ -257,7 +268,7 @@ impl Primary {
         limits: &Limits,
     ) -> Result<Self, FailureKind> {
         if head.status() != 200
-            || !head.info().accepts_pem_chain()
+            || !request.formats.permits(head.info())
             || head.target() != request.certificate.url()
             || bytes.len() > request.budget.byte_limit()
         {
