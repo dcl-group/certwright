@@ -36,11 +36,25 @@ pub(crate) struct Guard {
     owner: Weak<()>,
     account: AccountGuard,
     order: Weak<()>,
+    dependencies: Option<Arc<[Weak<()>]>>,
 }
 
 impl Guard {
     pub(crate) fn live(&self) -> bool {
-        self.owner.strong_count() != 0 && self.account.live() && self.order.strong_count() != 0
+        self.owner.strong_count() != 0
+            && self.account.live()
+            && self.order.strong_count() != 0
+            && self
+                .dependencies
+                .as_ref()
+                .is_none_or(|rows| rows.iter().all(|epoch| epoch.strong_count() != 0))
+    }
+
+    pub(crate) fn restricted(&self, rows: Vec<Weak<()>>) -> Self {
+        Self {
+            dependencies: Some(rows.into()),
+            ..self.clone()
+        }
     }
 
     pub(crate) fn matches(&self, other: &Self) -> bool {
@@ -66,6 +80,7 @@ impl OrderBook {
             owner: Arc::downgrade(&self.owner),
             account: account.clone(),
             order: Arc::downgrade(&row.current),
+            dependencies: None,
         }
     }
 

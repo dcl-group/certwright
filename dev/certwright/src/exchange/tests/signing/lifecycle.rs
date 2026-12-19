@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    CORRELATION, Journal, Log,
+    CORRELATION, Log,
     Mark::{Body, Debit, Head, Sign, Write},
     OPERATION, Reply, SECOND, Scenario, StopAt, drive, setup,
 };
@@ -19,8 +19,8 @@ const KID: &str = "https://ca.example/id";
 const LOCATION: &[(&str, &[u8])] = &[("Location", b"/id")];
 const VALID: &[u8] = br#"{"status":"valid","orders":"https://ca.example/orders","contact":["mailto:private@example.test"]}"#;
 
-pub(super) fn op<'h>(
-    h: &'h Scenario<Journal>,
+pub(super) fn op<'h, O: crate::Observer>(
+    h: &'h Scenario<O>,
     correlation: &'h CorrelationToken,
     step: u8,
 ) -> OperationContext<'h> {

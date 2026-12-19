@@ -208,6 +208,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         if current != state.key {
             return Err(FailureKind::Signer);
         }
+        if let Some(issue) = &self.request.issuance
+            && let crate::Issuance::Acknowledge(approval) = &issue.action
+        {
+            approval.check(current, self.client.crypto(), &self.client.limits)?;
+        }
         self.client.time.check(deadline, self.op.cancellation)
     }
 

@@ -48,6 +48,7 @@ mod registry;
 mod resume;
 mod routing;
 mod transport;
+mod validation;
 
 pub use account::*;
 pub use approval::{OperatorAction, ProfileSelection, TermsConsent};
@@ -67,9 +68,10 @@ pub use nonce::NonceStatus;
 pub use order::*;
 pub use protocol::*;
 pub use registry::*;
-pub use resume::{AccountRecord, EncodedRecord, RecordVersion, ResumeError};
+pub use resume::*;
 pub use routing::*;
 pub use transport::{
     BodyBytes, BodyLimits, Dispatched, Receipt, ReceiptMetadata, Received, RefusalReceipt,
     Transport,
 };
+pub use validation::*;

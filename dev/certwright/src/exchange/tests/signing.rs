@@ -29,6 +29,7 @@ mod acquisition;
 mod bounds;
 mod cases;
 mod consent;
+mod issuance;
 mod journal;
 mod lifecycle;
 mod lookup;

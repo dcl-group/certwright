@@ -23,6 +23,12 @@ pub enum Issuance {
     Create(OrderInput),
     /// Reconcile this exact order. Check that the creation has not been quarantined.
     ReadOrder(OrderReference),
+    /// One listed authorization and its order observation.
+    ReadAuthorization(crate::AuthorizationRef),
+    /// One DNS-01 challenge read, without any validation trigger.
+    ReadChallenge(Arc<crate::ChallengeRef>),
+    /// Serialize this trigger on the account and challenge across orders.
+    Acknowledge(crate::Acknowledgment),
     /// Claim the order revision and check ownership through dispatch (design §7.4).
     Finalize {
         /// The observed order and its authoritative comparison coordinates.
@@ -39,14 +45,19 @@ impl Issuance {
         match self {
             Self::Create(_) => Purpose::NewOrder,
             Self::ReadOrder(_) => Purpose::ReadOrder,
+            Self::ReadAuthorization(_) => Purpose::ReadAuthorization,
+            Self::ReadChallenge(_) => Purpose::ReadChallenge,
+            Self::Acknowledge(_) => Purpose::Acknowledge,
             Self::Finalize { .. } => Purpose::Finalize,
         }
     }
 
     fn effect(&self) -> Certainty {
         match self {
-            Self::Create(_) | Self::Finalize { .. } => Certainty::Unsent,
-            Self::ReadOrder(_) => Certainty::NotApplicable,
+            Self::Create(_) | Self::Finalize { .. } | Self::Acknowledge(_) => Certainty::Unsent,
+            Self::ReadOrder(_) | Self::ReadAuthorization(_) | Self::ReadChallenge(_) => {
+                Certainty::NotApplicable
+            }
         }
     }
 
@@ -54,6 +65,9 @@ impl Issuance {
         match self {
             Self::Create(_) => directory.data().new_order(),
             Self::ReadOrder(reference) => reference.url(),
+            Self::ReadAuthorization(reference) => reference.url(),
+            Self::ReadChallenge(reference) => reference.url(),
+            Self::Acknowledge(approval) => approval.challenge().url(),
             Self::Finalize { order, .. } => order.observation().details().finalize(),
         }
     }
@@ -112,6 +126,25 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 self.check_order(parent, reference)?;
                 (Some(self.orders.begin(reference, &active)?), None)
             }
+            Issuance::ReadAuthorization(reference) => {
+                self.check_order(parent, reference.order().reference())?;
+                self.orders.current(&reference.view.guard)?;
+                let (guard, expires) = self.validations.begin(reference)?;
+                (Some(guard), expires)
+            }
+            Issuance::ReadChallenge(reference) => {
+                self.check_order(parent, reference.authorization().order().reference())?;
+                let (guard, expires) = reference.window(false)?;
+                self.orders.current(&guard)?;
+                (Some(guard), expires)
+            }
+            Issuance::Acknowledge(approval) => {
+                let reference = approval.challenge();
+                self.check_order(parent, reference.authorization().order().reference())?;
+                let (guard, expires) = reference.window(true)?;
+                self.orders.current(&guard)?;
+                (Some(guard), expires)
+            }
             Issuance::Finalize { order, csr } => {
                 let observation = order.observation();
                 self.check_order(parent, observation.reference())?;
@@ -122,7 +155,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 if csr.fingerprint() == parent.claim().fingerprint() {
                     return Err(FailureKind::KeyConflict);
                 }
-                (Some(order.0.guard.clone()), observation.details().expires())
+                let (guard, expires) = self.validations.ready(order)?;
+                (Some(guard), expires)
             }
         };
         self.routing

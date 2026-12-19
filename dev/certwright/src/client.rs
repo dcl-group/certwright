@@ -36,6 +36,7 @@ pub struct Client<T: Transport, O: Observer, C: Clock, K = ()> {
     pub(crate) framing: FramingPolicy,
     pub(crate) accounts: AccountBook,
     pub(crate) orders: OrderBook,
+    pub(crate) validations: crate::validation::ValidationBook,
     publication: Mutex<Publication>,
 }
 
@@ -74,6 +75,7 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             identity,
             accounts: AccountBook::default(),
             orders: OrderBook::default(),
+            validations: crate::validation::ValidationBook::default(),
             publication: Mutex::default(),
         }
     }
@@ -98,6 +100,7 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             framing: self.framing,
             accounts: self.accounts,
             orders: self.orders,
+            validations: self.validations,
             publication: self.publication,
         }
     }

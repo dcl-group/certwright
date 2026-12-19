@@ -11,11 +11,14 @@ use crate::{
 
 use super::{Observation, ObservationKind, Plan, Settlement};
 
+mod validation;
+
 #[derive(Default)]
 pub(super) struct Orders {
     // At most one entry per allocated attempt. A second association to the same URL
     // is refused even when the caller uses a different operation ID.
     rows: BTreeMap<ObservationId, Row>,
+    validation: validation::Validation,
 }
 
 struct Row {
@@ -183,6 +186,15 @@ fn creation(plan: &Plan) -> Option<ObservationId> {
     match plan.issuance()? {
         Issuance::Create(_) => Some(ObservationId::new(plan.journal(), plan.attempt())),
         Issuance::ReadOrder(reference) => Some(reference.intent().creation()),
+        Issuance::ReadAuthorization(reference) => {
+            Some(reference.order().reference().intent().creation())
+        }
+        Issuance::ReadChallenge(reference) => {
+            Some(reference.authorization_observation().creation())
+        }
+        Issuance::Acknowledge(proof) => {
+            Some(proof.challenge().authorization_observation().creation())
+        }
         Issuance::Finalize { order, .. } => {
             Some(order.observation().reference().intent().creation())
         }
@@ -200,6 +212,18 @@ impl Orders {
             .get_mut(&reference.intent().creation())
             .filter(|row| row.matches(reference))
             .ok_or(FailureKind::BindingMismatch)
+    }
+
+    fn current(&mut self, observed: &OrderObservation) -> Result<(), FailureKind> {
+        let row = self.bound(observed.reference())?;
+        if row
+            .latest
+            .as_ref()
+            .is_none_or(|latest| latest.observed_by() != observed.observed_by())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Ok(())
     }
 
     pub(super) fn admit(&mut self, plan: &Plan) -> Result<(), FailureKind> {
@@ -230,7 +254,17 @@ impl Orders {
             Some(Issuance::ReadOrder(reference)) => {
                 self.bound(reference)?;
             }
+            Some(Issuance::ReadAuthorization(reference)) => {
+                self.current(reference.order())?;
+            }
+            Some(Issuance::ReadChallenge(reference)) => {
+                self.current(reference.authorization().order())?;
+            }
+            Some(Issuance::Acknowledge(proof)) => {
+                self.current(proof.challenge().authorization().order())?;
+            }
             Some(Issuance::Finalize { order, csr }) => {
+                self.validation.admit(plan)?;
                 let observed = order.observation();
                 let row = self.bound(observed.reference())?;
                 row.ready(observed, csr)?;
@@ -241,13 +275,15 @@ impl Orders {
                     attempt: plan.attempt(),
                     recorded: false,
                 });
+                return Ok(());
             }
             None => {}
         }
-        Ok(())
+        self.validation.admit(plan)
     }
 
     pub(super) fn check(&self, plan: &Plan) -> Result<(), FailureKind> {
+        self.validation.check(plan)?;
         let Some(id) = creation(plan) else {
             return Ok(());
         };
@@ -271,6 +307,7 @@ impl Orders {
     }
 
     pub(super) fn record(&mut self, plan: &Plan) {
+        self.validation.record(plan.attempt());
         if let Some(Issuance::Finalize { .. }) = plan.issuance()
             && let Some(owner) = creation(plan)
                 .and_then(|id| self.rows.get_mut(&id))
@@ -281,6 +318,7 @@ impl Orders {
     }
 
     pub(super) fn fence(&mut self, plan: &Plan) {
+        self.validation.fence(plan.attempt());
         if let Some(id) = creation(plan) {
             if matches!(plan.issuance(), Some(Issuance::Create(_))) {
                 self.rows.remove(&id);
@@ -321,6 +359,7 @@ impl Orders {
     }
 
     pub(super) fn finish(&mut self, settlement: &Settlement<'_>, allocated: usize) {
+        self.validation.finish(settlement);
         let plan = settlement.plan();
         let Some(id) = creation(plan) else { return };
         let Some(row) = self.rows.get_mut(&id) else {

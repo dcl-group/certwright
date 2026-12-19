@@ -109,12 +109,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let reference = order.observation().reference();
         self.check_order(account.state.as_unconfirmed().reference(), reference)
             .map_err(local)?;
-        if order
-            .observation()
-            .details()
-            .expires()
-            .is_some_and(|at| self.time.clock().utc() >= at)
-        {
+        let (_, expires) = self.validations.ready(order).map_err(local)?;
+        if expires.is_some_and(|at| self.time.clock().utc() >= at) {
             return Err(local(FailureKind::Deadline));
         }
         let csr = CheckedCsr::from_der(

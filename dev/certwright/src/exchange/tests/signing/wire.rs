@@ -102,10 +102,22 @@ fn verify_envelope(request: &Dispatched<'_>, expected: &str, inspect: Option<fn(
         assert!(header.get("jwk").is_none());
         assert!(header["kid"].eq("https://ca.example/id"));
     }
-    if request.purpose() == Purpose::ReadAccount {
+    if matches!(
+        request.purpose(),
+        Purpose::ReadAccount
+            | Purpose::ReadOrder
+            | Purpose::ReadAuthorization
+            | Purpose::ReadChallenge
+            | Purpose::Download
+            | Purpose::ListOrders
+    ) {
         // RFC 8555 §6.3. The protected payload segment of a read must be empty.
         assert_eq!(envelope["payload"].as_str(), Some(""));
         return;
+    }
+    if request.purpose() == Purpose::Acknowledge {
+        // RFC 8555 §7.5.1. The literal two-byte JSON object distinguishes this from a read.
+        assert_eq!(segment(&envelope["payload"]), b"{}");
     }
     let payload: Value = serde_json::from_slice(&segment(&envelope["payload"])).unwrap();
     assert!(payload.is_object());

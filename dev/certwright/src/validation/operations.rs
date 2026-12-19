@@ -1,0 +1,258 @@
+//! Signed authorization and challenge operations (RFC 8555 §§7.5 and 7.5.1).
+
+use std::sync::Arc;
+
+use crate::{
+    Account, AuthorizationRef, Certainty, Client, Clock, Crypto, FailureKind, Issuance, LinkStatus,
+    Observer, OperationContext, Outcome, Purpose, Registry, Relation, Signer, Transport,
+    exchange::{Decoded, signed::Representation},
+    order::IssuePlan,
+};
+
+use super::{
+    AuthorizationObservation, AuthorizationSnapshot, AuthorizationStatus, ChallengeDetails,
+    ChallengeObservation, ChallengeRef, ChallengeSnapshot, DnsApproval, wire,
+};
+
+impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
+    /// Read exactly one authorization listed on this order by signed POST-as-GET.
+    ///
+    /// The result describes observed state. For a valid authorization compare its expiry.
+    /// For a pending one inspect the DNS-01 challenge before publishing anything. A refresh
+    /// invalidates earlier local permissions, even if it is interrupted.
+    ///
+    /// # Cancellation
+    ///
+    /// The observer retains all committed debits. A fresh read can restore eligibility.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale or foreign parents, a different identifier, non-200 or malformed data,
+    /// and pending authorizations without a unique usable DNS-01 choice. Network and
+    /// journal failures retain the evidence of this read.
+    pub async fn read_authorization<S: Signer, G: Registry>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        authorization: &AuthorizationRef,
+    ) -> Outcome<AuthorizationSnapshot> {
+        let action = Issuance::ReadAuthorization(authorization.clone());
+        let plan = self
+            .issue_plan(op, account, action)
+            .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
+        self.issue(op, account, &plan, &[], |reply| {
+            self.authorization_response(&plan, authorization, reply)
+        })
+        .await
+    }
+
+    fn authorization_response(
+        &self,
+        plan: &IssuePlan,
+        reference: &AuthorizationRef,
+        reply: Representation<'_>,
+    ) -> Result<Decoded<AuthorizationSnapshot>, FailureKind> {
+        if reply.head.status() != 200 {
+            return Err(FailureKind::InvalidResponse);
+        }
+        let mut document = wire::authorization(reply.body, &self.limits)?;
+        let intent = reference.order().reference().intent();
+        if !intent.names().contains(&document.name)
+            || reply
+                .head
+                .info()
+                .location_target()
+                .is_some_and(|url| url != reference.url())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        let choice = if document.status == "pending" {
+            let selected = wire::select(&document)?;
+            self.routing
+                .authorize(Purpose::ReadChallenge, &selected.url, &self.limits)
+                .map_err(|_| FailureKind::PolicyDenied)?;
+            let url = selected.url.clone();
+            let index = document
+                .challenges
+                .iter()
+                .position(|c| c.url == url)
+                .ok_or(FailureKind::InvalidResponse)?;
+            let token = document
+                .challenges
+                .get_mut(index)
+                .and_then(|c| c.token.take())
+                .ok_or(FailureKind::InvalidResponse)?;
+            Some((index, Arc::new(token)))
+        } else {
+            None
+        };
+        let observed = Arc::new(AuthorizationObservation {
+            creation: intent.creation(),
+            url: reference.url().clone(),
+            observed_by: reply.id,
+            observed_at: reply.head.observed_at(),
+            name: document.name,
+            status: AuthorizationStatus::observed(document.status),
+            expires: document.expires,
+            challenges: document
+                .challenges
+                .into_iter()
+                .map(ChallengeDetails::observed)
+                .collect(),
+        });
+        let journal = reply.facts;
+        journal.authorization = Some(Arc::clone(&observed));
+        let selected = choice
+            .map(|(at, token)| {
+                observed
+                    .challenges()
+                    .get(at)
+                    .cloned()
+                    .map(|details| (details, token))
+                    .ok_or(FailureKind::InvalidResponse)
+            })
+            .transpose()?;
+        let (authorization_epoch, challenge_epoch) = self.validations.publish(
+            plan.guard.as_ref().ok_or(FailureKind::BindingMismatch)?,
+            reference,
+            &observed,
+            selected.as_ref().map(|(details, _)| details),
+        )?;
+        let selected = selected.map(|(details, token)| ChallengeRef {
+            parent: reference.clone(),
+            facts: Arc::clone(&observed),
+            details,
+            token,
+            authorization_epoch,
+            challenge_epoch,
+        });
+        Ok(Decoded::confirmed(AuthorizationSnapshot {
+            parent: reference.clone(),
+            facts: observed,
+            selected,
+        }))
+    }
+
+    /// Read one previously selected DNS-01 challenge without triggering validation.
+    /// A successful direct observation replaces the previous challenge handle. Read the
+    /// authorization separately to learn whether the issuer has accepted the identifier.
+    ///
+    /// # Cancellation
+    ///
+    /// A stop never submits an acknowledgment. Reconcile any recorded read through the journal.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a stale parent, a conflicting URL, type, token or up relation, invalid content,
+    /// admission failures and interrupted exchanges.
+    pub async fn read_challenge<S: Signer, G: Registry>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        challenge: &ChallengeRef,
+    ) -> Outcome<ChallengeSnapshot> {
+        let action = Issuance::ReadChallenge(Arc::new(challenge.clone()));
+        let plan = self
+            .issue_plan(op, account, action)
+            .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
+        self.issue(op, account, &plan, &[], |reply| {
+            self.challenge_response(challenge, reply)
+        })
+        .await
+    }
+
+    /// Submit the empty JSON object for one explicitly approved DNS-01 challenge.
+    /// Keep a copy of the scoped challenge reference for a possible reconciliation read.
+    ///
+    /// # Cancellation
+    ///
+    /// A lost acknowledgment can still trigger validation. Keep the TXT value published.
+    /// Reconcile both the challenge and authorization before any new propagation decision.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a different key or binding, missing authority, stale propagation evidence,
+    /// transport or journal failures and inconsistent replies. A definitive badNonce
+    /// refusal can retry only with durable approval for the same operation.
+    pub async fn acknowledge<S: Signer, G: Registry>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        approval: DnsApproval,
+    ) -> Outcome<ChallengeSnapshot> {
+        let reference = approval.0.challenge().clone();
+        let action = Issuance::Acknowledge(approval.0);
+        let plan = self
+            .issue_plan(op, account, action)
+            .map_err(|kind| op.local_failure(kind, Certainty::Unsent))?;
+        // RFC 8555 §7.5.1 and §8.4. Distinct from an empty POST-as-GET payload.
+        self.issue(op, account, &plan, b"{}", |reply| {
+            self.challenge_response(&reference, reply)
+        })
+        .await
+    }
+
+    fn challenge_response(
+        &self,
+        reference: &ChallengeRef,
+        reply: Representation<'_>,
+    ) -> Result<Decoded<ChallengeSnapshot>, FailureKind> {
+        let result = self.checked_challenge(reference, reply);
+        if result.is_err() {
+            // A conflicting direct observation invalidates earlier propagation approval.
+            // Rotate only the exact live epoch, never a concurrent refresh.
+            let _ = self.validations.direct(reference, None);
+        }
+        result
+    }
+
+    fn checked_challenge(
+        &self,
+        reference: &ChallengeRef,
+        reply: Representation<'_>,
+    ) -> Result<Decoded<ChallengeSnapshot>, FailureKind> {
+        let fields = reply.head.info();
+        if reply.head.status() != 200
+            || matches!(
+                fields.link_status(),
+                LinkStatus::Invalid | LinkStatus::TooMany
+            )
+        {
+            return Err(FailureKind::InvalidResponse);
+        }
+        // RFC 8555 §7.1. The absence of up cannot supply a parent. Every applicable
+        // occurrence must match the one already bound to this request.
+        if fields.links().iter().any(|link| {
+            link.relations().contains(&Relation::Up)
+                && link.target() != reference.authorization().url().as_str()
+        }) || fields
+            .location_target()
+            .is_some_and(|url| url != reference.url())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        let document = wire::challenge(reply.body, &self.limits)?;
+        if document.kind != reference.details().challenge_type()
+            || &document.url != reference.url()
+            || document.token.as_ref().map(|token| token.as_str()) != Some(reference.token.as_str())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        let details = ChallengeDetails::observed(document);
+        let facts = Arc::new(ChallengeObservation {
+            authorization: reference.facts.observed_by(),
+            observed_by: reply.id,
+            observed_at: reply.head.observed_at(),
+            details: details.clone(),
+        });
+        let journal = reply.facts;
+        journal.challenge = Some(Arc::clone(&facts));
+        let challenge_epoch = self.validations.direct(reference, Some(&details))?;
+        let reference = ChallengeRef {
+            details,
+            challenge_epoch,
+            ..reference.clone()
+        };
+        Ok(Decoded::confirmed(ChallengeSnapshot { reference, facts }))
+    }
+}

@@ -19,11 +19,25 @@ pub struct IssuanceEvidence {
     pub(crate) conflict: Option<BindingConflict>,
     pub(crate) creation: Option<ObservationId>,
     pub(crate) order: Option<Arc<OrderObservation>>,
+    pub(crate) authorization: Option<Arc<crate::AuthorizationObservation>>,
+    pub(crate) challenge: Option<Arc<crate::ChallengeObservation>>,
 }
 
 redacted!(IssuanceEvidence);
 
 impl IssuanceEvidence {
+    /// Token-free authorization facts on a checked read.
+    #[must_use]
+    pub fn authorization(&self) -> Option<&crate::AuthorizationObservation> {
+        self.authorization.as_deref()
+    }
+
+    /// Token-free challenge facts on a checked direct response.
+    #[must_use]
+    pub fn challenge(&self) -> Option<&crate::ChallengeObservation> {
+        self.challenge.as_deref()
+    }
+
     /// A disagreement observed on this attempt, independent of settlement errors.
     #[must_use]
     pub const fn binding_conflict(&self) -> Option<BindingConflict> {

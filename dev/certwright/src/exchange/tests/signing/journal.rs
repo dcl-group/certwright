@@ -13,6 +13,11 @@ use crate::{
 use super::{Inventory, Journal, Mark, journal_id};
 
 impl Observer for Journal {
+    // These deterministic scripts model an isolated successful host transaction.
+    fn supports_issuance(&self) -> bool {
+        true
+    }
+
     fn namespace(&self) -> JournalId {
         journal_id()
     }
