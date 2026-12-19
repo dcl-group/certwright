@@ -32,6 +32,13 @@ missing_docs = "deny"
 pedantic = { level = "warn", priority = -1 }
 
 [[bin]]
+name = "account"
+path = "fuzz_targets/account.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "url"
 path = "fuzz_targets/url.rs"
 test = false

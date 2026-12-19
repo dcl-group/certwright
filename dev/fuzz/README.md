@@ -33,6 +33,13 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 
 ## What the inputs mean
 
+- [`account`](src/account.rs) treats the input as a NUL-separated contact list and as a v1 account
+  record under synthetic trusted coordinates. It checks exact strings, multiplicity, canonical
+  re-encoding, revision binding and preservation of UTC. It also generates a valid projection for
+  every input and compares the fields against a separate JSON value with a fixed-day time
+  calculation. Both sides use Serde. The URI syntax check uses the client's URI library. The fuzz
+  profile lowers the record limit to 64 KiB. The public integration suite covers the full 1 MiB
+  ceiling.
 - [`url`](src/references.rs) checks exact spelling, reference resolution, route authorization and
   lowered limits. A separate RFC 3986 comparison covers dot-segment-free paths, including empty
   queries and network-path references. It also requires acceptance for a known-valid subset. The
@@ -73,10 +80,11 @@ revision, target, time, execution count, digest and peak RSS with the result.
 
 The single-threaded parser checks count cumulative Rust allocations after test setup, including
 positive growth by reallocation. Enforce 16 MiB per exchange and 8 MiB from body delivery through
-validation, settlement and publication, per direct field inspection or for URL checks. These
-intervals include client bookkeeping. They exclude corpus construction, libFuzzer and the
-surrounding process. Wire and object limits apply independently. libFuzzer sets separate ceilings of
-1,024 MiB process RSS, 64 MiB per allocation and two seconds per input.
+validation, settlement and publication, per direct field inspection, for URL checks or for a
+complete account projection case. These intervals include client bookkeeping. They exclude corpus
+construction, libFuzzer and the surrounding process. Wire and object limits apply independently.
+libFuzzer sets separate ceilings of 1,024 MiB process RSS, 64 MiB per allocation and two seconds per
+input.
 
 A failing run leaves its corpus, log and any reproducer inside the printed directory under
 `target/`. Minimize there, reproduce without instrumentation and add a synthetic regression in the

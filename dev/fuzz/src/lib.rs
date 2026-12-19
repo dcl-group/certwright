@@ -60,11 +60,13 @@ use protocol::{
     Relation, ResponseInfo, RetryAdvice, RetrySource, RetryStatus,
 };
 
+mod account;
 mod delay;
 mod documents;
 mod framing;
 mod links;
 mod references;
+pub use account::account;
 pub use delay::retry;
 pub use documents::json;
 pub use framing::framing;

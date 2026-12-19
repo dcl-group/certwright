@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VECTORS = HERE.parents[1] / "docs" / "vectors"
-TARGETS = ("url", "json", "link", "retry", "framing")
+TARGETS = ("url", "json", "link", "retry", "framing", "account")
 ENV = {
     **os.environ,
     "CARGO_NET_OFFLINE": "true",
@@ -183,6 +183,43 @@ def index_contexts():
         yield b",".join([matched] * count)
 
 
+def account_contexts():
+    """Design §§6.2 and 10.1, RFC 6068 §2, RFC 3339 §5.6 and RFC 4648 §5."""
+    for size in (15, 16, 17):
+        yield b"\0".join([b"mailto:ops@unit.example"] * size)
+    for size in (2047, 2048, 2049):
+        yield b"mailto:".ljust(size - len(b"@unit.example"), b"a") + b"@unit.example"
+    yield b"MAILTO:%22ops%2Cteam%22@unit.example"
+    yield b"mailto:ops%3Fdev@unit.example"
+    yield b"mailto:%C3%A9@%C3%A9.example"
+    record = {
+        "schema": 1,
+        "kind": "account",
+        "id": "_____________________w",
+        "revision": 0,
+        "scope": "-_v7-_v7-_v7-_v7-_v7-w",
+        "generation": 9,
+        "directory": "https://CA.example:443/directory?x=%2f",
+        "dialect": "classic",
+        "observed_at": "1970-01-01T00:00:00Z",
+        "url": "https://CA.example:443/account%41?x=%2F&x=%2f",
+        "fingerprint_version": 1,
+        "fingerprint": "-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fk",
+        "status": "valid",
+    }
+    for change in (
+        {},
+        {"observed_at": "1969-12-31T23:59:59.5000Z"},
+        {"orders": "https://ca.example/orders?", "status": "future"},
+        {"revision": 1},
+        {"dialect": "other"},
+        {"status": "é" * 128},
+    ):
+        yield json.dumps(record | change, separators=(",", ":")).encode()
+    for size in (65535, 65536, 65537):
+        yield json.dumps(record).encode().ljust(size)
+
+
 def seeds():
     """Combine the independent HTTP cases with synthetic structural boundaries."""
     http = json.loads((VECTORS / "http.json").read_bytes())
@@ -192,6 +229,7 @@ def seeds():
     )
     directory += b'"newOrder":"https://ca.example/o"'
     batches = {
+        "account": list(account_contexts()),
         "url": [
             b"../a?x=%2f&x=%2F&y=",
             b"?",
