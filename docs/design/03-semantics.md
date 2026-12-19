@@ -99,7 +99,8 @@ For order creation and subsequent `read_order` calls record disagreements in the
 evidence requiring a separate read. A missing or wrong profile or replacement echo alone stays
 provisional. `BindingConflict::Confirmed` requires positive evidence of a conflict, such as a
 complete, validated identifier set different from the one requested or an authoritatively
-established foreign account. A truncated or malformed object cannot establish that conflict. A
+established foreign account. A truncated or malformed object cannot establish that conflict. This
+includes an [invalid order validity interval](07-orders-dns01.md#71-names-and-order-membership). A
 confirmed conflict takes precedence over `Certainty::Unknown` in
 [`Failure::creation_action`](../../dev/certwright/src/order/reference.rs). Quarantine the evidence
 even if it includes a previously recorded Location. Preserve the conflict if an observer failure

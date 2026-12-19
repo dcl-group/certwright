@@ -133,6 +133,10 @@ impl Object for Document {
         if status == "valid" && certificate.is_none() {
             return Err(M::Error::custom("missing issued certificate URL"));
         }
+        // A malformed interval cannot upgrade a partial discrepancy to quarantine.
+        if !super::details::valid_interval(not_before, not_after) {
+            return Err(M::Error::custom("invalid order validity interval"));
+        }
         Ok(Self {
             status,
             expires,

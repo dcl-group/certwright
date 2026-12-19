@@ -318,3 +318,17 @@ fn an_embedded_problem_is_bounded_redacted_diagnostic_data() {
     body["error"]["subproblems"] = json!([{"type":"a"},{"type":"b"}]);
     rejected(&body, &caps);
 }
+
+// RFC 3339 §5.6 and design §7.1. Compare instants even across different offsets.
+#[test]
+fn both_validity_fields_must_define_a_positive_interval() {
+    let caps = limits();
+    let mut body = ready();
+    body["notBefore"] = json!("2030-01-01T03:00:00+03:00");
+    for end in ["2029-12-31T23:59:59Z", "2030-01-01T00:00:00Z"] {
+        body["notAfter"] = json!(end);
+        rejected(&body, &caps);
+    }
+    body["notAfter"] = json!("2029-12-31T19:00:00.001-05:00");
+    assert!(read(&body, &caps).is_ok());
+}

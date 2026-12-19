@@ -568,3 +568,72 @@ fn a_provisional_reference_does_not_hide_an_already_observed_immutable_target() 
         });
     }
 }
+
+// RFC 8555 §7.1.3, RFC 3339 §5.6 and design §§3.2 and 7.1. The local
+// nonempty interval rule applies before positive identification or quarantine.
+#[test]
+fn an_invalid_validity_interval_cannot_establish_a_conflicting_order() {
+    for end in ["2030-01-01T00:00:00Z", "2029-12-31T23:59:59Z"] {
+        let malformed = |p: &super::Peer| {
+            let body = p
+                .order("ready", "")
+                .replace("2030-01-01T00:00:00Z", "2030-01-01T02:00:00+02:00")
+                .replace("2030-02-01T00:00:00Z", end);
+            let wire = serde_json::from_str::<serde_json::Value>(&body).unwrap();
+            assert_eq!(wire["notBefore"], "2030-01-01T02:00:00+02:00");
+            assert_eq!(wire["notAfter"], end);
+            body
+        };
+        both(7, &[3, 5], |p, account| {
+            let body = malformed(p).replace("LEAF.TEST", "other.test");
+            p.nonce("Aw");
+            p.queue(p.kid(NEW_ORDER, "Aw", CREATE, &located(&body)).effect());
+            let failed = p
+                .run(p.client.new_order(&p.op(), account, p.input()))
+                .unwrap_err();
+            assert_eq!(failed.kind, FailureKind::InvalidResponse);
+            assert_eq!(
+                (failed.effect, failed.stage),
+                (Certainty::Unknown, Stage::BodyComplete)
+            );
+            assert_eq!(failed.evidence.binding_conflict, None);
+            assert_eq!(
+                failed.creation_action(),
+                certwright::CreationAction::ReconcileLocation
+            );
+            let original = failed.evidence.provisional_order.as_ref().unwrap();
+            p.nonce("BA");
+            p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &p.order("ready", ""))));
+            let read = p
+                .run(p.client.read_order(&p.op(), account, original))
+                .unwrap();
+            assert!(read.value.ready().is_some());
+        });
+        both(9, &[3, 5], |p, account| {
+            let created = p.created(account, "ready");
+            let body = malformed(p);
+            p.nonce("BA");
+            p.queue(p.kid(
+                ORDER,
+                "BA",
+                "",
+                &Reply::json(200, &body).field("Location", "/order/other"),
+            ));
+            let failed = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap_err();
+            assert_eq!(failed.kind, FailureKind::InvalidResponse);
+            assert_eq!(
+                failed.evidence.binding_conflict,
+                Some(BindingConflict::Provisional)
+            );
+            assert!(created.ready().is_none());
+            p.nonce("BQ");
+            p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &p.order("ready", ""))));
+            let read = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap();
+            assert!(read.value.ready().is_some());
+        });
+    }
+}

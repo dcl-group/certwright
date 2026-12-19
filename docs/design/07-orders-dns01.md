@@ -26,14 +26,17 @@ Require 201 and a usable Location. A complete validated identifier mismatch requ
 effect and [confirmed conflict](03-semantics.md#32-result-contract). Quarantine it before any read.
 Return control before authorization reads. Bind the order to its original account, request and
 stable echoes. Check order expiry and required fields for the observed status. Require expires on
-pending and valid orders. A new 201 may start pending or ready. Unexpected processing or valid
-before this intent supplied a CSR is an anomaly requiring reconciliation. Preserve terminal
-failures. Record the validated absolute finalize URL and authorization URL set at the first
-trustworthy read. Require exact stability on reread as a local anti-substitution rule. Quarantine
-changes before any CSR submission. Capture the latest known fields and the local permission in one
-step when a read starts. Compare both these fields and the supplied reference before returning a
-weaker echo or route error. Retaining an earlier provisional Location cannot erase a complete
-observation. A newly forbidden target is never followed. See
+pending and valid orders. If both `notBefore` and `notAfter` appear, require a strictly increasing
+interval after UTC conversion. This local structural rule applies before using the body as evidence
+of a conflicting identity. Reject an empty or reversed interval without promoting an independent
+header suspension to permanent quarantine. A new 201 may start pending or ready. Unexpected
+processing or valid before this intent supplied a CSR is an anomaly requiring reconciliation.
+Preserve terminal failures. Record the validated absolute finalize URL and authorization URL set at
+the first trustworthy read. Require exact stability on reread as a local anti-substitution rule.
+Quarantine changes before any CSR submission. Capture the latest known fields and the local
+permission in one step when a read starts. Compare both these fields and the supplied reference
+before returning a weaker echo or route error. Retaining an earlier provisional Location cannot
+erase a complete observation. A newly forbidden target is never followed. See
 [RFC 8555 §7.1.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) and
 [§7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4).
 

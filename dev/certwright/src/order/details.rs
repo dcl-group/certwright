@@ -79,6 +79,12 @@ pub struct OrderDetails {
 
 redacted!(OrderDetails);
 
+// RFC 8555 §7.1.3 permits either field to be absent. Design §7.1 requires
+// a positive interval when both appear, on the wire and in restored records.
+pub(super) fn valid_interval(start: Option<SystemTime>, end: Option<SystemTime>) -> bool {
+    start.zip(end).is_none_or(|(a, b)| a < b)
+}
+
 impl OrderDetails {
     /// The issuer's observation. Expiry and local policy apply separately.
     #[must_use]
@@ -151,10 +157,7 @@ impl OrderDetails {
             || (matches!(self.status, OrderStatus::Pending | OrderStatus::Valid)
                 && self.expires.is_none())
             || (self.status == OrderStatus::Valid && self.certificate.is_none())
-            || self
-                .not_before
-                .zip(self.not_after)
-                .is_some_and(|(start, end)| start >= end)
+            || !valid_interval(self.not_before, self.not_after)
             || self.authorizations.len() > limits.authorizations()
             || self
                 .selected_profile()
