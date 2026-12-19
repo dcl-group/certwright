@@ -103,20 +103,22 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    external consumer that imports only the extracted mock and the matching rustls configuration.
    Verify the resolved paths and registry versions. Run the limits, transport and signed integration
    targets offline and leave the extracted package unchanged.
-5. Require and run both [offline discovery](dev/certwright/examples/directory.rs) and
-   [account recovery](dev/certwright/examples/account/main.rs) from the extracted crate. Run the
-   account example with its declared `aws-lc-rs` feature and no HTTPS connector. Compile and run the
-   discovery source as the separate consumer to detect dependencies that are available only in the
-   repository. Also check provider attachment, a synthetic registry, fixed key and CSR inputs and
-   HTTPS construction from that consumer. Use the same license and MSRV as the package. Run
-   `minimal`, `scheduler` and `restart` with their declared features as they land. Discovery alone
-   does not meet the full PACKAGE gate.
+5. Require [offline discovery](dev/certwright/examples/directory.rs) with no features. Run
+   [account recovery](dev/certwright/examples/account/main.rs),
+   [minimal issuance](dev/certwright/examples/minimal/main.rs),
+   [scheduling](dev/certwright/examples/scheduler/main.rs) and
+   [restart](dev/certwright/examples/restart/main.rs) from the extracted crate with only
+   `aws-lc-rs`. Compile and run the discovery source as the separate consumer to detect dependencies
+   that are available only in the repository. Also check provider attachment, a synthetic registry,
+   fixed key and CSR inputs and HTTPS construction from that consumer. Use the same license and MSRV
+   as the package.
 
 6. Build a separate test application against **both** extracted packages. The main dependency is the
    client with HTTPS. Only its tests depend on the independent mock. Check both local dependency
    edges, exact source paths, provider selection, registry releases and checksums. Copy the account,
-   order, competing read, parallel order, finalization, revocation and both worker suites to that
-   application. Check required names before running the tests, since an unavailable feature could
+   order, competing read, parallel order, finalization, revocation, trust rotation and worker suites
+   to that application. Import the worker and supervisor modules directly from the extracted
+   example. Check required names before running the tests, since an unavailable feature could
    otherwise select zero cases. Subtract the ignored cases from the full listing. A required case
    must run in a normal invocation.
 
@@ -194,6 +196,7 @@ Run the order suites from the same directory. Both workers and the standalone mo
 cargo test --locked -p certwright --test order_reference --test issuance_records
 cargo test --locked -p certwright --features https --test orders --test order_recovery --test order_concurrency --test finalization
 cargo test --locked -p certwright --features https --test ari_identifier --test issuance_records --test revocation --test parallel_orders
+cargo test --locked -p certwright --features https --test restart --test trust_rotation
 ```
 
 - The [order suite](dev/certwright/tests/orders.rs) uses the public account, order, DNS-01, listing
@@ -216,6 +219,14 @@ cargo test --locked -p certwright --features https --test ari_identifier --test 
 - [Run two live orders](dev/certwright/tests/parallel_orders.rs) through the same account. Keep
   their keys, nonces and recovery decisions separate. Reverse settlement of observations shared by
   both orders. An unrelated authorization failure must leave the other submission eligible.
+- Use the [packaged restart modules](dev/certwright/tests/restart.rs) against a separate TLS peer.
+  Compare each debit with a peer request or a documented stop before handoff. Exercise lost
+  acknowledgments, the 300-second recovery floor, expiry, cancellation and repeated worker loss.
+  Confirm one primary artifact and verify the exact leaf against independent roots before
+  authorizing a revocation. An unanswered write must block replay across active and retired jobs.
+- [Rotate trust](dev/certwright/tests/trust_rotation.rs) with two providers on the same origin.
+  Reject a stale permit after returning to the first root set. Cancel an already debited request
+  before handoff, check the debit and require a new confirmation.
 - The [worker suite](dev/certwright/tests/order_recovery.rs) keeps the journal and peer alive,
   terminates the worker at a selected boundary, then starts another process. Preserve an observed
   Location or a quarantine. Reconcile a lost trigger and a lost finalization by reads. Neither a new
@@ -347,8 +358,10 @@ source revision. The driver requires a local Docker Engine and an offline build 
 this opt-in run separate from CI. It uses no public service or external DNS. Require actual issuer
 TXT lookups, an incorrect-answer rejection, a shared apex and wildcard owner, authorization reuse
 and independent verification of every successful certificate with OpenSSL. The runner also checks
-strict rejection of a fixture-specific media parameter before an explicit second read. Never enable
-unconditional authorization success.
+strict rejection of a fixture-specific media parameter before an explicit second read. Check the
+original certificate before an unsigned ARI GET, match each replacement echo, verify the replacement
+independently and check both issuer statuses after revoking the original. Never enable unconditional
+authorization success.
 
 ## Parser fuzzing
 

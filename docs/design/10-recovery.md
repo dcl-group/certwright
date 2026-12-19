@@ -30,6 +30,21 @@ its expiry, outstanding allowances, settlement status and visited targets. Link 
 intent and each path attempt to its collection. Keep byte reservations and dispatch records in the
 same transaction.
 
+### Worker and supervisor
+
+The [supervised example](../../dev/certwright/examples/restart/main.rs) starts with one previously
+authorized account and an interrupted submission. The supervisor provisions a new store with an
+ephemeral key. It assigns one worker at a time, synchronizes each protected record before
+acknowledgment and retains the current file length and ordinal outside the worker. A worker cannot
+grant credit to its successor. Settlement and the atomic attachment of an artifact are separate
+decisions. The [loopback checks](../../dev/certwright/tests/restart.rs) interrupt each side of those
+decisions and test a separate revocation approval.
+
+The supervisor must survive. Losing its keys or current boundary stops recovery. A persistent
+service needs independently authenticated current revisions, key custody and bounded nonblocking
+callbacks. For concurrent workers, replace the single lease with transactions that fence old
+writers. See the [design decision](16-decisions.md#1624-worker-loss-and-storage-ownership).
+
 ### Finalization record
 
 Keep a caller-owned coordination record alongside the order and journal. It is not a portable resume

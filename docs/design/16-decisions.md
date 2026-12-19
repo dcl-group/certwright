@@ -566,3 +566,24 @@ account needs its own valid refresh for the selected issuance. Account-only obse
 operations until the application implements current approval and dispatch checks. Switching from
 active to retired access costs a separate account read and fresh authorization. No new wire fields
 or credentials are necessary.
+
+## 16.24 Worker loss and storage ownership
+
+Keep the demonstration's only account signer, storage key and authoritative journal revision in a
+surviving [supervisor](../../dev/certwright/examples/restart/service.rs). Give a worker the
+authenticated public binding and protected history over inherited pipes. Reap that worker before
+starting the next one. This makes loss of an acknowledgment observable without relying on a final
+callback from the interrupted process.
+
+Use one private temporary file per run, a fresh ephemeral key and
+[authenticated records](../../dev/certwright/examples/restart/service/vault.rs) bound to their
+ordinals. Sync a write before advancing the supervisor's boundary. A shorter file, an unresolved
+write or failed authentication stops recovery. A file alone cannot prove its own freshness. The
+supervisor retains the current boundary independently. A memory-only example would omit the write
+boundary. A production database would tie the crate to one application's key and storage policy.
+
+This example handles worker loss. Recovering a whole service requires independently protected keys,
+a current revision and atomic ownership changes. Replacing the demo's blocking pipes also requires
+asynchronous adapters with bounded commit times. Preserve every issuance, hold and attempt across
+migration. A return to an earlier root set still requires a new generation and fresh permissions.
+Exercise the transition with [two providers](../../dev/certwright/tests/trust_rotation.rs).

@@ -1,9 +1,10 @@
 # Compatibility
 
-Development status as of 2026-12-19.
-[Account operations](docs/verification/phase-4.md#local-account-interoperation) and
-[ordinary issuance](docs/verification/phase-5.md#isolated-dns-01) have been exercised with local
-Pebble v2.10.3 in strict mode. No public CA has been tested.
+Development status as of 2026-12-20.
+[Account operations](docs/verification/phase-4.md#local-account-interoperation),
+[ordinary issuance](docs/verification/phase-5.md#isolated-dns-01) and
+[renewal, replacement and revocation](dev/scripts/pebble/README.md#renew-and-revoke-the-original)
+have been exercised with local Pebble v2.10.3 in strict mode. No public CA has been tested.
 
 | Surface                                       | Wire baseline                                                                                                                                                                                          | Client evidence                                                                                                                                    |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -75,6 +76,17 @@ to other issuers or treat the fixture profile as a production media fallback. Th
 [verification record](docs/verification/phase-5.md) identifies the measured source, extracted
 packages and [worker interruption cases](docs/verification/phase-5.md#worker-loss).
 
+In the final pair the [host](dev/scripts/pebble/proof.py) checks each certificate before the client
+records its use. One unsigned ARI request precedes the replacement order. The client matches the
+predecessor on creation, reads and finalization. After revocation with reason 4, the management
+service reports the original revoked and the replacement still valid. This covers the local issuer's
+active account and default profile only.
+
+[Worker tests](dev/certwright/tests/restart.rs) compare the packaged application journal with an
+independently controlled TLS peer. They check only loss of a leased worker. The supervisor survives.
+[Root rotation](dev/certwright/tests/trust_rotation.rs) requires the caller to update its generation
+and invalidate cached observations, including after a return to the original root set.
+
 The [PKCS #10 consumer](dev/scripts/csr_interop.rs) compares fresh OpenSSL requests for both EC
 curves and all three ML-DSA parameter sets. OpenSSL checks the signature. The client checks its
 encoding, the identifier set, the original SPKI and the two SHA-256 digests. Neither check
@@ -112,7 +124,7 @@ common names, DNS SANs or both. Other subject metadata does not change this comp
 profile rejects non-DNS alternative names. A CA can apply stricter subject and SAN policy. For a
 flexible MTC collection,
 [preserve each actual format](docs/design/10-recovery.md#completed-downloads) and its original
-representation. No restart adapter has been qualified.
+representation. MTC restart remains untested.
 
 [Profile names](docs/design/06-directory-accounts.md#61-discovery) are limited to 1–256 decoded
 UTF-8 bytes throughout discovery, ordering and recovery. This local limit is independent of the
@@ -155,7 +167,7 @@ named environment with a reproducible [record](docs/verification/README.md).
 | Local Pebble v2.10.3    | ES256 accounts, HS256 EAB required               | [Creation, credential reflection and refresh](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                     | Fixture-tested |
 | Local Pebble v2.10.3    | Default profile, ES256, P-256 CSR                | [Ordinary and combined DNS-01](dev/scripts/pebble/main.rs), strict media rejection, explicit fixture read, wrong-answer control and reuse                 | Fixture-tested |
 | Local Pebble v2.10.3    | Short-lived profile, ES256, HS256 EAB, P-256 CSR | [Wildcard issuance and independent verification](dev/scripts/pebble/proof.py)                                                                             | Fixture-tested |
-| Local Pebble v2.10.3    | Renewal and revocation                           | Require separate operation and interoperability evidence.                                                                                                 | Untested       |
+| Local Pebble v2.10.3    | Default profile, ES256, P-256 replacement        | [Unsigned ARI, explicit replacement and revocation of the original](dev/scripts/pebble/README.md#renew-and-revoke-the-original)                           | Fixture-tested |
 | Let's Encrypt staging   | Classic issuance only                            | Treat staging as a live CA. Each run requires [explicit authorization and an isolated plan](live/README.md).                                              | Untested       |
 | Independent two-path CA | MTC 09 and TAI 08                                | Require [both representations](docs/design/15-testing.md#153-environment-gates), a pinned server, independent verifier, log and authenticated trust data. | Untested       |
 

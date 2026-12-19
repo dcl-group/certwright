@@ -1,9 +1,10 @@
 # certwright
 
 An asynchronous Rust ACME client for DNS identifiers. Register or recover an account, order a
-certificate, validate names with DNS-01 and download the ordinary certificate chain. The application
-controls each network operation, DNS changes and certificate verification. The API is provisional.
-There is no release to install.
+certificate, validate names with DNS-01 and download the ordinary certificate chain. Check renewal
+timing, request a replacement and revoke the old certificate. The application controls each network
+operation, DNS changes and certificate verification. The API is provisional. There is no release to
+install.
 
 The workspace has two packages planned for separate publication on crates.io.
 [certwright](dev/certwright/README.md) is the client and [certwright-mock](dev/mock/README.md) is
@@ -47,6 +48,27 @@ keeps the original key, explicitly looks up the account, commits the confirmed b
 saved record before refreshing the account. The example uses an ephemeral key and makes no network
 request. The [loopback tests](TESTING.md#loopback-https-and-worker-loss) independently verify real
 signatures and exercise interruption of separate worker processes.
+
+## Try three offline workflows
+
+Run any of these commands from the repository root. They use synthetic inputs and make no network
+requests.
+
+```sh
+cargo run --manifest-path dev/Cargo.toml --locked -p certwright --features aws-lc-rs --example minimal
+cargo run --manifest-path dev/Cargo.toml --locked -p certwright --features aws-lc-rs --example scheduler
+cargo run --manifest-path dev/Cargo.toml --locked -p certwright --features aws-lc-rs --example restart
+```
+
+- [Minimal issuance](dev/certwright/examples/minimal/main.rs) walks through an order with a new
+  in-memory account and an existing signed CSR. A real application must reconcile a possible write
+  before starting again.
+- [Renewal scheduling](dev/certwright/examples/scheduler/main.rs) separates the selected renewal
+  time from polling advice, provider holds and order backoff. The application prepares an explicit
+  replacement.
+- [Worker recovery](dev/certwright/examples/restart/main.rs) stops a process after download headers.
+  A surviving supervisor commits the journal. A second worker finishes collection and a third
+  restores the saved chain locally.
 
 ## Try certificate issuance
 

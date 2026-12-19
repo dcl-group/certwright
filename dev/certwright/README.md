@@ -150,6 +150,10 @@ and the resulting fingerprints out of routine logs.
 
 ## Issue a certificate
 
+Run `cargo run --features aws-lc-rs --example minimal` to follow the
+[offline issuance example](examples/minimal/main.rs). It uses a fresh in-memory inventory and
+synthetic DNS observations. It has no persistent authority after exit.
+
 Start with the current directory and a confirmed account. Retain one checked `Account` and the same
 authoritative observer and registry for the workflow. Use a fresh `OperationContext` per explicit
 call. Poll only after checking time, cancellation, retry advice, provider holds and remaining
@@ -230,6 +234,26 @@ authenticated `CollectionOperation` for each operation that reached dispatch, in
 only fetched a nonce. Sort by operation ID. The caller retains the original grants, endpoint history
 and any earlier order deadline outside the portable v1 record.
 
+### Run a supervised recovery
+
+Run `cargo run --features aws-lc-rs --example restart`. The
+[supervisor](examples/restart/service.rs) opens a new local store and keeps the account and storage
+keys outside each worker. The [worker](examples/restart/session.rs) starts with one known account,
+the exact order Location and a prior submission. It can read that order and collect a candidate. It
+cannot register, create orders or submit another CSR.
+
+The example interrupts the first worker after the primary response headers. A new process rechecks
+the protected records, charges the full outstanding allowance, then reads the account and order
+again and completes the download. The last process restores the artifact locally. The program exits
+successfully only if its checks pass. No certificate is deployed.
+
+The [journal](examples/restart/service/vault.rs) uses a private temporary file, an ephemeral key,
+encrypted authenticated records and a committed boundary retained by the supervisor. It serializes
+one worker at a time. The scripted callbacks use blocking pipes and a watchdog. Use bounded
+asynchronous storage in a network service. To recover from loss of the supervisor or machine,
+protect the keys and latest revision in independent persistent storage. The example discards them
+when it exits.
+
 ## Check renewal eligibility
 
 Authenticate the original accepted leaf, its canonical DNS names, issuer, expiration and issuance ID
@@ -238,6 +262,10 @@ digest. Keep that digest separate from the digest of the complete PEM representa
 `Predecessor::from_trusted` checks the digest and certificate expiration. It returns `Ok(None)` when
 the certificate has no authority key identifier for
 [ARI](https://www.rfc-editor.org/rfc/rfc9773#section-4.1).
+
+The [scheduler example](examples/scheduler/main.rs) advances a test clock through three explicit
+GETs. Run `cargo run --features aws-lc-rs --example scheduler`. Supply fresh uniform draws and store
+the chosen instant in a real scheduler. The example fixes two offsets for repeatability.
 
 Call `approve` after checking that the certificate still needs renewal. A client with no signer can
 use that approval and a current directory for one `renewal_info` GET. A missing endpoint yields

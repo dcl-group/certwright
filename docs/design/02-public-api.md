@@ -123,7 +123,7 @@ separate evidence. It cannot be passed to `resume_account` or `read_account`. Re
 original-key lookup. The synchronous local `resume_account` checks the signer and reference against
 the client policy before any discovery. It returns an unconfirmed binding without spending a
 request. An active restored account must complete `read_account` before other account-bound
-requests. A retired issuer requires the planned
+requests. A retired issuer requires the
 [revocation-only refresh](09-renewal-revocation.md#93-revocation). Neither path accepts a
 provisional account Location. This conservative extra read checks status and binding before a saved
 resource becomes a signing target. Reuse the confirmed view across polls within one process and
@@ -153,8 +153,11 @@ it against independent coordinates and performs a separately admitted read. The
 explicit clearing, a missing echo and a changed echo. The
 [package consumer](../../dev/scripts/provider_consumer/issuance.rs) uses the issuance API without a
 network. Its [checkpoint checks](../../dev/scripts/provider_consumer/checkpoints.rs) exercise
-account, resource, listing and collection recovery inputs. The following walkthroughs also cover
-caller obligations and planned lifecycle work.
+account, resource, listing and collection recovery inputs. The
+[minimal program](../../dev/certwright/examples/minimal/main.rs) uses a volatile inventory. The
+[scheduler](../../dev/certwright/examples/scheduler/main.rs) owns renewal decisions. The
+[supervised program](../../dev/certwright/examples/restart/main.rs) keeps the journal and keys
+outside its replaceable worker.
 
 **One-shot program.** Supply explicit roots, an in-memory observer and a registry that excludes the
 account key from certificate requests. Use only a fresh isolated inventory. The volatile observer
