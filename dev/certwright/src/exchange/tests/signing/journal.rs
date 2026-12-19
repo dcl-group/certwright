@@ -133,6 +133,9 @@ impl Registry for Inventory {
         scope: &Scope,
         claim: &AccountClaim,
     ) -> RegistryResult<AccountRole> {
+        if let Some(role) = &self.log.external_role {
+            return role.clone();
+        }
         self.isolated.account_role(scope, claim).await
     }
 

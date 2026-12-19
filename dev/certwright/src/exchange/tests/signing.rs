@@ -28,6 +28,7 @@ mod acquisition;
 mod bounds;
 mod cases;
 mod journal;
+mod lookup;
 mod recovery;
 mod volatile;
 mod wire;
@@ -68,6 +69,7 @@ enum StopAt {
 struct Log {
     marks: Mutex<Vec<Mark>>,
     failure: Option<(Mark, usize)>,
+    external_role: Option<crate::RegistryResult<crate::AccountRole>>,
     wire_deadline: Option<(crate::Method, Duration)>,
     response_budget: Option<(usize, usize)>,
     decoded: AtomicUsize,
