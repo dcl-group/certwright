@@ -114,11 +114,13 @@ refused successor has a separate fence. Replacing and then restoring the same en
 invalidates the old revision. Refreshing an identical map preserves eligible cached values.
 
 The [retry checks](../../dev/certwright/src/exchange/tests/signing/retry.rs) include both JWK lookup
-and account URL authorization without a registration pin. Count a second signature, a new attempt
-and its own admission. For a signed registration waiting on the only slot, change the account role,
-refresh the directory or expire the nonce. Each case must fence the unsent attempt and discard the
-signature without a debit. Cancel while the rejection is being recorded or during settlement. An
-expired replacement or missing release acknowledgment must also stop the retry.
+and account URL authorization without a registration pin. Check the full decoded JWK or exact
+account URL and the decoded payload of each attempt. Count two calls to the test signer and two
+admissions for the distinct POSTs. The independent TLS cases verify real signatures. For a signed
+registration waiting on the only slot, change the account role, refresh the directory or expire the
+nonce. Each case must fence the unsent attempt and discard the signature without a debit. Cancel
+while the rejection is being recorded or during settlement. An expired replacement or missing
+release acknowledgment must also stop the retry.
 
 ## Signed diagnostics
 
@@ -209,9 +211,11 @@ attempt for that owner defers and a different owner receives `KeyConflict`.
 
 After those two refusals the parent checks the single allocated attempt, the recorded prefix and the
 death of the only possible owner. It writes and synchronizes a dispatch fence before releasing the
-pin. Two more restarts refuse the closed attempt. Repeating the release works, and the old proof
-cannot close a new reservation. This fixture models the inventory owner's administrative cleanup
-with a private test proof. A caller cannot construct a release proof from a saved attempt ID.
+pin. Two more workers verify the fenced prefix and refuse to allocate the original intent again. The
+surviving registry rejects the old witness and the closed binding. Repeating the release works, and
+the old proof cannot close a new reservation. This fixture models the inventory owner's
+administrative cleanup with a private test proof. A caller cannot construct a release proof from a
+saved attempt ID.
 
 The inventory stays in a live process throughout this last test. It provides no evidence of
 inventory restoration, remote reconciliation, storage authentication or power loss tolerance. The

@@ -146,7 +146,7 @@
 - Verified the signed spelling of empty paths through the TLS peer. Counted explicit body reads
   while the observer held the signed response headers and after release or cancellation by drop.
 - Extended the lost reservation reply test through an explicit dispatch fence, repeated cleanup and
-  a distinct allocation. The original proof cannot release the successor.
+  a new reservation under a distinct binding. The original proof cannot release the successor.
 - Required both restarted workers to reach the journal fence. Checked encoded JWS and EAB segments
   and caller correlation in diagnostic output.
 - Isolated signed test artifacts and matched admission with wire counts. Checked the nonce GET limit

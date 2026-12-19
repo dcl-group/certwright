@@ -3,6 +3,8 @@
 
 use std::{pin::pin, time::Duration};
 
+use serde_json::Value;
+
 use crate::{
     AccountRole, Certainty, FailureKind, Method, Rejection, ReleaseKind, Target,
     nonce::{self, Partition},
@@ -32,9 +34,20 @@ fn cache_is_empty(h: &Scenario<Journal>, now: Duration) {
     assert!(!next.checkout(now).unwrap());
 }
 
+fn lookup_request(_: &Value, payload: &Value) {
+    // RFC 8555 §7.3.1. The lookup payload has one member on both attempts.
+    assert_eq!(payload.as_object().unwrap().len(), 1);
+    assert_eq!(payload["onlyReturnExisting"].as_bool(), Some(true));
+}
+
+fn account_request(_: &Value, payload: &Value) {
+    // The account-bound test POST uses a synthetic empty object with no lookup flag.
+    assert_eq!(payload.as_object().unwrap().len(), 0);
+}
+
 #[test]
 fn lookup_and_account_posts_retry_with_fresh_authority_but_no_pin() {
-    // The test transport compares the JWK or KID, the exact nonce and URL on each POST.
+    // The transport compares the complete JWK or exact KID, the nonce and the dispatched URL.
     for lookup in [true, false] {
         let limits = crate::Limits::new(SECOND, super::OPERATION).unwrap();
         let account = Target::parse("https://ca.example/id", &limits).unwrap();
@@ -43,6 +56,11 @@ fn lookup_and_account_posts_retry_with_fresh_authority_but_no_pin() {
         } else {
             AccountRole::Active(account.clone())
         };
+        let inspect: fn(&Value, &Value) = if lookup {
+            lookup_request
+        } else {
+            account_request
+        };
         let h = setup(
             Log {
                 external_role: Some(Ok(role)),
@@ -50,8 +68,14 @@ fn lookup_and_account_posts_retry_with_fresh_authority_but_no_pin() {
             },
             vec![
                 Reply::head(200, Some("AA")),
-                Reply::rejection("AA", Some("AQ")),
-                Reply::success("AQ", None),
+                Reply {
+                    inspect: Some(inspect),
+                    ..Reply::rejection("AA", Some("AQ"))
+                },
+                Reply {
+                    inspect: Some(inspect),
+                    ..Reply::success("AQ", None)
+                },
             ],
         );
         let access = if lookup {

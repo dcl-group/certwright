@@ -96,7 +96,8 @@ fn verify_envelope(request: &Dispatched<'_>, expected: &str, inspect: Option<fn(
     assert_eq!(segment(&envelope["signature"]).len(), 64);
     if request.purpose() == Purpose::NewAccount {
         assert!(header.get("kid").is_none());
-        assert_eq!(header["jwk"].as_object().unwrap().len(), 4);
+        let key: Value = serde_json::from_str(super::JWK).unwrap();
+        assert!(header["jwk"].eq(&key));
     } else {
         assert!(header.get("jwk").is_none());
         assert!(header["kid"].eq("https://ca.example/id"));
