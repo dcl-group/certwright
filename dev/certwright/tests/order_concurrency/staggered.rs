@@ -16,7 +16,7 @@ use super::{
 };
 
 // RFC 8555 §§6.3, 6.5 and 7.2. A cold read has one separately charged HEAD.
-fn cold(evidence: &Evidence) {
+pub(super) fn cold(evidence: &Evidence) {
     let [parent, child] = evidence.attempts.as_slice() else {
         panic!("expected exactly one nonce child")
     };
@@ -30,7 +30,7 @@ fn cold(evidence: &Evidence) {
 
 // Match the returned read against its committed settlement, including the precise
 // creation and attempt of any quarantine. The peer checks the separate HTTP totals.
-fn settled<'a>(
+pub(super) fn settled<'a>(
     p: &Peer,
     result: &'a Outcome<OrderSnapshot>,
     operation: OperationId,
@@ -75,13 +75,13 @@ fn settled<'a>(
     row
 }
 
-fn member(body: &str, fields: &str) -> String {
+pub(super) fn member(body: &str, fields: &str) -> String {
     body.replacen('{', &format!("{{{fields}"), 1)
 }
 
 // RFC 8555 §7.4 and design §3.2. A framed but incomplete JSON document leaves
 // only the acknowledged 201 Location. Neither a profile nor order details are known.
-fn provisional(p: &Peer, account: &Bound<'_>) -> OrderReference {
+pub(super) fn provisional(p: &Peer, account: &Bound<'_>) -> OrderReference {
     p.nonce("Ag");
     p.post(CREATE, "Ag", INPUT, "{", None);
     let input = OrderInput::new(DnsNames::parse(NAMES.iter().copied(), p.client.limits()).unwrap());

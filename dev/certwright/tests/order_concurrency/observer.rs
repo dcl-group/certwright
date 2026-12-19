@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeSet,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
 use certwright::{
@@ -13,6 +13,7 @@ use certwright::{
 };
 
 pub(super) struct Journal {
+    pub(super) pause: Arc<AtomicBool>,
     pub(super) inner: VolatileObserver,
     pub(super) log: Arc<Mutex<Log>>,
 }
@@ -151,6 +152,10 @@ impl Observer for Journal {
             assert_eq!(row.body_bytes, Some(settlement.body_charge()));
             (id, settlement.failure(), row.issuance.clone())
         });
+        // Hold only a locally published order read, before the journal transaction.
+        if facts.is_some() && row.issuance.order().is_some() {
+            super::peer::pause_once(&self.pause).await;
+        }
         self.inner.settle(settlement).await?;
         let mut log = self.log.lock().unwrap();
         assert!(log.heads.contains(&id) && log.settlements.insert(id));

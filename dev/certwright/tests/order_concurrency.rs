@@ -18,6 +18,8 @@ mod observer;
 mod peer;
 #[path = "orders/pki.rs"]
 mod pki;
+#[path = "order_concurrency/settlement.rs"]
+mod settlement;
 #[path = "order_concurrency/sibling.rs"]
 mod sibling;
 #[path = "order_concurrency/staggered.rs"]

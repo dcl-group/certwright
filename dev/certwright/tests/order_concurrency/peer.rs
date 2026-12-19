@@ -66,10 +66,11 @@ impl Resolver for Loopback {
 #[derive(Clone, Copy)]
 pub(super) enum Cut {
     Body,
+    Settlement,
     Signature,
 }
 
-async fn pause_once(armed: &AtomicBool) {
+pub(super) async fn pause_once(armed: &AtomicBool) {
     poll_fn(|cx| {
         if armed.swap(false, SeqCst) {
             cx.waker().wake_by_ref();
@@ -141,6 +142,7 @@ pub(super) struct Peer {
     pub(super) der: Vec<u8>,
     key: EcdsaKeyPair,
     pause: Arc<AtomicBool>,
+    settlement: Arc<AtomicBool>,
     server: MockServer,
     point: Vec<u8>,
     correlation: CorrelationToken,
@@ -280,7 +282,9 @@ impl Peer {
             .unwrap(),
         );
         let log = Arc::default();
+        let settlement = Arc::default();
         let observer = Journal {
+            pause: Arc::clone(&settlement),
             inner: VolatileObserver::for_account(Arc::clone(&registry)).unwrap(),
             log: Arc::clone(&log),
         };
@@ -301,6 +305,7 @@ impl Peer {
             der: signed(&key, NAMES),
             key,
             pause,
+            settlement,
             server,
             point,
             correlation: CorrelationToken::new("private-poll").unwrap(),
@@ -332,6 +337,7 @@ impl Peer {
     pub(super) fn park<F: Future + Send>(&self, cut: Cut, mut work: Pin<&mut F>) {
         let armed = match cut {
             Cut::Body => self.pause.as_ref(),
+            Cut::Settlement => &self.settlement,
             Cut::Signature => &self.signer.pause,
         };
         assert!(!armed.swap(true, SeqCst));
