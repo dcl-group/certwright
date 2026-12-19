@@ -229,7 +229,10 @@ impl AccountRecord {
     ///
     /// Rejects malformed, unsupported or over-limit documents, different record coordinates,
     /// changed account bindings and targets outside the current routing policy.
-    /// No parser error text or supplied field value appears in the error.
+    /// A complete input over the byte limit returns [`ResumeError::LimitExceeded`] before
+    /// parsing. The JSON boundary reports structural and typed field failures, including
+    /// individual string limits, as [`ResumeError::InvalidRecord`]. No parser text or
+    /// supplied field value appears in the error.
     pub fn decode(
         bytes: &[u8],
         expected: RecordVersion,
@@ -287,6 +290,7 @@ impl AccountRecord {
 #[non_exhaustive]
 pub enum ResumeError {
     /// A required field, value, JSON structure or decoding budget was invalid.
+    /// Includes overlong decoded fields encountered by the JSON parser.
     InvalidRecord,
     /// The schema, resource kind, dialect or fingerprint version is unsupported.
     Unsupported,
@@ -298,7 +302,8 @@ pub enum ResumeError {
     InvalidTime,
     /// The current routing policy denies a target for its required purpose.
     PolicyDenied,
-    /// The document or a projected field exceeds an active limit.
+    /// The entire input or a locally measured projection exceeds an active limit.
+    /// For an individual field rejected during parsing see [`Self::InvalidRecord`].
     LimitExceeded,
     /// A protected buffer could not be allocated or written within its measured size.
     Capacity,

@@ -199,3 +199,36 @@ fn maximum_directory_account_and_listing_lengths_and_tighter_current_limits() {
             .is_err()
     );
 }
+
+// Design §§10.1 and 14.2. The JSON boundary deliberately discards individual parser
+// errors. The caller can distinguish a full document limit before parsing.
+#[test]
+fn whole_document_and_local_limits_are_distinct_from_decoder_failures() {
+    let mut context = Context::new();
+    let status = "a".repeat(257);
+    let doc = changed("status", &format!(r#""{status}""#));
+    assert_eq!(
+        context.project(UNIX_EPOCH, &status).unwrap_err(),
+        ResumeError::LimitExceeded
+    );
+    assert_eq!(
+        context.restore(&doc).unwrap_err(),
+        ResumeError::InvalidRecord
+    );
+    context.limits = limits().with_resume_bytes(doc.len() - 1).unwrap();
+    assert_eq!(
+        context.restore(&doc).unwrap_err(),
+        ResumeError::LimitExceeded
+    );
+
+    let valid = object(&FIELDS);
+    context.limits = limits().with_json_members(FIELDS.len() - 1).unwrap();
+    assert_eq!(
+        context.restore(&valid).unwrap_err(),
+        ResumeError::InvalidRecord
+    );
+    assert_eq!(
+        context.project(UNIX_EPOCH, "valid").unwrap_err(),
+        ResumeError::LimitExceeded
+    );
+}
