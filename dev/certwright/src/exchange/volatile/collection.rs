@@ -1,11 +1,11 @@
 //! Design §8.3. All accounting changes share the dispatch or settlement transaction.
-//! Only the ordinary primary is executable. Nonce children never consume a path slot.
+//! Only a signed path dispatch consumes a distinct target slot. Keep failed visits.
 
 use std::{collections::BTreeMap, time::Duration};
 
 use crate::{
-    AdapterError, AdapterResult, AttemptId, CollectionBudget, Deferral, Download, FailureKind,
-    Formats, ObservationId, Plan, Purpose, RecordId, Settlement, Target,
+    AdapterError, AdapterResult, AttemptId, CollectionBudget, Deferral, Digest, Download,
+    FailureKind, Formats, ObservationId, Plan, Purpose, RecordId, Settlement, Target,
 };
 
 #[derive(Default)]
@@ -16,10 +16,21 @@ struct Collection {
     creation: ObservationId,
     target: Target,
     formats: Formats,
-    active: Option<AttemptId>,
-    completed: bool,
-    path_used: bool,
+    visits: Vec<Visit>,
     credit: Credit,
+}
+
+// The live edges belong to the successful source observations. The journal
+// remembers their exact fetch identities independently of the caller's handles.
+struct Visit {
+    target: Target,
+    state: State,
+}
+
+enum State {
+    Active(AttemptId),
+    Completed(ObservationId, Digest),
+    Failed,
 }
 
 fn busy() -> FailureKind {
@@ -96,11 +107,16 @@ impl Collection {
                 .creation(),
             target: request.certificate().url().clone(),
             formats: request.formats(),
-            active: None,
-            completed: false,
-            path_used: false,
+            visits: Vec::with_capacity(request.budget().path_limit()),
             credit: Credit::default(),
         }
+    }
+
+    fn state(&self, target: &Target) -> Option<&State> {
+        self.visits
+            .iter()
+            .find(|row| &row.target == target)
+            .map(|row| &row.state)
     }
 
     fn allowance(&self, request: &Download, plan: &Plan) -> Result<usize, FailureKind> {
@@ -114,19 +130,32 @@ impl Collection {
                     .reference()
                     .intent()
                     .creation()
-            || self.completed
         {
             return Err(FailureKind::PolicyDenied);
         }
-        if self.active.is_some() {
-            return Err(busy());
+        if let Some(path) = request.path()
+            && (self.formats != Formats::PemChain
+                || !matches!(self.state(&self.target), Some(State::Completed(id, _))
+                    if *id == path.primary_attempt())
+                || !matches!(self.state(path.source_metadata().target()),
+                    Some(State::Completed(id, digest))
+                    if *id == path.source_attempt() && *digest == path.source_digest()))
+        {
+            return Err(FailureKind::BindingMismatch);
         }
-        if plan.purpose() == Purpose::Download {
-            if plan.target() != &self.target || (!self.path_used && self.grant.path_limit() == 0) {
-                return Err(FailureKind::PolicyDenied);
+        let target = request.target();
+        match plan.purpose() {
+            Purpose::Download if plan.target() == target => {}
+            Purpose::NewNonce => {}
+            _ => return Err(FailureKind::PolicyDenied),
+        }
+        match self.state(target) {
+            Some(State::Active(_)) => return Err(busy()),
+            Some(State::Completed(..)) => return Err(FailureKind::PolicyDenied),
+            None if self.visits.len() >= self.grant.path_limit() => {
+                return Err(FailureKind::BudgetExhausted);
             }
-        } else if plan.purpose() != Purpose::NewNonce {
-            return Err(FailureKind::PolicyDenied);
+            Some(State::Failed) | None => {}
         }
         Ok(self.credit.remaining(&self.grant)?.min(plan.body_limit()))
     }
@@ -134,13 +163,17 @@ impl Collection {
 
 impl Collections {
     pub(super) fn admit(&mut self, plan: &Plan) -> Result<(), FailureKind> {
-        if let Some(request) = plan.download() {
+        // Only the original primary can establish a grant. A nonce child or
+        // alternate must find the same preexisting, authenticated ledger.
+        if let Some(request) = plan.download()
+            && request.path().is_none()
+            && plan.purpose() == Purpose::Download
+        {
             self.0
                 .entry(request.budget().collection())
-                .or_insert_with(|| Collection::new(request))
-                .allowance(request, plan)?;
+                .or_insert_with(|| Collection::new(request));
         }
-        Ok(())
+        self.allowance(plan).map(drop)
     }
 
     pub(super) fn allowance(&self, plan: &Plan) -> Result<usize, FailureKind> {
@@ -161,8 +194,19 @@ impl Collections {
                 .ok_or(AdapterError::Failed)?;
             item.credit.debit(&item.grant, reserved)?;
             if plan.purpose() == Purpose::Download {
-                item.active = Some(plan.attempt());
-                item.path_used = true;
+                let state = State::Active(plan.attempt());
+                if let Some(row) = item
+                    .visits
+                    .iter_mut()
+                    .find(|row| &row.target == plan.target())
+                {
+                    row.state = state;
+                } else {
+                    item.visits.push(Visit {
+                        target: plan.target().clone(),
+                        state,
+                    });
+                }
             }
         }
         Ok(())
@@ -175,17 +219,37 @@ impl Collections {
                 .0
                 .get_mut(&request.budget().collection())
                 .ok_or(AdapterError::Failed)?;
-            if plan.purpose() == Purpose::Download && item.active != Some(plan.attempt()) {
-                return Err(AdapterError::Failed);
-            }
+            let completion = if plan.purpose() == Purpose::Download {
+                let row = item
+                    .visits
+                    .iter_mut()
+                    .find(|row| {
+                        &row.target == plan.target()
+                            && matches!(row.state, State::Active(id) if id == plan.attempt())
+                    })
+                    .ok_or(AdapterError::Failed)?;
+                let facts = &settlement.attempt().issuance;
+                let state = match (request.path(), facts.primary(), facts.alternate()) {
+                    (None, Some(primary), None) => {
+                        State::Completed(primary.observed_by(), primary.digest())
+                    }
+                    (Some(_), None, Some(path)) => {
+                        State::Completed(path.observed_by(), path.digest())
+                    }
+                    (_, None, None) => State::Failed,
+                    _ => return Err(AdapterError::Failed),
+                };
+                Some((row, state))
+            } else {
+                None
+            };
             item.credit.settle(
                 &item.grant,
                 settlement.body_limit(),
                 settlement.body_charge(),
             )?;
-            if plan.purpose() == Purpose::Download {
-                item.active = None;
-                item.completed = settlement.attempt().issuance.primary().is_some();
+            if let Some((row, state)) = completion {
+                row.state = state;
             }
         }
         Ok(())

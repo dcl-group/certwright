@@ -1,0 +1,362 @@
+//! One live, bounded graph for a completed primary (design §§8.2 and 10.1).
+//! Only the observer can authorize dispatch or debit the collection. This graph
+//! joins successful results in this process without granting restart authority.
+
+use std::{
+    sync::{Arc, Mutex, MutexGuard, Weak},
+    time::Duration,
+};
+
+use crate::{
+    CollectionBudget, Deferral, Digest, Download, FailureKind, Formats, Limits, Link, LinkStatus,
+    ObservationId, Purpose, ReceiptMetadata, Relation, RoutingPolicy, Target,
+};
+
+use super::Candidate;
+
+// Design §§4.3 and 10.1. At most 16 successful sources with 32 links each.
+const MAX_EDGES: usize = 512;
+
+/// One ordinary alternate advertised by an original, successfully retrieved chain.
+///
+/// Preserve the advertising attempt and all its applicable relations separately
+/// from the destination's fetch attempt. A URL, digest or header alone cannot
+/// produce this reference. Clones share the same graph and never replenish the grant.
+///
+/// ```compile_fail
+/// use certwright::{PathRef, Target};
+/// fn from_url(url: Target) -> PathRef {
+///     PathRef { url }
+/// }
+/// ```
+#[derive(Clone)]
+pub struct PathRef {
+    collection: Arc<Collection>,
+    source: Arc<Candidate>,
+    link: Link,
+}
+
+redacted!(PathRef);
+
+impl PathRef {
+    /// Exact resolved destination for a separate, authenticated POST-as-GET.
+    #[must_use]
+    pub fn url(&self) -> &Target {
+        self.link.resolved()
+    }
+
+    /// The complete observed relation set for this exact source and destination.
+    /// Only the ordinary alternate relation is actionable in the classic profile.
+    #[must_use]
+    pub fn relations(&self) -> &[Relation] {
+        self.link.relations()
+    }
+
+    /// Journal and signed attempt that fetched the advertising representation.
+    #[must_use]
+    pub fn source_attempt(&self) -> ObservationId {
+        self.source.observed_by
+    }
+
+    /// Protected receipt of the actual advertising response, including its exact URL.
+    #[must_use]
+    pub fn source_metadata(&self) -> &ReceiptMetadata {
+        &self.source.metadata
+    }
+
+    /// SHA-256 of the entire original advertising representation for storage comparison.
+    #[must_use]
+    pub fn source_digest(&self) -> Digest {
+        self.source.digest
+    }
+
+    /// The original primary fetch, including for a link on another alternate.
+    #[must_use]
+    pub fn primary_attempt(&self) -> ObservationId {
+        self.primary().observed_by
+    }
+
+    /// Immutable grant for the entire collection.
+    #[must_use]
+    pub fn budget(&self) -> &CollectionBudget {
+        &self.primary().budget
+    }
+
+    /// Snapshot of all accepted advertising attempts for this exact destination,
+    /// in publication order. A durable observer must compare each with its own
+    /// protected receipt and edge records. Another source can arrive concurrently.
+    ///
+    /// # Errors
+    ///
+    /// Fails closed if a source or the collection no longer matches the original path.
+    pub fn incoming_sources(&self) -> Result<Vec<ObservationId>, FailureKind> {
+        let graph = self.collection.lock()?;
+        graph.check_edge(self)?;
+        graph
+            .sources
+            .iter()
+            .filter(|node| node.edges.contains(self.url()))
+            .map(|node| {
+                node.candidate.check_against(self.primary())?;
+                Ok(node.candidate.observed_by)
+            })
+            .collect()
+    }
+
+    /// Look up the already completed fetch for this exact destination, including
+    /// through a different edge. This historical observation gives no trust decision.
+    /// An absent result does not rule out an outstanding request or authorize a send.
+    ///
+    /// # Errors
+    ///
+    /// Fails closed if the graph or a prior result no longer matches the collection.
+    pub fn fetched_by(&self) -> Result<Option<ObservationId>, FailureKind> {
+        let graph = self.collection.lock()?;
+        graph.check_edge(self)?;
+        graph.completed(self.primary(), self.url())
+    }
+
+    pub(super) fn primary(&self) -> &Candidate {
+        &self.collection.primary
+    }
+
+    pub(crate) fn check(
+        &self,
+        request: &Download,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+    ) -> Result<(), FailureKind> {
+        if request.formats() != Formats::PemChain {
+            return Err(FailureKind::Unsupported);
+        }
+        let root = self.primary();
+        if request.budget() != &root.budget
+            || request.certificate().url() != root.metadata.target()
+            || request.certificate().order().observed_by() != root.certificate.order().observed_by()
+            || root.metadata.scope() != routing.scope()
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        // The plan separately checks the original certificate and the selected destination.
+        routing
+            .authorize(Purpose::Download, self.source.metadata.target(), limits)
+            .map_err(|_| FailureKind::PolicyDenied)?;
+        self.collection.lock()?.check_edge(self)
+    }
+
+    // Only the operation owns a strong reference. A dropped future cannot be
+    // kept active by clones of its plan. The journal fences any unresolved debit.
+    pub(super) fn begin(&self) -> Result<Arc<()>, FailureKind> {
+        let mut graph = self.collection.lock()?;
+        if graph.completed(self.primary(), self.url())?.is_some() {
+            return Err(FailureKind::PolicyDenied);
+        }
+        graph.active.retain(|(_, owner)| owner.strong_count() != 0);
+        if graph.active.iter().any(|(url, _)| url == self.url()) {
+            return Err(FailureKind::Deferred(
+                Deferral::new(Duration::from_secs(1)).map_err(|_| FailureKind::PolicyDenied)?,
+            ));
+        }
+        let owner = Arc::new(());
+        graph
+            .active
+            .push((self.url().clone(), Arc::downgrade(&owner)));
+        Ok(owner)
+    }
+
+    pub(super) fn attach(&self, result: &Arc<Candidate>) -> Result<Arc<[Self]>, FailureKind> {
+        let mut graph = self.collection.lock()?;
+        graph.check_edge(self)?;
+        if result.metadata.target() != self.url() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        graph.publish(&self.collection, result)
+    }
+}
+
+struct Collection {
+    primary: Arc<Candidate>,
+    graph: Mutex<Graph>,
+}
+
+impl Collection {
+    fn lock(&self) -> Result<MutexGuard<'_, Graph>, FailureKind> {
+        self.graph.lock().map_err(|_| FailureKind::Observer)
+    }
+}
+
+pub(super) fn start(primary: &Arc<Candidate>) -> Result<Arc<[PathRef]>, FailureKind> {
+    let collection = Arc::new(Collection {
+        primary: Arc::clone(primary),
+        graph: Mutex::default(),
+    });
+    let mut graph = collection.lock()?;
+    graph.publish(&collection, primary)
+}
+
+// Keep no PathRef in the graph itself. Every published source owns just its original
+// immutable candidate and the subset of destination URLs accepted for traversal.
+struct Source {
+    candidate: Arc<Candidate>,
+    edges: Vec<Target>,
+}
+
+#[derive(Default)]
+struct Graph {
+    sources: Vec<Source>,
+    active: Vec<(Target, Weak<()>)>,
+    edges: usize,
+}
+
+impl Graph {
+    fn check_edge(&self, path: &PathRef) -> Result<(), FailureKind> {
+        let source = &path.source;
+        let info = source.metadata.info();
+        if !self
+            .sources
+            .iter()
+            .any(|node| Arc::ptr_eq(&node.candidate, source) && node.edges.contains(path.url()))
+            || info.link_status() != LinkStatus::Valid
+            || !path.relations().contains(&Relation::Alternate)
+            || !info
+                .links()
+                .iter()
+                .any(|link| link.resolved() == path.url() && link.relations() == path.relations())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        source.check_against(path.primary())
+    }
+
+    // Every incoming edge shares the original artifact, even if it appeared after
+    // completion. Recheck all ordinary constraints before using that association.
+    fn completed(
+        &self,
+        root: &Candidate,
+        url: &Target,
+    ) -> Result<Option<ObservationId>, FailureKind> {
+        let Some(node) = self
+            .sources
+            .iter()
+            .find(|node| node.candidate.metadata.target() == url)
+        else {
+            return Ok(None);
+        };
+        node.candidate.check_against(root)?;
+        Ok(Some(node.candidate.observed_by))
+    }
+
+    // Reverse reachability once per source. Only previously fetched sources
+    // have outgoing edges, so at most the path ceiling plus the new URL can appear.
+    fn ancestors<'a>(&'a self, source: &'a Target) -> Vec<&'a Target> {
+        let mut ancestors = vec![source];
+        let mut pending = vec![source];
+        while let Some(url) = pending.pop() {
+            for node in &self.sources {
+                let parent = node.candidate.metadata.target();
+                if node.edges.contains(url) && !ancestors.contains(&parent) {
+                    ancestors.push(parent);
+                    pending.push(parent);
+                }
+            }
+        }
+        ancestors
+    }
+
+    fn publish(
+        &mut self,
+        collection: &Arc<Collection>,
+        candidate: &Arc<Candidate>,
+    ) -> Result<Arc<[PathRef]>, FailureKind> {
+        let root = &collection.primary;
+        let url = candidate.metadata.target();
+        candidate.check_against(root)?;
+        if self.sources.len() >= root.budget.path_limit() {
+            return Err(FailureKind::BudgetExhausted);
+        }
+        if self.sources.iter().any(|node| {
+            node.candidate.metadata.target() == url
+                || node.candidate.observed_by == candidate.observed_by
+        }) {
+            return Err(FailureKind::BindingMismatch);
+        }
+        // Serialize cycle detection, reuse checks and insertion. The bounded RFC 8288
+        // parser already merged identical destinations and rejected ambiguous lists.
+        let ancestors = self.ancestors(url);
+        let mut paths = Vec::new();
+        let mut edges = Vec::new();
+        let info = candidate.metadata.info();
+        if info.link_status() == LinkStatus::Valid {
+            for link in info.links() {
+                let target = link.resolved();
+                if !link.relations().contains(&Relation::Alternate) || ancestors.contains(&target) {
+                    continue;
+                }
+                self.completed(root, target)?;
+                edges.push(target.clone());
+                paths.push(PathRef {
+                    collection: Arc::clone(collection),
+                    source: Arc::clone(candidate),
+                    link: link.clone(),
+                });
+            }
+        }
+        self.add_edges(edges.len())?;
+        self.sources.push(Source {
+            candidate: Arc::clone(candidate),
+            edges,
+        });
+        Ok(paths.into())
+    }
+
+    fn add_edges(&mut self, additional: usize) -> Result<(), FailureKind> {
+        self.edges = self
+            .edges
+            .checked_add(additional)
+            .filter(|&count| count <= MAX_EDGES)
+            .ok_or(FailureKind::BudgetExhausted)?;
+        Ok(())
+    }
+}
+
+impl Candidate {
+    // RFC 8555 §7.4.2 and design §8.2. Reuse requires the exact ordinary leaf
+    // and a completed response in this collection and order observation.
+    fn check_against(&self, primary: &Self) -> Result<(), FailureKind> {
+        if self.formats != Formats::PemChain
+            || self.budget != primary.budget
+            || self.observed_by.journal() != primary.observed_by.journal()
+            || self.certificate.order().observed_by() != primary.certificate.order().observed_by()
+            || self.certificate.url() != primary.metadata.target()
+            || self.metadata.scope() != primary.metadata.scope()
+            || self.metadata.status() != 200
+            || !self.metadata.info().accepts_pem_chain()
+            || self.leaf != primary.leaf
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::FailureKind;
+
+    use super::Graph;
+
+    // Design §§4.3 and 10.1. Reject the entire addition, including on arithmetic
+    // overflow. The full graph can arise from 16 successful sources on the wire.
+    #[test]
+    fn excessive_edges_never_truncate_or_mutate_the_accepted_graph() {
+        let mut graph = Graph::default();
+        graph.add_edges(511).unwrap();
+        for excess in [2, usize::MAX] {
+            assert_eq!(graph.add_edges(excess), Err(FailureKind::BudgetExhausted));
+            assert_eq!(graph.edges, 511);
+        }
+        graph.add_edges(1).unwrap();
+        assert_eq!(graph.add_edges(1), Err(FailureKind::BudgetExhausted));
+        assert_eq!(graph.edges, 512);
+    }
+}

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::{
     Client, Clock, Crypto, FailureKind, Observer, OperationId, ReceiptMetadata, Transport,
+    certificate::DownloadEvidence,
     exchange::{Decoded, signed::Representation},
 };
 
@@ -22,7 +23,7 @@ pub struct IssuanceEvidence {
     order_error: Option<Arc<crate::Problem>>,
     pub(crate) authorization: Option<Arc<crate::AuthorizationObservation>>,
     pub(crate) challenge: Option<Arc<crate::ChallengeObservation>>,
-    pub(crate) primary: Option<crate::Primary>,
+    pub(crate) download: Option<DownloadEvidence>,
     pub(crate) page: Option<Arc<crate::OrderPage>>,
     pub(crate) candidate: Option<Arc<crate::CandidateEvidence>>,
 }
@@ -46,7 +47,20 @@ impl IssuanceEvidence {
     /// fetch association before marking a path complete (design §10.1).
     #[must_use]
     pub const fn primary(&self) -> Option<&crate::Primary> {
-        self.primary.as_ref()
+        match &self.download {
+            Some(DownloadEvidence::Primary(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// A complete unverified ordinary alternate. Join its advertising and fetch attempts
+    /// separately. Only the successful operation result can supply further path references.
+    #[must_use]
+    pub const fn alternate(&self) -> Option<&crate::Alternate> {
+        match &self.download {
+            Some(DownloadEvidence::Alternate(value)) => Some(value),
+            _ => None,
+        }
     }
 
     /// Token-free authorization facts on a checked read.

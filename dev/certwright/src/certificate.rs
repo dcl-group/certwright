@@ -1,12 +1,12 @@
-//! An ordinary primary response is an unverified candidate (RFC 8555 §7.4.2).
+//! Explicit ordinary chain retrieval. Every candidate is unverified (RFC 8555 §7.4.2).
 //! Signature, SAN, usage, time, trust and reserved leaf key checks belong to the consumer.
 
 use std::{sync::Arc, time::SystemTime};
 
 use crate::{
     Account, Certainty, CertificateRef, Client, Clock, Crypto, Digest, FailureKind, Issuance,
-    Limits, MediaType, ObservationId, Observer, OperationContext, OrderReference, Outcome,
-    ReceiptMetadata, RecordId, Registry, Signer, Target, Transport, exchange::Decoded,
+    Limits, MediaType, ObservationId, Observed, Observer, OperationContext, OrderReference,
+    Outcome, ReceiptMetadata, RecordId, Registry, Signer, Target, Transport, exchange::Decoded,
     protocol::PEM_CHAIN,
 };
 
@@ -24,6 +24,10 @@ macro_rules! redacted {
         }
     };
 }
+
+mod graph;
+
+pub use graph::PathRef;
 
 /// Ordered representation policy bound to every request in a collection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,10 +146,13 @@ impl CollectionBudget {
     }
 }
 
-/// Protected comparison data for a primary read and its auxiliary exchanges.
+/// Protected comparison data for a chain read and its auxiliary exchanges.
+/// The certificate always names the original primary. Compare the selected [target](Self::target)
+/// separately, together with the source observation for an alternate.
 #[derive(Clone)]
 pub struct Download {
     pub(crate) certificate: CertificateRef,
+    path: Option<PathRef>,
     formats: Formats,
     budget: CollectionBudget,
 }
@@ -157,6 +164,20 @@ impl Download {
     #[must_use]
     pub const fn certificate(&self) -> &CertificateRef {
         &self.certificate
+    }
+
+    /// Exact destination for the signed POST-as-GET. Nonce children have their own target.
+    #[must_use]
+    pub fn target(&self) -> &Target {
+        self.path
+            .as_ref()
+            .map_or_else(|| self.certificate.url(), PathRef::url)
+    }
+
+    /// The observed incoming edge for an ordinary alternate. A primary has no incoming edge.
+    #[must_use]
+    pub const fn path(&self) -> Option<&PathRef> {
+        self.path.as_ref()
     }
 
     /// Exact format selection for the entire collection.
@@ -178,12 +199,42 @@ impl Download {
 /// verifies the chain, account and issuance association, SAN set, validity, usage and leaf key
 /// before installation. No link is followed automatically.
 #[derive(Clone)]
-pub struct Primary(Arc<Candidate>);
+pub struct Primary(Chain);
 
 redacted!(Primary);
 
+/// One unverified ordinary path with the primary's byte-identical leaf (RFC 8555 §7.4.2).
+/// The intermediate certificates can differ. This comparison conveys no trust.
+#[derive(Clone)]
+pub struct Alternate(Chain, ObservationId);
+
+redacted!(Alternate);
+
+// One checked response can represent exactly one destination in this collection.
+#[derive(Clone)]
+pub(crate) enum DownloadEvidence {
+    Primary(Primary),
+    Alternate(Alternate),
+}
+
+impl Alternate {
+    /// Attempt that advertised the selected edge, distinct from [the fetch](Self::observed_by).
+    #[must_use]
+    pub const fn advertised_by(&self) -> ObservationId {
+        self.1
+    }
+}
+
+// Settlement retains the exact candidate. Only the successful return value
+// receives outgoing path permissions, after all acknowledgments and stop checks.
+#[derive(Clone)]
+struct Chain {
+    candidate: Arc<Candidate>,
+    paths: Arc<[PathRef]>,
+}
+
 struct Candidate {
-    order: crate::OrderObservation,
+    certificate: CertificateRef,
     budget: CollectionBudget,
     formats: Formats,
     observed_by: ObservationId,
@@ -194,76 +245,101 @@ struct Candidate {
     rest: Vec<Vec<u8>>,
 }
 
+// Both kinds preserve the same bytes and evidence. Keep their types distinct so
+// that an alternate cannot be supplied where the original primary is required.
+macro_rules! candidate_accessors {
+    ($name:ident) => {
+        impl $name {
+            /// Authenticated order used for this download, without live submission authority.
+            #[must_use]
+            pub fn order(&self) -> &OrderReference {
+                self.0.candidate.certificate.order().reference()
+            }
+
+            /// Exact approved URL of this response, even for an alternate.
+            #[must_use]
+            pub fn source(&self) -> &Target {
+                self.0.candidate.metadata.target()
+            }
+
+            /// Journal and signed fetch attempt, distinct from any nonce attempt.
+            #[must_use]
+            pub fn observed_by(&self) -> ObservationId {
+                self.0.candidate.observed_by
+            }
+
+            /// Observed response time, links and field diagnostics. Inspect links only as data.
+            #[must_use]
+            pub fn metadata(&self) -> &ReceiptMetadata {
+                &self.0.candidate.metadata
+            }
+
+            /// The actual validated media type, independent of the requested formats.
+            #[must_use]
+            pub fn media_type(&self) -> MediaType {
+                self.0.candidate.metadata.info().media_type()
+            }
+
+            /// Accepted representations for this collection.
+            #[must_use]
+            pub fn formats(&self) -> Formats {
+                self.0.candidate.formats
+            }
+
+            /// Bound issuance and collection. Reconcile consumption in the journal.
+            #[must_use]
+            pub fn budget(&self) -> &CollectionBudget {
+                &self.0.candidate.budget
+            }
+
+            /// Original bounded response bytes, including every PEM line ending.
+            #[must_use]
+            pub fn pem(&self) -> &[u8] {
+                &self.0.candidate.pem
+            }
+
+            /// SHA-256 of the entire original representation for the caller's protected artifact.
+            #[must_use]
+            pub fn digest(&self) -> Digest {
+                self.0.candidate.digest
+            }
+
+            /// First certificate in wire order. The caller verifies its role and identity.
+            #[must_use]
+            pub fn leaf_der(&self) -> &[u8] {
+                &self.0.candidate.leaf
+            }
+
+            /// Original DER in wire order, including the first certificate.
+            pub fn certificates(&self) -> impl Iterator<Item = &[u8]> {
+                std::iter::once(self.leaf_der())
+                    .chain(self.0.candidate.rest.iter().map(Vec::as_slice))
+            }
+
+            /// Approved outgoing ordinary edges in first-observed order. Only a successful
+            /// operation result carries these live references. The observer's evidence carries
+            /// the original [links](Self::metadata) without new authority.
+            ///
+            /// Self-links, cycles and unsupported relations give no reference. A malformed
+            /// or excessive Link list leaves no paths. The original chain stays available.
+            #[must_use]
+            pub fn paths(&self) -> &[PathRef] {
+                &self.0.paths
+            }
+        }
+    };
+}
+
+candidate_accessors!(Primary);
+candidate_accessors!(Alternate);
+
 impl Primary {
-    /// Authenticated order used for this download, without live submission authority.
-    #[must_use]
-    pub fn order(&self) -> &OrderReference {
-        self.order_observation().reference()
-    }
-
     pub(crate) fn order_observation(&self) -> &crate::OrderObservation {
-        &self.0.order
+        self.0.candidate.certificate.order()
     }
+}
 
-    /// Exact approved certificate URL. A primary has no incoming edge.
-    #[must_use]
-    pub fn source(&self) -> &Target {
-        self.0.metadata.target()
-    }
-
-    /// Journal and signed fetch attempt, distinct from any nonce attempt.
-    #[must_use]
-    pub fn observed_by(&self) -> ObservationId {
-        self.0.observed_by
-    }
-
-    /// Observed response time, links and field diagnostics. Inspect links only as data.
-    #[must_use]
-    pub fn metadata(&self) -> &ReceiptMetadata {
-        &self.0.metadata
-    }
-
-    /// The actual validated media type, independent of the requested formats.
-    #[must_use]
-    pub fn media_type(&self) -> MediaType {
-        self.0.metadata.info().media_type()
-    }
-
-    /// Accepted representations for this collection.
-    #[must_use]
-    pub fn formats(&self) -> Formats {
-        self.0.formats
-    }
-
-    /// Bound issuance and collection. Reconcile consumption in the journal.
-    #[must_use]
-    pub fn budget(&self) -> &CollectionBudget {
-        &self.0.budget
-    }
-
-    /// Original bounded response bytes, including every PEM line ending.
-    #[must_use]
-    pub fn pem(&self) -> &[u8] {
-        &self.0.pem
-    }
-
-    /// SHA-256 of the entire original representation for the caller's protected artifact.
-    #[must_use]
-    pub fn digest(&self) -> Digest {
-        self.0.digest
-    }
-
-    /// First certificate in wire order. The caller verifies its role and identity.
-    #[must_use]
-    pub fn leaf_der(&self) -> &[u8] {
-        &self.0.leaf
-    }
-
-    /// Original DER in wire order, including the first certificate.
-    pub fn certificates(&self) -> impl Iterator<Item = &[u8]> {
-        std::iter::once(self.leaf_der()).chain(self.0.rest.iter().map(Vec::as_slice))
-    }
-
+impl Candidate {
     fn from_response(
         request: &Download,
         id: ObservationId,
@@ -271,24 +347,35 @@ impl Primary {
         bytes: &[u8],
         crypto: &impl Crypto,
         limits: &Limits,
-    ) -> Result<Self, FailureKind> {
+    ) -> Result<Arc<Self>, FailureKind> {
+        let intent = request.certificate.order().reference().intent();
+        // RFC 8555 §7.4.2 and design §8.2. Only a completed 200 can supply a source.
         if head.status() != 200
             || !request.formats.permits(head.info())
-            || head.target() != request.certificate.url()
+            || head.scope() != intent.account().scope()
+            || id.journal() != intent.creation().journal()
+            || head.target() != request.target()
             || bytes.len() > request.budget.byte_limit()
         {
             return Err(FailureKind::InvalidResponse);
         }
         let mut blocks = pem::decode(bytes, limits)?.into_iter();
         let leaf = blocks.next().ok_or(FailureKind::InvalidResponse)?;
+        // RFC 8555 §7.4.2 and design §8.2. Compare DER itself, never a subject,
+        // public key, digest or reconstructed encoding.
+        if let Some(path) = request.path()
+            && leaf != path.primary().leaf
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
         let mut original = Vec::new();
         original
             .try_reserve_exact(bytes.len())
             .map_err(|_| FailureKind::BudgetExhausted)?;
         original.extend_from_slice(bytes);
         let digest = crypto.sha256(bytes).map_err(|_| FailureKind::Crypto)?;
-        Ok(Self(Arc::new(Candidate {
-            order: request.certificate.order().clone(),
+        Ok(Arc::new(Self {
+            certificate: request.certificate.clone(),
             budget: request.budget,
             formats: request.formats,
             observed_by: id,
@@ -297,7 +384,7 @@ impl Primary {
             pem: original.into_boxed_slice(),
             leaf,
             rest: blocks.collect(),
-        })))
+        }))
     }
 }
 
@@ -324,25 +411,138 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     ) -> Outcome<Primary> {
         let request = Download {
             certificate: certificate.clone(),
+            path: None,
             formats: *formats,
             budget: *budget,
         };
+        let Observed { value, evidence } = self.retrieve(op, account, request).await?;
+        Ok(Observed {
+            value: Primary(value),
+            evidence,
+        })
+    }
+
+    /// Retrieve one explicitly selected ordinary alternate by POST-as-GET (RFC 8555 §7.4.2).
+    ///
+    /// Use a [path](Primary::paths) from a successful primary or [alternate](Alternate::paths),
+    /// the same confirmed account, [`Formats::PemChain`] and the entire original grant. Commit
+    /// the source and its outgoing edges together before continuing. The client never follows
+    /// further links or selects a deployment. Verify the returned chain independently.
+    ///
+    /// Concurrent attempts for the same destination return [`FailureKind::Deferred`].
+    /// After completion, look up [`PathRef::fetched_by`] instead of issuing another request.
+    /// A duplicate fetch returns [`FailureKind::PolicyDenied`] without spending credit.
+    ///
+    /// ```
+    /// use certwright::{
+    ///     Account, Alternate, Client, Clock, Crypto, Formats, Observer, OperationContext,
+    ///     Outcome, PathRef, Registry, Signer, Transport,
+    /// };
+    ///
+    /// fn fetch_selected(
+    ///     client: &Client<impl Transport, impl Observer, impl Clock, impl Crypto>,
+    ///     op: &OperationContext<'_>,
+    ///     account: &Account<'_, impl Signer, impl Registry>,
+    ///     selected: &PathRef,
+    /// ) -> impl Future<Output = Outcome<Alternate>> + Send {
+    ///     client.download_alternate(op, account, selected, &Formats::PemChain, selected.budget())
+    /// }
+    /// ```
+    ///
+    /// # Cancellation
+    ///
+    /// Reconcile the original dispatch, holds and byte reservation before any new work.
+    /// An interrupted operation grants no path references, even after body validation.
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale, foreign or already fetched paths, concurrent visits, exhausted grants,
+    /// expired permissions, transport and journal failures, non-200 or malformed chains and
+    /// a different leaf. Keep the primary and earlier paths on every failure.
+    pub async fn download_alternate<S: Signer, G: Registry>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        path: &PathRef,
+        formats: &Formats,
+        budget: &CollectionBudget,
+    ) -> Outcome<Alternate> {
+        let request = Download {
+            certificate: path.primary().certificate.clone(),
+            path: Some(path.clone()),
+            formats: *formats,
+            budget: *budget,
+        };
+        let Observed { value, evidence } = self.retrieve(op, account, request).await?;
+        Ok(Observed {
+            value: Alternate(value, path.source_attempt()),
+            evidence,
+        })
+    }
+
+    async fn retrieve<S: Signer, G: Registry>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        request: Download,
+    ) -> Outcome<Chain> {
+        let local = |kind| op.local_failure(kind, Certainty::NotApplicable);
         let plan = self
             .issue_plan(op, account, Issuance::Download(request.clone()))
-            .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
-        self.issue(op, account, &plan, &[], |reply| {
-            let primary = Primary::from_response(
-                &request,
-                reply.id,
-                reply.head,
-                reply.body,
-                self.crypto(),
-                &self.limits,
-            )?;
-            let journal = reply.facts;
-            journal.primary = Some(primary.clone());
-            Ok(Decoded::confirmed(primary))
-        })
-        .await
+            .map_err(local)?;
+        // One owner spans nonce work, every authorized retry and the final publication.
+        let _visit = request
+            .path()
+            .map(PathRef::begin)
+            .transpose()
+            .map_err(local)?;
+        let Observed {
+            mut value,
+            mut evidence,
+        } = self
+            .issue(op, account, &plan, &[], |reply| {
+                let chain = Chain {
+                    candidate: Candidate::from_response(
+                        &request,
+                        reply.id,
+                        reply.head,
+                        reply.body,
+                        self.crypto(),
+                        &self.limits,
+                    )?,
+                    paths: Arc::default(),
+                };
+                reply.facts.download = Some(match request.path() {
+                    Some(path) => {
+                        DownloadEvidence::Alternate(Alternate(chain.clone(), path.source_attempt()))
+                    }
+                    None => DownloadEvidence::Primary(Primary(chain.clone())),
+                });
+                Ok(Decoded::confirmed(chain))
+            })
+            .await?;
+
+        // Settlement can outlive an order observation or the collection. Recheck
+        // all live authority after clock and cancellation callbacks, before publication.
+        let now = self.time.clock().utc();
+        let paths = self
+            .time
+            .check(&op.deadline, op.cancellation)
+            .and_then(|()| plan.check(now))
+            .and_then(|()| match request.path() {
+                Some(path) => path.attach(&value.candidate),
+                None if request.formats() == Formats::PemChain => graph::start(&value.candidate),
+                None => Ok(Arc::default()),
+            });
+        match paths {
+            Ok(paths) => {
+                value.paths = paths;
+                Ok(Observed { value, evidence })
+            }
+            Err(kind) => {
+                evidence.sample_stop(op);
+                Err(evidence.failure(kind))
+            }
+        }
     }
 }

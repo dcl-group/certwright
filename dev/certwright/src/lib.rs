@@ -32,7 +32,9 @@
 //! Use [`Client::read_order`] to check progress after validation. If creation already returned
 //! a current [ready order](OrderSnapshot::ready), no extra read is required. Submit the caller's
 //! signed CSR with [`Client::finalize_csr`] only while the order remains eligible.
-//! [`Client::download`] returns one unverified [`Primary`]. Verify identity and trust separately.
+//! [`Client::download`] returns one unverified [`Primary`]. Select a [`PathRef`] from its
+//! [paths](Primary::paths) for each explicit [`Client::download_alternate`] call. Check
+//! identity and trust independently for every candidate.
 //!
 //! Use a [`Predecessor`] from the protected issuance record to authorize a
 //! [`Client::renewal_info`] GET or [`OrderInput::replacing`]. The caller owns scheduling
@@ -79,7 +81,7 @@ mod validation;
 pub use account::*;
 pub use approval::{OperatorAction, ProfileSelection, TermsConsent};
 pub use ari::{AriIdentifier, AriInputError, RenewalInfo};
-pub use certificate::{CollectionBudget, Download, Formats, Primary};
+pub use certificate::{Alternate, CollectionBudget, Download, Formats, PathRef, Primary};
 pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
 pub use contacts::{ContactError, ContactUpdate, Contacts, ObservedContacts};

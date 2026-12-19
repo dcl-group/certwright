@@ -33,7 +33,7 @@ pub enum Issuance {
     ReadChallenge(Arc<crate::ChallengeRef>),
     /// Serialize this trigger on the account and challenge across orders.
     Acknowledge(crate::Acknowledgment),
-    /// One certificate target in a bounded collection, with no alternate traversal.
+    /// One explicitly selected primary or alternate target in a bounded collection.
     Download(crate::Download),
     /// Claim the order revision and check ownership through dispatch (design §7.4).
     Finalize {
@@ -81,7 +81,7 @@ impl Issuance {
             Self::ReadAuthorization(reference) => reference.url(),
             Self::ReadChallenge(reference) => reference.url(),
             Self::Acknowledge(approval) => approval.challenge().url(),
-            Self::Download(request) => request.certificate().url(),
+            Self::Download(request) => request.target(),
             Self::Finalize { order, .. } => order.observation().details().finalize(),
         }
     }
@@ -244,6 +244,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         self.check_order(parent, order.reference())?;
         self.orders.current(&certificate.view.guard)?;
         request.budget().check(&self.limits)?;
+        if let Some(path) = request.path() {
+            path.check(request, &self.routing, &self.limits)?;
+        }
         if request.formats() == crate::Formats::LocalPebble {
             self.routing
                 .check_fixture_download(directory, certificate.url(), &self.limits)?;

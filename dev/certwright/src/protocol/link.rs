@@ -70,6 +70,10 @@ impl Link {
         self.target.as_str()
     }
 
+    pub(crate) fn resolved(&self) -> &Target {
+        &self.target
+    }
+
     /// All recognized resource relations for this spelling. No relation weakens another.
     #[must_use]
     pub fn relations(&self) -> &[Relation] {

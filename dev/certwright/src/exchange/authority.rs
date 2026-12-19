@@ -449,6 +449,11 @@ impl Plan {
 
     /// Parent collection for a signed download or its HEAD/GET nonce exchange.
     /// Use the actual method and purpose on this plan for path and byte accounting.
+    /// For [alternate paths](crate::Download::path), compare the original approved
+    /// edge, completed source and primary against the protected collection. Serialize
+    /// visits by exact destination, including across workers. Keep both incoming
+    /// edges for a shared destination, with a single fetch and path slot. A response
+    /// header or a byte settlement alone cannot establish a completed source.
     #[must_use]
     pub fn download(&self) -> Option<&crate::Download> {
         match &self.issuance.as_ref()?.action {

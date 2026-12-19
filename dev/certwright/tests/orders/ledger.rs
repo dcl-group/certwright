@@ -67,6 +67,20 @@ pub(super) struct Log {
 }
 
 impl Log {
+    // One slot is occupied by a sibling response. Both the second branch and its
+    // nonce child have permits, without any further dispatch (design §§4.1 and 8.3).
+    pub(super) fn check_waiting_download(&self, operation: OperationId) {
+        assert!(matches!(
+            self.facts.as_slice(),
+            [
+                Fact::Allocate(first, AttemptOrigin::Initial, false),
+                Fact::Admit(parent, Purpose::Download, true),
+                Fact::Allocate(second, AttemptOrigin::NonceFor(owner), false),
+                Fact::Admit(child, Purpose::NewNonce, true),
+            ] if *first == operation && *second == operation && owner == parent && child != parent
+        ));
+    }
+
     // The parent is admitted first, then its nonce children complete before its own dispatch.
     // These scripts use no durable retries or concurrent operations.
     pub(super) fn check(&self, evidence: &Evidence) {
@@ -179,7 +193,32 @@ fn check_collection(plan: &Plan, expected: Option<CollectionBudget>) {
         assert!(plan.binding().is_none());
         if plan.purpose() == Purpose::Download {
             assert!(matches!(plan.issuance(), Some(Issuance::Download(_))));
-            assert_eq!(plan.target(), certificate.url());
+            assert_eq!(plan.target(), request.target());
+            if let Some(path) = request.path() {
+                assert_eq!(path.url(), plan.target());
+                assert_eq!(path.budget(), request.budget());
+                assert_eq!(path.source_attempt().journal(), plan.journal());
+                assert_eq!(path.primary_attempt().journal(), plan.journal());
+                assert_eq!(path.source_metadata().scope(), plan.scope());
+                assert_eq!(path.source_metadata().status(), 200);
+                assert!(path.relations().contains(&certwright::Relation::Alternate));
+                assert!(
+                    path.source_metadata()
+                        .info()
+                        .links()
+                        .iter()
+                        .any(|link| link.target() == plan.target().as_str()
+                            && link.relations() == path.relations())
+                );
+                assert!(
+                    path.incoming_sources()
+                        .unwrap()
+                        .contains(&path.source_attempt())
+                );
+                assert_eq!(path.fetched_by().unwrap(), None);
+            } else {
+                assert_eq!(plan.target(), certificate.url());
+            }
             assert_eq!(
                 plan.account_url(),
                 Some(order.reference().intent().account().url())
@@ -536,6 +575,18 @@ impl Observer for Journal {
             assert_eq!(primary.budget(), plan.download().unwrap().budget());
             assert_eq!(primary.observed_by(), id);
             assert_eq!(settlement.body_charge(), primary.pem().len());
+            assert!(primary.paths().is_empty() && response.alternate().is_none());
+        }
+        if let Some(alternate) = response.alternate() {
+            let path = plan.download().unwrap().path().unwrap();
+            assert_eq!(plan.purpose(), Purpose::Download);
+            assert_eq!(alternate.source(), plan.target());
+            assert_eq!(alternate.budget(), path.budget());
+            assert_eq!(alternate.observed_by(), id);
+            assert_eq!(alternate.advertised_by(), path.source_attempt());
+            assert_ne!(alternate.observed_by(), alternate.advertised_by());
+            assert_eq!(settlement.body_charge(), alternate.pem().len());
+            assert!(alternate.paths().is_empty() && response.primary().is_none());
         }
         if let Some(auth) = response.authorization() {
             assert_eq!(plan.purpose(), Purpose::ReadAuthorization);
