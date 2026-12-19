@@ -185,7 +185,7 @@ impl RoutingPolicy {
             || target
                 .literal()
                 .is_some_and(|literal| literal.to_canonical() != ip)
-            || (target.is_localhost() && !ip.is_loopback())
+            || (target.is_loopback_name() && !ip.is_loopback())
         {
             return Err(RouteError::AddressDenied);
         }

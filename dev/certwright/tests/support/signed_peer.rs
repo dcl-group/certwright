@@ -108,6 +108,7 @@ fn with_connector<T: Transport>(
         Purpose::Directory,
         Purpose::NewNonce,
         Purpose::NewAccount,
+        Purpose::ReadAccount,
         Purpose::NewOrder,
     ] {
         routes = routes.with_address(purpose, url.target(), IP).unwrap();

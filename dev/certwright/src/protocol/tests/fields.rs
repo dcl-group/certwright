@@ -414,3 +414,28 @@ fn locally_unsafe_index_context_cannot_be_hidden_by_a_matching_index() {
         assert_eq!(links(&[&link]).index(), IndexStatus::Missing);
     }
 }
+
+#[test]
+fn an_account_location_needs_a_read_route_after_registration_or_lookup() {
+    // RFC 8555 sections 7.3 and 7.3.1. Only a checked account target may survive.
+    let caps = limits();
+    let endpoint = Target::parse("https://ca.example/register", &caps).unwrap();
+    let account = Target::parse("https://identity.example/Account/%61?ref=%2F", &caps).unwrap();
+    let (fields, _) =
+        ResponseFields::project([("Location", account.as_str().as_bytes())], &caps).unwrap();
+    for allowed in [
+        Purpose::NewAccount,
+        Purpose::UpdateContacts,
+        Purpose::ReadAccount,
+    ] {
+        let routes = routing(&caps).with_origin(allowed, &account).unwrap();
+        let reply = inspect(&fields, &endpoint, &routes, &caps, Purpose::NewAccount);
+        if allowed == Purpose::ReadAccount {
+            assert_eq!(reply.location_status(), LocationStatus::Valid);
+            assert_eq!(reply.location(), Some(account.as_str()));
+        } else {
+            assert_eq!(reply.location_status(), LocationStatus::Denied);
+            assert!(reply.location().is_none());
+        }
+    }
+}

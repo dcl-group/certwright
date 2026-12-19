@@ -112,7 +112,11 @@ impl ResponseInfo {
     /// Explicit access to a sensitive, checked Location spelling, without request authority.
     #[must_use]
     pub fn location(&self) -> Option<&str> {
-        self.location.as_ref().map(Target::as_str)
+        self.location_target().map(Target::as_str)
+    }
+
+    pub(crate) fn location_target(&self) -> Option<&Target> {
+        self.location.as_ref()
     }
 
     /// The directory index diagnostic. No untrusted index target is retained.
@@ -178,7 +182,7 @@ pub(crate) fn inspect(
         Ok(Some([])) => (LocationStatus::Invalid, None),
         Ok(Some(raw)) => match context.resolve(raw) {
             None => (LocationStatus::Invalid, None),
-            Some(url) if !context.allowed(&url) => (LocationStatus::Denied, None),
+            Some(url) if !context.permits_location(&url) => (LocationStatus::Denied, None),
             Some(url) => (LocationStatus::Valid, Some(url)),
         },
     };
@@ -204,6 +208,18 @@ impl Context<'_> {
         self.target
             .resolve(str::from_utf8(raw).ok()?, self.limits)
             .ok()
+    }
+
+    fn permits_location(&self, url: &Target) -> bool {
+        // RFC 8555 §§7.3–7.3.2. The account URL is a future read target, never a
+        // replacement registration endpoint or proof of permission to change contacts.
+        if matches!(self.purpose, Purpose::NewAccount | Purpose::UpdateContacts) {
+            self.routing
+                .authorize(Purpose::ReadAccount, url, self.limits)
+                .is_ok()
+        } else {
+            self.allowed(url)
+        }
     }
 
     pub fn allowed(&self, url: &Target) -> bool {

@@ -205,6 +205,14 @@ impl Target {
         }
     }
 
+    // RFC 6761 §6.3 and design §15.3. Never infer fixture eligibility from DNS answers.
+    pub(crate) fn is_loopback_name(&self) -> bool {
+        self.is_localhost()
+            || self
+                .literal()
+                .is_some_and(|ip| ip.to_canonical().is_loopback())
+    }
+
     pub(super) fn is_localhost(&self) -> bool {
         // RFC 6761 §6.3 covers the entire reserved suffix.
         matches!(&self.origin().host, Host::Dns(name) if name.rsplit('.').next() == Some("localhost"))
