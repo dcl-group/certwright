@@ -57,6 +57,7 @@ struct Attempt {
     release: Option<ReleaseProof>,
     nonce: Option<(crate::nonce::Nonce, Duration)>,
     replacement_reserved: bool,
+    body_read_started: bool,
     fence_failed: bool,
 }
 
@@ -69,6 +70,7 @@ impl Attempt {
             release: None,
             nonce: None,
             replacement_reserved: false,
+            body_read_started: false,
             fence_failed: false,
         }
     }
@@ -437,6 +439,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         let settlement = Settlement {
             plan: &self.plan,
             attempt: &attempt.summary,
+            body_read_started: attempt.body_read_started,
             body_limit,
             failure: result.as_ref().err().copied(),
         };
@@ -606,6 +609,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         let Some((body, Some(limits))) = stream else {
             return Err(FailureKind::InvalidResponse);
         };
+        attempt.body_read_started = true;
         let bytes = self.read(deadline, body, limits).await?;
         attempt.summary.stage = Stage::BodyComplete;
         attempt.summary.body_bytes = Some(bytes.len());

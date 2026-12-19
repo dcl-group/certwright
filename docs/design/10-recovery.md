@@ -305,10 +305,13 @@ uncertainty.
 
 Check `Settlement::may_have_lost_hold`. Cancellation or expiry can win before the next body poll,
 even if the body and stop woke the same task. On an accepted error head compatible with problem
-JSON, an interrupted body can hide a [body-only limit](04-transport.md#44-time-and-retries). Block
-the scope or apply the recovery floor. Preserve any stronger existing hold. A 429 or 503 already
-requires a header hold. An interrupted directory 200 cannot establish a body-only limit. Do not
-report an unobserved problem or grant a late poll to the transport.
+JSON, an interrupted body can hide a [body-only limit](04-transport.md#44-time-and-retries). Include
+transport failures and incomplete delivery after reading starts. A body refused before reading due
+to a known size violation and a malformed document received in full are separate protocol errors.
+Neither alone constitutes an interrupted read. On interruption, block the scope or apply the
+recovery floor. Preserve any stronger existing hold. A 429 or 503 already requires a header hold. An
+interrupted directory 200 cannot establish a body-only limit. Do not report an unobserved problem or
+grant a late poll to the transport.
 
 Retain the maximum applicable hold deadline. Commit a body-only rate limit through
 `observe(BodyLimit)` before returning failure. A hard stop before acknowledgment preserves dispatch

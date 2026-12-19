@@ -728,6 +728,7 @@ impl Observation<'_> {
 pub struct Settlement<'a> {
     pub(super) plan: &'a Plan,
     pub(super) attempt: &'a AttemptSummary,
+    pub(super) body_read_started: bool,
     pub(super) body_limit: usize,
     pub(super) failure: Option<FailureKind>,
 }
@@ -770,10 +771,15 @@ impl Settlement<'_> {
             return true;
         }
         // RFC 8555 §6.6 and design §10.2. A 429 or 503 already required a header hold.
-        matches!(
-            self.failure,
-            Some(FailureKind::Cancelled | FailureKind::Deadline)
-        ) && self.plan.method() != Method::Head
+        // A stop can race the header commit before the first body poll. Once reading
+        // starts, any failure before complete delivery can conceal the same evidence.
+        let interrupted = self.body_read_started
+            || matches!(
+                self.failure,
+                Some(FailureKind::Cancelled | FailureKind::Deadline)
+            );
+        interrupted
+            && self.plan.method() != Method::Head
             && attempt.body_bytes.is_none()
             && matches!(attempt.metadata.as_ref(), Some(Receipt::Headers(head))
                 if (400..=599).contains(&head.status())

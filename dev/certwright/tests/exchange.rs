@@ -54,6 +54,7 @@ enum Pause {
     None,
     Head,
     Body,
+    LostBody,
 }
 
 #[derive(Clone, Copy)]
@@ -198,6 +199,8 @@ impl Transport for Wire<'_> {
         self.0.reads.fetch_add(1, SeqCst);
         if body.pause == Pause::Body {
             self.0.pause().await;
+        } else if body.pause == Pause::LostBody {
+            return Err(AdapterError::Failed);
         }
         limits.finish(body.body.to_vec())
     }
@@ -304,6 +307,43 @@ fn the_volatile_journal_rejects_reuse_foreign_scopes_and_history_exhaustion() {
     assert_eq!(failure.kind, FailureKind::PolicyDenied);
     assert!(failure.evidence.attempts.is_empty());
     assert_eq!(script.counts(), (1_024, 1_024));
+}
+
+#[test]
+fn failed_problem_reads_block_later_intents_but_complete_invalid_json_does_not() {
+    // RFC 8555 §6.6 and design §10.2. Separate incomplete reads, a refused grant and
+    // invalid JSON delivered in full. An interrupted success cannot conceal a problem.
+    for (status, pause, length, reads, block) in [
+        (403, Pause::LostBody, None, 1, true),
+        (403, Pause::None, Some(b"20".as_slice()), 1, true),
+        (403, Pause::None, Some(b"65537"), 0, false),
+        (403, Pause::None, None, 1, false),
+        (200, Pause::LostBody, None, 1, false),
+    ] {
+        let script = Script::default();
+        script.push(Reply {
+            status,
+            pause,
+            length,
+            body: b"{",
+            ..Reply::OK
+        });
+        script.push(Reply::OK);
+        let f = volatile(&script, 1);
+        let failure = drive(fetch(&f, 1)).unwrap_err();
+        let a = failure.evidence.decisive_attempt().unwrap();
+        assert!(a.headers_recorded && a.settled && !a.body_limit_recorded);
+        assert!(failure.problem.is_none());
+        assert_eq!(script.counts(), (1, reads));
+        let next = drive(fetch(&f, 2));
+        if block {
+            assert_eq!(next.unwrap_err().kind, FailureKind::PolicyDenied);
+            assert_eq!(script.counts(), (1, reads));
+        } else {
+            next.unwrap();
+            assert_eq!(script.counts(), (2, reads + 1));
+        }
+    }
 }
 
 #[test]

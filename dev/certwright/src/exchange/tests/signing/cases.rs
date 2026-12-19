@@ -283,6 +283,53 @@ fn an_ephemeral_journal_stops_on_the_first_definitive_rejection() {
 }
 
 #[test]
+fn an_interrupted_nonce_problem_blocks_the_scope_without_inventing_a_hold() {
+    // RFC 8555 §6.6 and design §10.2. A 403 can hide a body-only rate limit.
+    for lost in [false, true] {
+        let h = scenario(
+            Log::default(),
+            vec![
+                Reply::head(405, None),
+                Reply {
+                    status: 403,
+                    bytes: br#"{"type":"urn:other"}"#,
+                    lost,
+                    ..Reply::get(None)
+                },
+                fresh(),
+                Reply::success("AA", None),
+            ],
+            |_, registry| VolatileObserver::for_account(registry).unwrap(),
+        );
+        let failure = h.register(1, 3).unwrap_err();
+        assert_eq!(failure.effect, Certainty::Unsent);
+        assert_eq!(failure.problem.is_none(), lost);
+        let [parent, head, get] = failure.evidence.attempts.as_slice() else {
+            panic!("expected exactly two child attempts")
+        };
+        assert!(!parent.dispatched());
+        assert!(head.dispatched() && head.settled && get.dispatched() && get.settled);
+        assert!(get.headers_recorded && !get.body_limit_recorded);
+        assert_eq!(get.body_bytes.is_none(), lost);
+        assert_eq!(h.log.count(Sign), 0);
+        assert_eq!(h.log.count(Body), 1);
+        assert_eq!(h.log.count(Release), 1);
+        if lost {
+            assert_eq!(failure.kind, FailureKind::Transport);
+            assert_eq!(
+                h.register(2, 2).unwrap_err().kind,
+                FailureKind::PolicyDenied
+            );
+            assert_eq!(h.log.count(Sign), 0);
+            assert_eq!(h.log.count(Body), 1);
+        } else {
+            assert_eq!(failure.kind, FailureKind::Acme);
+            h.register(2, 2).unwrap();
+        }
+    }
+}
+
+#[test]
 fn a_warm_nonce_never_replaces_the_sixth_rejection() {
     let mut replies = vec![fresh()];
     for (prior, next) in [
