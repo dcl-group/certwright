@@ -52,6 +52,8 @@ pub enum Purpose {
     NewAccount,
     /// Create an order.
     NewOrder,
+    /// Submit a checked CSR at the ready order's exact endpoint (RFC 8555 §7.4).
+    Finalize,
     /// Revoke a certificate.
     RevokeCert,
     /// Retrieve renewal information (RFC 9773 §4).

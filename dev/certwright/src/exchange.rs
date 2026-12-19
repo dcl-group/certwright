@@ -8,12 +8,14 @@ use std::{
 
 use crate::{
     AdapterError, AdapterResult, AttemptSummary, BodyLimits, Certainty, Client, Clock, Deadline,
-    DirectoryData, Evidence, FailureKind, Method, Observed, OperationContext, Outcome, Problem,
-    Purpose, Receipt, Rejection, RejectionEvidence, Stage, Transport, protocol,
+    DirectoryData, Evidence, ExclusionWitness, FailureKind, Method, Observed, OperationContext,
+    Outcome, PinBinding, Problem, Purpose, Receipt, Rejection, RejectionEvidence, ReleaseProof,
+    Stage, Transport, protocol,
     transport::{self, Opened, RequestSpec},
 };
 
 mod authority;
+mod reservation;
 mod slots;
 mod volatile;
 
@@ -21,7 +23,7 @@ pub use authority::*;
 pub(crate) use slots::Slots;
 pub use volatile::VolatileObserver;
 
-use self::slots::Slot;
+use self::{reservation::Conditions, slots::Slot};
 
 pub(crate) async fn directory<T: Transport, O: Observer, C: Clock, K: Send + Sync>(
     client: &Client<T, O, C, K>,
@@ -50,6 +52,39 @@ struct Exchange<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> {
 struct Attempt {
     summary: AttemptSummary,
     problem: Option<Problem>,
+    witness: Option<ExclusionWitness>,
+    release: Option<ReleaseProof>,
+}
+
+impl Attempt {
+    fn new(plan: &Plan, effect: Certainty) -> Self {
+        Self {
+            summary: AttemptSummary::allocated(plan, effect),
+            problem: None,
+            witness: None,
+            release: None,
+        }
+    }
+
+    fn fenced(&mut self, plan: &Plan) {
+        self.release = plan.binding().cloned().map(ReleaseProof::fenced);
+    }
+
+    fn settled(&mut self, plan: &Plan) {
+        self.summary.settled = true;
+        if !self.summary.handed_off() && self.summary.effect == Certainty::Unknown {
+            self.summary.effect = Certainty::Unsent;
+        }
+        // Cost accounting does not resolve an uncertain effect or an unacknowledged refusal.
+        let terminal = match self.summary.effect {
+            Certainty::Unsent | Certainty::Confirmed => true,
+            Certainty::Rejected => self.summary.rejection.is_some_and(|r| r.acknowledged),
+            Certainty::Unknown | Certainty::NotApplicable => false,
+        };
+        if terminal {
+            self.release = plan.binding().cloned().map(ReleaseProof::settled);
+        }
+    }
 }
 
 async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
@@ -60,7 +95,7 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
     decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
 ) -> Outcome<R> {
     let mut evidence = Evidence::local(op);
-    let exchange = match Exchange::allocate(client, op, &spec).await {
+    let exchange = match Exchange::allocate(client, op, &spec, Conditions::default()).await {
         Ok(exchange) => exchange,
         Err(kind) => {
             evidence.sample_stop(op);
@@ -72,10 +107,7 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
     let plan = &exchange.plan;
     evidence.journal = Some(plan.journal());
     evidence.decisive = Some(plan.attempt());
-    let mut attempt = Attempt {
-        summary: AttemptSummary::allocated(plan.attempt(), plan.purpose(), effect),
-        problem: None,
-    };
+    let mut attempt = Attempt::new(plan, effect);
     let result = exchange.run(&mut attempt, spec.payload, decode).await;
     evidence.attempts.push(attempt.summary);
     evidence.sample_stop(op);
@@ -90,14 +122,25 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         client: &'a Client<T, O, C, K>,
         op: &'a OperationContext<'a>,
         spec: &RequestSpec<'_>,
+        conditions: Conditions,
     ) -> Result<Self, FailureKind> {
         client.time.check(&op.deadline, op.cancellation)?;
+        let pin = conditions.intent(op, spec)?;
         let journal = client.observer.namespace();
+        if conditions
+            .claim
+            .as_ref()
+            .is_some_and(|claim| claim.registry().as_bytes() == journal.as_bytes())
+        {
+            return Err(FailureKind::Registry);
+        }
         let key = Arc::new(());
         let request = AllocationRequest {
             journal,
             op,
             key: &key,
+            origin: conditions.origin,
+            pin: pin.as_ref(),
         };
         let allocation = client
             .time
@@ -122,13 +165,19 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 .err()
                 .unwrap_or(reason)
         })?;
-        if !Weak::ptr_eq(&allocation.key, &Arc::downgrade(&key)) {
+        let binding = pin.map(|intent| PinBinding::new(journal, allocation.attempt, intent));
+        if !Weak::ptr_eq(&allocation.key, &Arc::downgrade(&key)) || allocation.binding != binding {
             return Err(FailureKind::Observer);
         }
         let plan = Plan {
             key,
             journal,
             attempt: allocation.attempt,
+            binding,
+            origin: conditions.origin,
+            revision: conditions.revision,
+            claim: conditions.claim,
+            account_url: conditions.account_url,
             operation: op.operation,
             scope: op.scope.clone(),
             correlation: op.correlation.clone(),
@@ -222,7 +271,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         }
     }
 
-    async fn close(&self, reason: FailureKind) -> FailureKind {
+    async fn close(&self, attempt: &mut Attempt, reason: FailureKind) -> FailureKind {
         let request = CloseRequest {
             plan: &self.plan,
             reason,
@@ -231,8 +280,13 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             .commit(async { self.client.observer.close_unsent(request).await })
             .await;
         match proof {
-            Ok(proof) if proof.matches(&self.plan, reason) && reason != FailureKind::Observer => {
-                self.check().err().unwrap_or(reason)
+            Ok(proof) if proof.matches(&self.plan, reason) => {
+                attempt.fenced(&self.plan);
+                if reason == FailureKind::Observer {
+                    reason
+                } else {
+                    self.check().err().unwrap_or(reason)
+                }
             }
             _ => FailureKind::Observer,
         }
@@ -250,9 +304,11 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         &self,
         permit: Permit<'_>,
         live: &Arc<()>,
-        summary: &mut AttemptSummary,
+        attempt: &mut Attempt,
     ) -> Result<DispatchReceipt, FailureKind> {
+        let summary = &mut attempt.summary;
         let request = DispatchRequest {
+            witness: attempt.witness.as_ref(),
             permit,
             stop: self.op.cancellation,
             live,
@@ -279,6 +335,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             return Err(FailureKind::Observer);
         }
         summary.effect = before;
+        attempt.fenced(&self.plan);
         self.stopped(Err(reason))
     }
 
@@ -290,7 +347,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
     ) -> Result<R, FailureKind> {
         let permit = match self.admit(&mut attempt.summary).await {
             Ok(permit) => permit,
-            Err(reason) => return Err(self.close(reason).await),
+            Err(reason) => return Err(self.close(attempt, reason).await),
         };
         self.send(permit, attempt, payload, decode).await
     }
@@ -304,12 +361,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
     ) -> Result<R, FailureKind> {
         let _slot = match self.slot(&permit).await {
             Ok(slot) => slot,
-            Err(reason) => return Err(self.close(reason).await),
+            Err(reason) => return Err(self.close(attempt, reason).await),
         };
         // Drop this marker before the slot. A woken waiter must already see any abandoned
         // volatile dispatch, even if its waker immediately polls on this thread.
         let live = Arc::new(());
-        let receipt = self.dispatch(permit, &live, &mut attempt.summary).await?;
+        let receipt = self.dispatch(permit, &live, attempt).await?;
         let body_limit = receipt.body_limit();
         // No early return between an acknowledged dispatch and the single settlement.
         let result = self.stopped(self.handoff(receipt, attempt, payload, decode).await);
@@ -321,10 +378,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         };
         self.commit(async { self.client.observer.settle(settlement).await })
             .await?;
-        attempt.summary.settled = true;
-        if !attempt.summary.handed_off() && attempt.summary.effect == Certainty::Unknown {
-            attempt.summary.effect = Certainty::Unsent;
-        }
+        attempt.settled(&self.plan);
         self.stopped(result)
     }
 

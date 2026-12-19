@@ -3,8 +3,9 @@
 use std::{error::Error, fmt, time::Duration};
 
 use crate::{
-    AttemptId, CancelSignal, Certainty, CorrelationToken, Deadline, FailureKind, JournalId,
-    OperationId, Problem, Purpose, Receipt, Scope, Stage,
+    AttemptId, AttemptOrigin, CancelSignal, Certainty, CorrelationToken, Deadline, FailureKind,
+    JournalId, Method, OperationId, PinId, Plan, Problem, Purpose, Receipt, RegistryId,
+    ReleaseKind, Scope, Stage,
 };
 
 /// Caller-owned intent and scheduling policy, checked before each operation.
@@ -52,6 +53,18 @@ pub struct RejectionEvidence {
     pub acknowledged: bool,
 }
 
+/// A key-role reservation and its last known disposition. Never a release proof.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PinEvidence {
+    /// Registry associated with the journal allocation before reservation.
+    pub registry: RegistryId,
+    /// Acknowledged pin ID, if any. An absent acknowledgment can conceal a reservation.
+    pub id: Option<PinId>,
+    /// Proof kind accepted by the registry. None requires reconciliation before reuse.
+    pub released: Option<ReleaseKind>,
+}
+
 /// The furthest facts established for one allocated exchange.
 ///
 /// Commit flags record acknowledged outcomes. A missing acknowledgment may mean the underlying
@@ -63,6 +76,12 @@ pub struct AttemptSummary {
     pub id: AttemptId,
     /// The parent of an auxiliary exchange, if any.
     pub parent: Option<AttemptId>,
+    /// Definitively rejected predecessor of a signed retry, never a nonce parent.
+    pub retry_of: Option<AttemptId>,
+    /// Actual HTTP method, including the distinction between nonce HEAD and GET.
+    pub method: Method,
+    /// Key reservation evidence on registration and finalization attempts only.
+    pub pin: Option<PinEvidence>,
     /// Resource class for the attempt.
     pub purpose: Purpose,
     /// Furthest established observation.
@@ -102,11 +121,23 @@ impl AttemptSummary {
         )
     }
 
-    pub(crate) fn allocated(id: AttemptId, purpose: Purpose, effect: Certainty) -> Self {
+    pub(crate) fn allocated(plan: &Plan, effect: Certainty) -> Self {
+        let (parent, retry_of) = match plan.origin() {
+            AttemptOrigin::Initial => (None, None),
+            AttemptOrigin::NonceFor(parent) => (Some(parent), None),
+            AttemptOrigin::RetryOf(previous) => (None, Some(previous)),
+        };
         Self {
-            id,
-            parent: None,
-            purpose,
+            id: plan.attempt(),
+            parent,
+            retry_of,
+            method: plan.method(),
+            purpose: plan.purpose(),
+            pin: plan.binding().map(|binding| PinEvidence {
+                registry: binding.intent().registry(),
+                id: None,
+                released: None,
+            }),
             stage: Stage::Allocated,
             status: None,
             metadata: None,

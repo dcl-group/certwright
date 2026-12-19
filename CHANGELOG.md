@@ -116,3 +116,6 @@
   provider is available independently and through `https`.
 - Added checked ASCII DNS names, wildcard-aware sets and local PKCS #10 validation against the exact
   order names and supported SPKI encodings.
+- Introduced a typed account and leaf key inventory, an isolated single-account implementation and
+  attempt-specific pin, witness and release evidence. Linked nonce acquisitions and rejection
+  retries to their original attempts.

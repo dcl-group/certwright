@@ -306,22 +306,22 @@ Workers sharing a store share its ID and allocation sequence. Never reuse an ID 
 counter, replacing a store or forking a backup. Refuse a restore that could reissue an earlier pair.
 Bind each registry to its authorized journals.
 
-Pass `Observer::allocate` a `PinIntent` containing the registry ID, scope and generation, operation
-ID, account claim and exact purpose. Include the registration target or the
-[finalization binding](07-orders-dns01.md#order-finalization-fence). Atomically store the owned
-intent with the new attempt ID. Use `Allocation::new` to return an `Allocation` with the journal ID,
-attempt ID and, exactly when requested, a `PinBinding` containing both IDs and the full intent.
-Compare the returned association with the original input and selected stores before asking the
-registry for a pin. Stop on mismatch. Pin-free allocations cannot release a pin. A volatile observer
-holds its association in memory.
+The observer reads `AllocationRequest::pin_intent` to obtain the registry ID, scope and generation,
+operation ID, account claim and exact purpose. Include the registration target or the
+[finalization binding](07-orders-dns01.md#order-finalization-fence). Consume the request with
+`allocated(attempt_id)`. Persist the original intent from `Allocation::binding` together with the
+new attempt ID in one transaction. Return the allocation only after that commit. Exactly when
+requested, the binding includes the journal ID, attempt ID and full intent. Compare the returned
+association with the original input and selected stores before asking the registry for a pin. Stop
+on mismatch. Pin-free allocations cannot release a pin. A volatile observer holds its association in
+memory.
 
 Use the pair (journal ID, attempt ID) to find or fence an attempt. A registry checks its own ID as
-well. Both `ReleaseProof::Fenced` and `ReleaseProof::Settled` expose their issuing allocation
-through `allocation()`. Require authenticated evidence from the bound journal, compare every binding
-field and reject an absent or different binding in the proof before changing the registry. A
-matching numeric ID alone never proves authority. The proof constructor must be bound to the
-committed transaction. An adapter that cannot authenticate the journal or reconstruct its binding
-cannot release a pin.
+well. A `ReleaseProof` exposes its original `binding()` and a `ReleaseKind` of `Fenced` or
+`Settled`. Require authenticated evidence from the bound journal, compare every binding field and
+reject an absent or different binding in the proof before changing the registry. A matching numeric
+ID alone never proves authority. The proof constructor must be bound to the committed transaction.
+An adapter that cannot authenticate the journal or reconstruct its binding cannot release a pin.
 
 If the reservation reply is lost, the caller can still obtain a fenced proof for the recorded
 binding. `release_pin` takes the original binding and a proof matching both namespaces and the
@@ -339,7 +339,7 @@ The library validates the binding before passing it to the dispatch transaction.
 | Nonce HEAD or GET completes                                                            | Leave the parent pin intact. The child has no pin. Revalidate the parent before any further exchange.                                                                                                            |
 | After signing                                                                          | `revalidate_pin` must succeed. Invalidate stale authorization before sending.                                                                                                                                    |
 | Denial, deferral, cancellation, expired permit, failed signer or nonce before dispatch | Fence the attempt with `close_unsent`. Release the transient pin only with its unsent proof. No role is removed.                                                                                                 |
-| `Dispatch::Unsent(proof)` or `Dispatch::Deferred(delay, proof)`                        | Dispatch already fenced this attempt. Discard its nonce and signature. Release its transient pin with `ReleaseProof::Fenced(proof)`. Defer without holding a slot.                                               |
+| `Dispatch::Unsent(proof)` or `Dispatch::Deferred(delay, proof)`                        | Dispatch already fenced this attempt. Discard its nonce and signature. Release its transient pin with a `Fenced` proof. Defer without holding a slot.                                                            |
 | Dispatch recorded, cancellation or expiry proven before handoff                        | Keep the debit. Require acknowledged settlement before releasing the pin with its completion proof. A failed or uncertain settlement preserves the pin and order fence. Never use `close_unsent` after dispatch. |
 | Uncertain dispatch or lost observer acknowledgment                                     | Leave the pin in place. Resolve by ID and fence the worker before cleanup.                                                                                                                                       |
 | Definitive rejection, including badNonce                                               | Commit the rejection, settle and release the old pin with proof. A retry requires a fresh pin. If release or re-pinning fails, stop and discard the replacement nonce.                                           |

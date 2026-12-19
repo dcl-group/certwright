@@ -36,12 +36,15 @@ attempt and exposes its available metadata. Success and failure both carry the
 [same evidence type](api-contract.rs). Keep an ordered summary for every allocated attempt,
 including deferred and unsent attempts, parent IDs for auxiliary work, separate stages, status when
 received, observer results, definitive rejections and the final decision. Preserve allocation order
-even when a child is dispatched before its parent. A local refusal has no fabricated HTTP status.
-For accepted heads, metadata includes observed time, purpose, scope reference, operation, attempt,
-status, media type, safe validated links and location, retry advice and bounded diagnostics. Access
-to sensitive fields must be explicit. In the implemented API, `ReceiptMetadata::scope` preserves the
-provider, generation and directory through body failures. Keep it together with the purpose and
-attempt ID in `AttemptSummary` and the operation ID in `Evidence`. A
+even when a child is dispatched before its parent. Record the HTTP method and distinguish `parent`
+on an unsigned nonce acquisition from `retry_of` on a signed successor. On attempts requiring a pin,
+keep the registry ID, any confirmed pin ID and the acknowledged release kind. A missing pin ID can
+conceal a lost reservation reply. A local refusal has no fabricated HTTP status. For accepted heads,
+metadata includes observed time, purpose, scope reference, operation, attempt, status, media type,
+safe validated links and location, retry advice and bounded diagnostics. Access to sensitive fields
+must be explicit. In the implemented API, `ReceiptMetadata::scope` preserves the provider,
+generation and directory through body failures. Keep it together with the purpose and attempt ID in
+`AttemptSummary` and the operation ID in `Evidence`. A
 [framing refusal](04-transport.md#framing-and-recovery) exposes only bounded status and hold
 evidence with local attempt metadata.
 

@@ -8,9 +8,10 @@ use std::{
 };
 
 use crate::{
-    AdapterError, AdapterResult, AttemptId, AttemptSummary, CancelSignal, Clock, CorrelationToken,
-    Deadline, DeadlineError, Deferral, FailureKind, JournalId, Method, OperationContext,
-    OperationId, Purpose, Receipt, Rejection, Scope, Target, clock::Time,
+    AccountClaim, AdapterError, AdapterResult, AttemptId, AttemptSummary, CancelSignal, Clock,
+    CorrelationToken, Deadline, DeadlineError, Deferral, ExclusionWitness, FailureKind, JournalId,
+    Method, OperationContext, OperationId, PinBinding, PinIntent, Purpose, Receipt, Rejection,
+    Scope, Target, clock::Time,
 };
 
 // Never format a callback's target, correlation token, identity or scheduling policy.
@@ -125,6 +126,19 @@ pub trait Observer: Send + Sync {
     fn settle(&self, settlement: Settlement<'_>) -> impl Future<Output = AdapterResult<()>> + Send;
 }
 
+/// How the journal should relate a fresh attempt to earlier work in the same operation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AttemptOrigin {
+    /// An independent operation or the first signed submission.
+    #[default]
+    Initial,
+    /// An unsigned nonce acquisition for an admitted parent. No pin transfers to this attempt.
+    NonceFor(AttemptId),
+    /// A signed successor of a definitively rejected attempt in this journal.
+    RetryOf(AttemptId),
+}
+
 /// One request for a journal-local attempt. The client checks the returned allocation even when
 /// two concurrent operations happen to use identical identifiers.
 ///
@@ -139,6 +153,8 @@ pub struct AllocationRequest<'a> {
     pub(super) journal: JournalId,
     pub(super) op: &'a OperationContext<'a>,
     pub(super) key: &'a Arc<()>,
+    pub(super) origin: AttemptOrigin,
+    pub(super) pin: Option<&'a PinIntent>,
 }
 
 redacted!(AllocationRequest<'_>);
@@ -168,12 +184,30 @@ impl AllocationRequest<'_> {
         self.op.attempt_limit
     }
 
+    /// Parent or predecessor in the current operation, when present.
+    #[must_use]
+    pub fn origin(&self) -> AttemptOrigin {
+        self.origin
+    }
+
+    /// The authorized key reservation to store atomically with allocation.
+    /// No nonce child can receive its parent's binding.
+    #[must_use]
+    pub fn pin_intent(&self) -> Option<&PinIntent> {
+        self.pin
+    }
+
     /// Bind the reserved attempt ID to this request exactly once.
+    /// Persist the resulting [binding](Allocation::binding) before returning the allocation.
     #[must_use]
     pub fn allocated(self, attempt: AttemptId) -> Allocation {
         Allocation {
             key: Arc::downgrade(self.key),
             attempt,
+            binding: self
+                .pin
+                .cloned()
+                .map(|intent| PinBinding::new(self.journal, attempt, intent)),
         }
     }
 }
@@ -182,15 +216,29 @@ impl AllocationRequest<'_> {
 pub struct Allocation {
     pub(super) key: Weak<()>,
     pub(super) attempt: AttemptId,
+    pub(super) binding: Option<PinBinding>,
 }
 
 redacted!(Allocation);
+
+impl Allocation {
+    /// Exact journal, attempt and intent association to commit for a pinned operation.
+    #[must_use]
+    pub fn binding(&self) -> Option<&PinBinding> {
+        self.binding.as_ref()
+    }
+}
 
 /// The complete immutable binding for a planned exchange. Contains no request payload.
 pub struct Plan {
     pub(super) key: Arc<()>,
     pub(super) journal: JournalId,
     pub(super) attempt: AttemptId,
+    pub(super) origin: AttemptOrigin,
+    pub(super) revision: Option<u64>,
+    pub(super) claim: Option<AccountClaim>,
+    pub(super) account_url: Option<Target>,
+    pub(super) binding: Option<PinBinding>,
     pub(super) operation: OperationId,
     pub(super) scope: Scope,
     pub(super) correlation: CorrelationToken,
@@ -221,6 +269,36 @@ impl Plan {
     #[must_use]
     pub fn attempt(&self) -> AttemptId {
         self.attempt
+    }
+
+    /// Relationship to a waiting signed request or a rejected predecessor.
+    #[must_use]
+    pub fn origin(&self) -> AttemptOrigin {
+        self.origin
+    }
+
+    /// Executable endpoint revision used to select this target, absent for discovery.
+    #[must_use]
+    pub fn endpoint_revision(&self) -> Option<u64> {
+        self.revision
+    }
+
+    /// Owner of the account key for a signed request. Protect the record from disclosure.
+    #[must_use]
+    pub fn claim(&self) -> Option<&AccountClaim> {
+        self.claim.as_ref()
+    }
+
+    /// Exact protected account URL for a bound account. A JWK request has none.
+    #[must_use]
+    pub fn account_url(&self) -> Option<&Target> {
+        self.account_url.as_ref()
+    }
+
+    /// The original allocation association for registration or finalization only.
+    #[must_use]
+    pub fn binding(&self) -> Option<&PinBinding> {
+        self.binding.as_ref()
     }
 
     /// The provider, generation and directory to revalidate.
@@ -410,6 +488,7 @@ pub struct DispatchRequest<'a> {
     pub(super) permit: Permit<'a>,
     pub(super) stop: &'a dyn CancelSignal,
     pub(super) live: &'a Arc<()>,
+    pub(super) witness: Option<&'a ExclusionWitness>,
 }
 
 redacted!(DispatchRequest<'_>);
@@ -421,6 +500,13 @@ impl DispatchRequest<'_> {
         self.permit.request.plan
     }
 
+    /// Check this witness and its matching binding in the dispatch transaction.
+    /// An auxiliary nonce request carries no witness, even if its parent has one.
+    #[must_use]
+    pub fn witness(&self) -> Option<&ExclusionWitness> {
+        self.witness
+    }
+
     /// Decide whether to debit after revalidating policy, credit and the stored admission.
     ///
     /// Call this inside the transaction, before recording the debit. The decision checks
@@ -430,6 +516,9 @@ impl DispatchRequest<'_> {
     #[must_use]
     pub fn record(self, allowance: usize) -> Dispatch {
         let plan = self.plan();
+        if plan.binding() != self.witness().map(ExclusionWitness::binding) {
+            return Dispatch::unsent(plan, FailureKind::Registry);
+        }
         let limit = allowance.min(plan.body_limit);
         let time = self.permit.request.time;
         if let Err(error) = time.check_permit(plan.deadline(), self.stop) {

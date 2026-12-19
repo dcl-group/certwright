@@ -28,6 +28,7 @@ use super::{
 };
 
 mod cuts;
+mod reservations;
 mod responses;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -617,17 +618,19 @@ fn parent_admission_leaves_the_only_slot_available_for_nonce_discovery() {
         payload: &[],
         body_limit: 1_048_576,
     };
-    let parent = drive(super::Exchange::allocate(&fixture.client, &op, &spec)).unwrap();
-    let mut summary = crate::AttemptSummary::allocated(
-        parent.plan.attempt(),
-        Purpose::NewOrder,
-        Certainty::Unsent,
-    );
-    let _permit = drive(parent.admit(&mut summary)).unwrap();
-    assert_eq!(summary.stage, Stage::Admitted);
+    let parent = drive(super::Exchange::allocate(
+        &fixture.client,
+        &op,
+        &spec,
+        super::Conditions::default(),
+    ))
+    .unwrap();
+    let mut attempt = super::Attempt::new(&parent.plan, Certainty::Unsent);
+    let _permit = drive(parent.admit(&mut attempt.summary)).unwrap();
+    assert_eq!(attempt.summary.stage, Stage::Admitted);
     fixture.idle();
     assert_eq!(
-        drive(parent.close(FailureKind::Signer)),
+        drive(parent.close(&mut attempt, FailureKind::Signer)),
         FailureKind::Signer
     );
     assert_eq!(fixture.control.count(Event::Fence), 1);

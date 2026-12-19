@@ -29,6 +29,7 @@ mod https;
 mod identity;
 mod names;
 mod protocol;
+mod registry;
 mod routing;
 mod transport;
 
@@ -44,6 +45,7 @@ pub use https::{HttpsBody, HttpsError, HttpsTransport, TokioClock};
 pub use identity::*;
 pub use names::{DnsName, DnsNameError, DnsNames};
 pub use protocol::*;
+pub use registry::*;
 pub use routing::*;
 pub use transport::{
     BodyBytes, BodyLimits, Dispatched, Receipt, ReceiptMetadata, Received, RefusalReceipt,
