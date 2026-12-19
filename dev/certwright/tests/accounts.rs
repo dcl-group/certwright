@@ -320,6 +320,87 @@ fn an_inactive_read_withdraws_previously_issued_update_authority() {
     }
 }
 
+// RFC 8555 §§7.1.6 and 7.3.6 and design §16.12. An unknown status requires new
+// confirmation. The original authority stays withdrawn after a later valid read.
+#[test]
+fn only_an_unknown_status_permits_a_new_confirmation_on_the_same_client() {
+    for status in ["deactivated", "revoked", "opaque-future-state"] {
+        let can_refresh = status == "opaque-future-state";
+        let (expected, effects): (usize, &[usize]) =
+            if can_refresh { (7, &[3, 7]) } else { (5, &[3]) };
+        both(expected, effects, |p| {
+            let directory = p.discover("");
+            let created = p.create(&directory);
+            let identity = p.identity(&directory);
+            let original = created.usable().unwrap().clone();
+            let account = Account::new(&identity, original.as_unconfirmed());
+            let body = format!(r#"{{"status":"{status}"}}"#);
+            p.nonce("Ag");
+            p.queue(p.kid("Ag", "", &Reply::json(200, &body).nonce("Aw")));
+            let adverse = p.run(p.client.read_account(&p.op(), &account)).unwrap();
+            assert!(adverse.value.status().as_str().eq(status));
+            assert!(adverse.value.usable().is_none() && created.usable().is_none());
+
+            if !can_refresh {
+                let before = p.identities();
+                let read = p.run(p.client.read_account(&p.op(), &account)).unwrap_err();
+                local(
+                    &read,
+                    FailureKind::BindingMismatch,
+                    Certainty::NotApplicable,
+                );
+                let lookup = p
+                    .run(p.client.lookup_account(&p.op(), &identity))
+                    .unwrap_err();
+                local(
+                    &lookup,
+                    FailureKind::BindingMismatch,
+                    Certainty::NotApplicable,
+                );
+                assert_eq!(p.identities(), before);
+                return;
+            }
+
+            p.queue(p.kid("Aw", "", &Reply::json(200, VALID).nonce("BA")));
+            let recovered = p.run(p.client.read_account(&p.op(), &account)).unwrap();
+            post(
+                &recovered.evidence,
+                Purpose::ReadAccount,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert!(created.usable().is_none() && adverse.value.usable().is_none());
+            let before = p.identities();
+            let stale = p
+                .run(p.client.update_contacts(
+                    &p.op(),
+                    &Account::new(&identity, &original),
+                    ContactUpdate::clear(p.client.scope()),
+                ))
+                .unwrap_err();
+            local(&stale, FailureKind::BindingMismatch, Certainty::Unsent);
+            assert_eq!(p.identities(), before);
+
+            let reply = Reply::json(200, r#"{"status":"valid","contact":[]}"#);
+            p.queue(p.kid("BA", r#"{"contact":[]}"#, &reply).effect());
+            let update = p
+                .run(p.client.update_contacts(
+                    &p.op(),
+                    &Account::new(&identity, recovered.value.usable().unwrap()),
+                    ContactUpdate::clear(p.client.scope()),
+                ))
+                .unwrap();
+            post(
+                &update.evidence,
+                Purpose::UpdateContacts,
+                200,
+                Certainty::Confirmed,
+            );
+            assert!(created.usable().is_none());
+        });
+    }
+}
+
 // Design §§3.1 and 5.3. Sharing a key, provider and endpoint cannot substitute for a claim.
 #[test]
 fn the_same_key_cannot_borrow_another_accounts_read_or_update_authority() {
