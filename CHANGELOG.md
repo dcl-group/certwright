@@ -198,3 +198,5 @@
   from appearing unique. The rejected index URL remains unavailable.
 - Added local signer and account reference validation before discovery. An account Location retained
   after failed delivery permits comparison during recovery with the original key.
+- Added explicit profile selection, terms receipts bound to one directory observation, and complete
+  or incomplete operator-action diagnostics. A directory refresh requires a new decision.

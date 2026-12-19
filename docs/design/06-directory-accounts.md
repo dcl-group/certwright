@@ -36,10 +36,12 @@ names without a numeric maximum.
 
 Reject a malformed directory before caching it. Reject an invalid caller selection before admission
 or nonce acquisition. Require an exact echo of an explicit request and save the selected value even
-when the server chose it. An invalid or conflicting echo fails validation. Preserve any safe
-provisional Location for reconciliation. Never truncate a name or silently drop a profile. As a
-local binding policy, require a recorded selection to stay stable on later reads. Expose
-`invalidProfile` at creation or finalization without fallback.
+when the server chose it. `DirectorySnapshot::select_profile` records the advertised spelling and
+observation. Use `ProfileSelection::check` against the current directory and limits before acting.
+Recreate an explicit selection after any refresh, even if the name is still present. An invalid or
+conflicting echo fails validation. Preserve any safe provisional Location for reconciliation. Never
+truncate a name or silently drop a profile. As a local binding policy, require a recorded selection
+to stay stable on later reads. Expose `invalidProfile` at creation or finalization without fallback.
 
 ### Endpoint revision
 
@@ -154,12 +156,14 @@ registration requests, including when a nonce is cached. Omit the member for abs
 and account updates. A later account update cannot record agreement. The revision is optional caller
 evidence, such as a trusted policy version. RFC 8555 supplies no standard revision field. When terms
 are published, require an explicit consent receipt bound to provider, directory, terms reference and
-the observed revision if available. Otherwise retain the reference and observation time. Compare
-against current trusted evidence immediately before sending. Refresh stale evidence via explicit
-discovery. A change invalidates approval. Track publication, a bounded inert identity of the exact
-reference and revision, and an optional validated HTTPS display URL separately. Unsafe or
-unrecognized references block registration. For a pinned local test fixture only, allow explicit
-out-of-band consent to the exact pre-reviewed inline terms under
+the observed revision if available. Use `TermsConsent::approve` to compare an exact reviewed
+reference. An optional trusted revision has a local limit of 1–256 UTF-8 bytes and excludes Unicode
+control characters. In its absence retain the reference and observation time. Compare against
+current trusted evidence immediately before sending. Refresh stale evidence via explicit discovery.
+A change invalidates approval. Track publication, a bounded inert identity of the exact reference
+and revision, and an optional validated HTTPS display URL separately. Unsafe or unrecognized
+references block registration. For a pinned local test fixture only, allow explicit out-of-band
+consent to the exact pre-reviewed inline terms under
 [the test policy](15-testing.md#153-environment-gates). Never fetch, execute or render embedded
 content. This exception cannot satisfy a later operator-action challenge.
 

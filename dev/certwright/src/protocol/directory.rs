@@ -309,15 +309,20 @@ fn caa_identity(name: &str) -> bool {
     })
 }
 
+// ACME Profiles draft 03 §§3–4 leaves the size unspecified. Design §§4.3 and 6.1
+// apply both per-name ceilings to the decoded spelling at every boundary.
+pub(crate) fn valid_profile_name(name: &str, limits: &Limits) -> bool {
+    !name.is_empty()
+        && name.len() <= limits.profile_name_bytes().min(limits.json_key_bytes())
+        && !name.chars().any(char::is_control)
+}
+
 impl Object for Profiles {
     fn read<'de, M: MapAccess<'de>>(mut map: M, limits: &Limits) -> Result<Self, M::Error> {
         let mut profiles = Vec::new();
         while let Some(name) = map.next_key_seed(Text(limits.profile_name_bytes()))? {
             // Local name profile (design §6.1), in addition to the generic JSON key budget.
-            if profiles.len() >= limits.profiles()
-                || name.is_empty()
-                || name.chars().any(char::is_control)
-            {
+            if profiles.len() >= limits.profiles() || !valid_profile_name(&name, limits) {
                 return Err(M::Error::custom("invalid profile list or name"));
             }
             let descriptor = map.next_value_seed(Text(limits.profile_descriptor_bytes()))?;

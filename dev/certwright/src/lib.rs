@@ -18,6 +18,7 @@
 //! The API is under development. All network and persistence capabilities are explicit.
 
 mod account;
+mod approval;
 mod client;
 mod clock;
 mod core_types;
@@ -37,6 +38,7 @@ mod routing;
 mod transport;
 
 pub use account::*;
+pub use approval::{OperatorAction, ProfileSelection, TermsConsent};
 pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
 pub use core_types::*;

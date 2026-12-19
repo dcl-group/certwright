@@ -29,7 +29,7 @@ pub use link::{IndexStatus, Link, LinkStatus, Relation};
 pub use problem::{Problem, ProblemIdentifier, Subproblem};
 pub use retry::{DateStatus, RetryAdvice, RetrySource, RetryStatus};
 
-pub(crate) use directory::directory;
+pub(crate) use directory::{directory, valid_profile_name};
 pub(crate) use fields::inspect;
 pub(crate) use problem::problem;
 pub(crate) use retry::retry;
