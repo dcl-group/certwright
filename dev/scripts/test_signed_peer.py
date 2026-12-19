@@ -1,0 +1,84 @@
+"""Exercise the private signing executor against the separate mock on loopback only."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+DEV = Path(__file__).resolve().parents[1]
+TARGET = "exchange::tests::signing::loopback::"
+
+
+def prepare(dest):
+    """Keep the original production sources unchanged in both the checkout and the test."""
+    for name in ("Cargo.toml", "Cargo.lock", "clippy.toml", "rustfmt.toml"):
+        if (DEV / name).is_file():
+            shutil.copyfile(DEV / name, dest / name)
+    for name in ("certwright", "mock"):
+        source = DEV / name
+        shutil.copytree(source / "src", dest / name / "src")
+        for file in ("Cargo.toml", "LICENSE-APACHE", "LICENSE-MIT", "README.md"):
+            shutil.copyfile(source / file, dest / name / file)
+    # The published package cannot depend on the unpublished, path-only mock.
+    # Add a module declaration inside the test tree of this temporary copy only.
+    tests = dest / "certwright/src/exchange/tests"
+    # copytree preserves permissions from read-only source archives.
+    (tests / "signing").chmod(0o700)
+    (tests / "signing.rs").chmod(0o600)
+    shutil.copyfile(DEV / "certwright/tests/support/signed_peer.rs", tests / "signing/loopback.rs")
+    with (tests / "signing.rs").open("a", encoding="utf-8") as file:
+        file.write('\n#[cfg(feature = "https")]\nmod loopback;\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("toolchain", choices=("1.99.0", "1.100.1", "stable"))
+    parser.add_argument("--lint", action="store_true")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="certwright-signed-") as work:
+        dest = Path(work)
+        prepare(dest)
+        # A pinned offline toolchain may provide Cargo and rustc directly without rustup.
+        native = args.toolchain != "stable" and all(
+            subprocess.check_output([program, "-V"], text=True).split()[1] == args.toolchain
+            for program in ("rustc", "cargo")
+        )
+        cargo = ["cargo"] if native else ["cargo", f"+{args.toolchain}"]
+        flags = ["--frozen", "--features", "https", "-p", "certwright"]
+        environment = dict(os.environ, CARGO_NET_OFFLINE="true")
+        environment.setdefault("CARGO_TARGET_DIR", str(dest / "target"))
+        directory = Path(environment["CARGO_TARGET_DIR"]).resolve()
+        environment["CARGO_TARGET_DIR"] = str(directory)
+        environment["CARGO_BUILD_BUILD_DIR"] = str(directory / "build")
+        if args.lint:
+            subprocess.run(
+                ["rustfmt", *cargo[1:], "--check", "--edition", "2024",
+                 DEV / "certwright/tests/support/signed_peer.rs"],
+                cwd=DEV, env=environment, check=True,
+            )
+            subprocess.run(
+                [*cargo, "clippy", *flags, "--tests", "--", "-D", "warnings"],
+                cwd=dest, env=environment, check=True,
+            )
+        # Cargo accepts a filter that matched no tests. Verify the exact test inventory first.
+        inventory = subprocess.check_output(
+            [*cargo, "test", *flags, "--lib", TARGET, "--", "--list"],
+            cwd=dest, env=environment, text=True,
+        )
+        expected = {TARGET + name + ": test" for name in (
+            "rejection_and_eab_over_both_tls_versions",
+            "volatile_rejection_and_lost_delivery_stop",
+        )}
+        if set(line for line in inventory.splitlines() if line.endswith(": test")) != expected:
+            raise SystemExit("Unexpected signed peer test inventory")
+        subprocess.run(
+            [*cargo, "test", *flags, "--lib", TARGET],
+            cwd=dest, env=environment, check=True,
+        )
+
+
+if __name__ == "__main__":
+    main()

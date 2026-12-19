@@ -134,3 +134,5 @@
   confirmation, retirement or purge between durable rejection and the next reservation.
 - Added signed expectations to the independent loopback server. A single-use nonce, the original
   ES256 signature, bound key, URL, payload and optional HS256 EAB are checked before an effect.
+- Exercised the private signed exchange over TLS 1.2 and 1.3 with a separate local verifier. Tested
+  EAB, rejection, account partitioning, connection loss and the 64 KiB nonce error limit.

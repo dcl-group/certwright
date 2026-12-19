@@ -25,6 +25,8 @@ cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D wa
 RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
 python3 scripts/verify.py 1.99.0
 python3 scripts/verify.py stable
+python3 -I -B scripts/test_signed_peer.py 1.99.0
+python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
 cargo +1.99.0 deny --locked check
 ```
 
@@ -99,6 +101,21 @@ between receiving a hold and saving it. When no delay survived the cut, the test
 fresh intent for 60 seconds from restart. This fixture value is separate from the server's
 120-second advice. Deployments need their own recovery policy and an authenticated, fenced and
 nonblocking store.
+
+For real ES256 and EAB checks on loopback, use the
+[signed peer runner](dev/scripts/test_signed_peer.py) above. The executor is private until typed
+operations expose signing. The runner copies both crates to a temporary workspace, adds one
+[test module](dev/certwright/tests/support/signed_peer.rs) under the existing unit tests and checks
+its exact test inventory. Production sources, the checkout, the frozen lock and both package
+archives are unchanged. The mock stays out of normal client dependencies. Use `--lint` on the pinned
+formatting toolchain.
+
+On each of TLS 1.2 and 1.3 the script checks the exact protected URL and independently verified
+inner and outer signatures. For the durable simulation, it requires one effect across the first five
+connections, then a cold KID request and another using its response nonce. With volatile
+acknowledgment the first refusal stops all work. A separate disconnect after an effect must yield an
+unknown outcome and exactly one effect. The peer validates wire bytes and counts synthetic effects.
+These tests establish no consent, account, order or certificate lifecycle.
 
 For signed interruption tests, run
 `cargo test -p certwright --locked --lib exchange::tests::signing::recovery` from the same

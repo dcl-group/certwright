@@ -24,6 +24,7 @@ use super::{
     reservations::claim,
 };
 
+mod acquisition;
 mod cases;
 mod journal;
 mod recovery;
