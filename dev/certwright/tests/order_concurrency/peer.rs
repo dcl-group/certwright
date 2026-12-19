@@ -40,8 +40,8 @@ const DIRECTORY: &str = "/directory";
 const NONCE: &str = "/nonce";
 const REGISTER: &str = "/register";
 const ACCOUNT: &str = "/account/1";
-const CREATE: &str = "/new-order";
-const INPUT: &str =
+pub(super) const CREATE: &str = "/new-order";
+pub(super) const INPUT: &str =
     r#"{"identifiers":[{"type":"dns","value":"*.leaf.test"},{"type":"dns","value":"leaf.test"}]}"#;
 pub(super) const ORDER: &str = "/order/%41?o=%2f&o=%2F";
 pub(super) const FINALIZE: &str = "/finalize/%61?ref=%2F";
@@ -154,6 +154,19 @@ pub(super) fn both(
     requests: usize,
     case: impl Fn(&Peer, &Bound<'_>, &OrderSnapshot),
 ) {
+    let effects: &[usize] = if *start == OrderStatus::Processing {
+        &[3, 5, 6]
+    } else {
+        &[3, 5]
+    };
+    with_account(requests, effects, |p, account| {
+        let order = p.create(account, start);
+        assert_eq!(order.status(), start);
+        case(p, account, &order);
+    });
+}
+
+pub(super) fn with_account(requests: usize, effects: &[usize], case: impl Fn(&Peer, &Bound<'_>)) {
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         let (p, registry, claim) = Peer::new(version);
         let origin = p.server.origin();
@@ -193,10 +206,7 @@ pub(super) fn both(
             )
             .unwrap();
         let account = Account::new(&identity, confirmed);
-        let processing = *start == OrderStatus::Processing;
-        let order = p.create(&account, start);
-        assert_eq!(order.status(), start);
-        case(&p, &account, &order);
+        case(&p, &account);
         p.log.lock().unwrap().check_totals(requests);
         p.server.wait_done(requests, WAIT).unwrap();
         let seen = p.server.shutdown().unwrap();
@@ -205,14 +215,11 @@ pub(super) fn both(
             (requests, requests, requests)
         );
         assert_eq!(seen.exhausted, 0);
-        assert_eq!(seen.effects, if processing { 3 } else { 2 });
+        assert_eq!(seen.effects, effects.len());
         for event in seen.events {
             assert_eq!(event.tls, Some(version));
             assert!(event.request && event.sni_present && event.resumed == Some(false));
-            assert_eq!(
-                event.effect,
-                matches!(event.id, 3 | 5) || (processing && event.id == 6)
-            );
+            assert_eq!(event.effect, effects.contains(&event.id));
             assert_eq!(event.outcome, Outcome::ClientClosed);
         }
     }
@@ -418,6 +425,7 @@ impl Peer {
             .unwrap();
         self.enqueue(match path {
             CREATE | FINALIZE => step.effect(),
+            "/challenge/apex" if input == "{}" => step.effect(),
             CERTIFICATE => step.expect_header("accept", PEM.as_bytes()).unwrap(),
             _ => step,
         });
@@ -441,7 +449,7 @@ impl Peer {
         )
     }
 
-    fn create(&self, account: &Bound<'_>, start: &OrderStatus) -> OrderSnapshot {
+    pub(super) fn create(&self, account: &Bound<'_>, start: &OrderStatus) -> OrderSnapshot {
         self.nonce("Ag");
         let (status, grant) = match start {
             OrderStatus::Pending => ("pending", "BA"),

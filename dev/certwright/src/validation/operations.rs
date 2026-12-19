@@ -28,8 +28,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// # Errors
     ///
     /// Rejects stale or foreign parents, a different identifier, non-200 or malformed data,
-    /// and pending authorizations without a unique usable DNS-01 choice. Network and
-    /// journal failures retain the evidence of this read.
+    /// and pending authorizations without a unique usable DNS-01 choice. If routing denies
+    /// a selected challenge, the attempt still carries its checked authorization. A terminal
+    /// failure blocks triggers for the entire order. Reconcile unknown or malformed
+    /// observations with an independent authorization read.
     pub async fn read_authorization<S: Signer, G: Registry>(
         &self,
         op: &OperationContext<'_>,
@@ -55,6 +57,27 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         if reply.head.status() != 200 {
             return Err(FailureKind::InvalidResponse);
         }
+        let result = self.checked_authorization(plan, reference, reply);
+        if matches!(
+            result,
+            Err(FailureKind::InvalidResponse
+                | FailureKind::Unsupported
+                | FailureKind::BindingMismatch)
+        ) {
+            self.validations.suspend(
+                plan.guard.as_ref().ok_or(FailureKind::BindingMismatch)?,
+                reference,
+            )?;
+        }
+        result
+    }
+
+    fn checked_authorization(
+        &self,
+        plan: &IssuePlan,
+        reference: &AuthorizationRef,
+        reply: Representation<'_>,
+    ) -> Result<Decoded<AuthorizationSnapshot>, FailureKind> {
         let mut document = wire::authorization(reply.body, &self.limits)?;
         let intent = reference.order().reference().intent();
         if !intent.names().contains(&document.name)
@@ -68,9 +91,6 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         }
         let choice = if document.status == "pending" {
             let selected = wire::select(&document)?;
-            self.routing
-                .authorize(Purpose::ReadChallenge, &selected.url, &self.limits)
-                .map_err(|_| FailureKind::PolicyDenied)?;
             let url = selected.url.clone();
             let index = document
                 .challenges
@@ -117,6 +137,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             reference,
             &observed,
         )?;
+        // A direct route is a separate permission. Retain the checked
+        // authorization and enforce a terminal failure even on route denial.
+        if let Some((details, _)) = &selected {
+            self.routing
+                .authorize(Purpose::ReadChallenge, details.url(), &self.limits)
+                .map_err(|_| FailureKind::PolicyDenied)?;
+        }
         let selected = selected.map(|(details, token)| ChallengeRef {
             parent: reference.clone(),
             facts: Arc::clone(&observed),

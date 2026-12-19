@@ -45,7 +45,8 @@ impl Dns01Material {
 
     /// Approve one logical acknowledgment after independently confirming propagation.
     /// Supply the exact owner and TXT value that the application observed. This check is
-    /// local and performs no DNS lookup. Reobserve after an interruption or a binding change.
+    /// local and performs no DNS lookup. Reobserve after an interruption, a binding change
+    /// or a shorter validation window on any required authorization.
     ///
     /// # Errors
     ///

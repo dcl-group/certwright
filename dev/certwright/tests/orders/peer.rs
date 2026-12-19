@@ -407,6 +407,10 @@ impl Peer {
         assert!(log.conflict.replace(selection).is_none());
     }
 
+    pub(super) fn expect_sibling_expiry(&self, expiry: SystemTime) {
+        self.log.lock().unwrap().sibling_expiry = Some(expiry);
+    }
+
     pub(super) fn expect_collection(&self, budget: certwright::CollectionBudget) {
         self.log.lock().unwrap().collection = Some(budget);
     }

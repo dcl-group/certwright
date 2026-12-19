@@ -88,7 +88,16 @@ pending sibling can proceed independently. A terminal failed member, including a
 challenge, withdraws every outstanding propagation decision for orders requiring that member on this
 account. This includes decisions made before a sibling was first read. Keep distinct orders without
 that member usable. Preserve the terminal fact through subsequent reads and reconcile the original
-order. Never use an expired sibling to extend a validation window.
+order. Keep a checked terminal failure even when routing policy denies the selected challenge URL.
+The caller can inspect the authorization on the failed attempt. No live challenge reference is
+returned in that case.
+
+Use the earliest known order or required authorization expiry. A pending observation that omits an
+earlier bound cannot remove it. Invalidate outstanding propagation decisions whose window shrinks.
+If the new bound is still in the future, derive material again and require a new propagation
+decision. An unknown authorization status, unknown selected challenge status or malformed
+authorization pauses triggers until a successful authorization refresh. This refresh never restores
+the old approval. See the [window decision](16-decisions.md#1620-dns-approval-windows).
 
 | Authorization                           | Action                                                                               |
 | --------------------------------------- | ------------------------------------------------------------------------------------ |

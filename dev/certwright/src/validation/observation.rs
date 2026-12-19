@@ -158,6 +158,16 @@ impl AuthorizationObservation {
             }))
     }
 
+    // Unknown resource states require a fresh authorization (design §§3.2 and 7.2).
+    pub(crate) fn suspends_issuance(&self) -> bool {
+        matches!(self.status, AuthorizationStatus::Unknown(_))
+            || (self.status == AuthorizationStatus::Pending
+                && self.challenges.iter().any(|challenge| {
+                    challenge.challenge_type() == "dns-01"
+                        && matches!(challenge.status(), ChallengeStatus::Unknown(_))
+                }))
+    }
+
     /// Original order creation, distinct from the current authorization read.
     #[must_use]
     pub const fn creation(&self) -> ObservationId {

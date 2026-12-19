@@ -1,6 +1,8 @@
 //! Authorization commits and challenge exclusivity in one isolated account.
 //! Design §§7.2, 7.3 and 10.3. Never persist an approval or token.
 
+use std::time::SystemTime;
+
 use crate::{
     AttemptId, AuthorizationRef, AuthorizationStatus, ChallengeRef, ChallengeStatus, FailureKind,
     Issuance, ObservationId, OrderObservation, Target,
@@ -21,6 +23,19 @@ struct Authorization {
     pending: Option<Target>,
     valid: bool,
     terminal: bool,
+    suspended: bool,
+    expires: Option<SystemTime>,
+}
+
+impl Authorization {
+    fn blocks(&self, plan: &Plan) -> bool {
+        // The plan's deadline must include every known sibling cutoff.
+        self.terminal
+            || self.suspended
+            || self
+                .expires
+                .is_some_and(|end| plan.expires_at().is_none_or(|cutoff| cutoff > end))
+    }
 }
 
 impl Validation {
@@ -31,10 +46,14 @@ impl Validation {
             pending: None,
             valid: false,
             terminal: false,
+            suspended: false,
+            expires: None,
         };
         if let Some(row) = self.observed.iter_mut().find(|row| row.url == fresh.url) {
             *row = Authorization {
                 terminal: row.terminal,
+                suspended: row.suspended,
+                expires: row.expires,
                 ..fresh
             };
         } else {
@@ -68,22 +87,22 @@ impl Validation {
 
     // RFC 8555 §7.1.6 and design §7.2. A terminal sibling rules out
     // validation work, while reconciliation reads stay independent.
-    fn trigger(&self, challenge: &ChallengeRef) -> Result<(), FailureKind> {
+    fn trigger(&self, plan: &Plan, challenge: &ChallengeRef) -> Result<(), FailureKind> {
         self.selected(challenge)?;
         let order = challenge.authorization().order();
         if self
             .observed
             .iter()
-            .any(|row| row.terminal && order.details().authorizations().contains(&row.url))
+            .any(|row| row.blocks(plan) && order.details().authorizations().contains(&row.url))
         {
             return Err(FailureKind::BindingMismatch);
         }
         Ok(())
     }
 
-    fn ready(&self, order: &OrderObservation) -> Result<(), FailureKind> {
+    fn ready(&self, plan: &Plan, order: &OrderObservation) -> Result<(), FailureKind> {
         if self.observed.iter().any(|row| {
-            (!row.valid || row.terminal) && order.details().authorizations().contains(&row.url)
+            (!row.valid || row.blocks(plan)) && order.details().authorizations().contains(&row.url)
         }) {
             return Err(FailureKind::PolicyDenied);
         }
@@ -95,7 +114,7 @@ impl Validation {
             Some(Issuance::ReadAuthorization(reference)) => self.begin(plan, reference),
             Some(Issuance::ReadChallenge(reference)) => self.selected(reference),
             Some(Issuance::Acknowledge(proof)) => {
-                self.trigger(proof.challenge())?;
+                self.trigger(plan, proof.challenge())?;
                 if let Some((_, owner)) = self
                     .triggers
                     .iter()
@@ -119,7 +138,7 @@ impl Validation {
                 ));
                 Ok(())
             }
-            Some(Issuance::Finalize { order, .. }) => self.ready(order.observation()),
+            Some(Issuance::Finalize { order, .. }) => self.ready(plan, order.observation()),
             _ => Ok(()),
         }
     }
@@ -128,7 +147,7 @@ impl Validation {
         match plan.issuance() {
             Some(Issuance::ReadChallenge(reference)) => self.selected(reference),
             Some(Issuance::Acknowledge(proof)) => {
-                self.trigger(proof.challenge())?;
+                self.trigger(plan, proof.challenge())?;
                 if self.triggers.iter().any(|(target, owner)| {
                     target == plan.target() && owner.attempt == plan.attempt() && !owner.recorded
                 }) {
@@ -137,7 +156,7 @@ impl Validation {
                     Err(FailureKind::PolicyDenied)
                 }
             }
-            Some(Issuance::Finalize { order, .. }) => self.ready(order.observation()),
+            Some(Issuance::Finalize { order, .. }) => self.ready(plan, order.observation()),
             _ => Ok(()),
         }
     }
@@ -165,6 +184,8 @@ impl Validation {
             row.terminal |= facts.stops_issuance();
             if row.read == facts.observed_by() {
                 row.valid = facts.status() == &AuthorizationStatus::Valid;
+                row.suspended = facts.suspends_issuance();
+                row.expires = facts.expires().or(row.expires);
             }
             if row.read == facts.observed_by() && facts.status() == &AuthorizationStatus::Pending {
                 row.pending = facts
@@ -175,12 +196,17 @@ impl Validation {
                     })
                     .map(|c| c.url().clone());
             }
-        }
-        if attempt
-            .issuance
-            .challenge()
-            .is_some_and(|fact| fact.details().status() == &ChallengeStatus::Invalid)
+        } else if let Some(Issuance::ReadAuthorization(reference)) = settlement.plan().issuance()
+            && attempt.status == Some(200)
+            && attempt.stage == crate::Stage::BodyComplete
+            && let Some(row) = self
+                .observed
+                .iter_mut()
+                .find(|row| row.url == *reference.url() && row.read.attempt() == attempt.id)
         {
+            row.suspended = true;
+        }
+        if let Some(challenge) = attempt.issuance.challenge() {
             let parent = match settlement.plan().issuance() {
                 Some(Issuance::ReadChallenge(reference)) => Some(reference.authorization()),
                 Some(Issuance::Acknowledge(proof)) => Some(proof.challenge().authorization()),
@@ -192,7 +218,9 @@ impl Validation {
                     .iter_mut()
                     .find(|row| &row.url == parent.url())
             {
-                row.terminal = true;
+                row.terminal |= challenge.details().status() == &ChallengeStatus::Invalid;
+                row.suspended |= row.read == challenge.authorization()
+                    && matches!(challenge.details().status(), ChallengeStatus::Unknown(_));
             }
         }
         // An independent host can reconcile with both reads plus evidence that excludes a

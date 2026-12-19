@@ -33,16 +33,35 @@ struct Entry {
     authorization: Arc<()>,
     challenge: Arc<()>,
     state: State,
-    // A normal refresh may change this member's own selection. Only a
-    // terminal failure withdraws issuance for every order requiring this URL.
-    eligible: Option<Arc<()>>,
+    // None is terminal. A temporary stop may be lifted by an independent read.
+    eligible: Option<TriggerWindow>,
     expires: Option<SystemTime>,
+}
+
+// All live decisions for this member share one marker. Keep only the latest
+// cutoff they might use. A shorter observation invalidates the whole group.
+#[derive(Default)]
+struct TriggerWindow {
+    marker: Arc<()>,
+    through: Option<SystemTime>,
+}
+
+impl TriggerWindow {
+    fn protect(&mut self, until: SystemTime) -> Weak<()> {
+        self.through = Some(if Arc::weak_count(&self.marker) == 0 {
+            until
+        } else {
+            self.through.map_or(until, |prior| prior.max(until))
+        });
+        Arc::downgrade(&self.marker)
+    }
 }
 
 enum State {
     // An order may arrive ready before any local authorization read.
     Unseen,
     Ineligible,
+    Suspended,
     Valid(SystemTime),
 }
 
@@ -70,7 +89,7 @@ fn entry<'a>(
         authorization: Arc::new(()),
         challenge: Arc::new(()),
         state: State::Unseen,
-        eligible: Some(Arc::new(())),
+        eligible: Some(TriggerWindow::default()),
         expires: None,
     });
     rows.last_mut().ok_or(FailureKind::Observer)
@@ -106,7 +125,7 @@ impl ValidationBook {
             }
             match row.state {
                 State::Unseen => {}
-                State::Ineligible => return Err(FailureKind::PolicyDenied),
+                State::Ineligible | State::Suspended => return Err(FailureKind::PolicyDenied),
                 State::Valid(end) => expires = earlier(expires, Some(end)),
             }
             epochs.push(Arc::downgrade(&row.authorization));
@@ -128,7 +147,9 @@ impl ValidationBook {
         }
         let mut rows = self.entries()?;
         let row = entry(&mut rows, order, reference.url())?;
-        row.state = State::Ineligible;
+        if !matches!(row.state, State::Suspended) {
+            row.state = State::Ineligible;
+        }
         row.authorization = Arc::new(());
         row.challenge = Arc::new(());
         let guard = reference
@@ -155,9 +176,13 @@ impl ValidationBook {
             return Err(FailureKind::BindingMismatch);
         }
         row.name = Some(facts.name().clone());
-        row.expires = facts.expires();
-        if facts.status() == &AuthorizationStatus::Valid {
+        row.expiration(facts.expires());
+        if facts.suspends_issuance() {
+            row.suspend();
+        } else if facts.status() == &AuthorizationStatus::Valid {
             row.state = State::Valid(facts.expires().ok_or(FailureKind::InvalidResponse)?);
+        } else {
+            row.state = State::Ineligible;
         }
         if row.eligible.is_none() {
             // Retain the observation for diagnosis, with no live permission.
@@ -167,6 +192,18 @@ impl ValidationBook {
             Arc::downgrade(&row.authorization),
             Arc::downgrade(&row.challenge),
         ))
+    }
+
+    pub(super) fn suspend(
+        &self,
+        guard: &Guard,
+        reference: &AuthorizationRef,
+    ) -> Result<(), FailureKind> {
+        let mut rows = self.entries()?;
+        if guard.live() {
+            entry(&mut rows, reference.order(), reference.url())?.suspend();
+        }
+        Ok(())
     }
 
     pub(crate) fn direct(
@@ -184,6 +221,9 @@ impl ValidationBook {
         if !live {
             return Err(FailureKind::BindingMismatch);
         }
+        if details.is_some_and(|item| matches!(item.status(), ChallengeStatus::Unknown(_))) {
+            row.suspend();
+        }
         row.challenge = Arc::new(());
         if row.eligible.is_none() {
             return Ok(Weak::new());
@@ -193,6 +233,25 @@ impl ValidationBook {
 }
 
 impl Entry {
+    fn suspend(&mut self) {
+        self.state = State::Suspended;
+        if let Some(window) = &mut self.eligible {
+            *window = TriggerWindow::default();
+        }
+    }
+
+    fn expiration(&mut self, expires: Option<SystemTime>) {
+        // A missing optional field never removes an existing bound (design §7.2).
+        if let Some(end) = expires {
+            self.expires = Some(end);
+            if let Some(window) = &mut self.eligible
+                && window.through.is_some_and(|prior| end < prior)
+            {
+                *window = TriggerWindow::default();
+            }
+        }
+    }
+
     fn stop(&mut self) {
         self.eligible = None;
         self.authorization = Arc::new(());
@@ -228,11 +287,24 @@ impl ChallengeRef {
         ];
         if let Some(book) = trigger {
             let mut rows = book.entries()?;
-            for url in order.details().authorizations() {
+            let members = order.details().authorizations();
+            dependencies
+                .try_reserve_exact(members.len())
+                .map_err(|_| FailureKind::BudgetExhausted)?;
+            for url in members {
                 let row = entry(&mut rows, order, url)?;
-                let eligible = row.eligible.as_ref().ok_or(FailureKind::BindingMismatch)?;
-                dependencies.push(Arc::downgrade(eligible));
+                if row.eligible.is_none() || matches!(row.state, State::Suspended) {
+                    return Err(FailureKind::BindingMismatch);
+                }
                 cutoff = earlier(cutoff, row.expires);
+            }
+            // RFC 8555 §7.1.3 requires expires on pending orders. Enroll each
+            // member for exactly the common cutoff under the same lock.
+            let until = cutoff.ok_or(FailureKind::BindingMismatch)?;
+            for url in members {
+                let row = entry(&mut rows, order, url)?;
+                let window = row.eligible.as_mut().ok_or(FailureKind::BindingMismatch)?;
+                dependencies.push(window.protect(until));
             }
         }
         Ok((self.parent.view.guard.restricted(dependencies), cutoff))

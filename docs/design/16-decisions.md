@@ -464,3 +464,20 @@ facts. Joining by operation and comparing adjacent revisions takes bounded tempo
 proportional to the recorded attempts. The v1 representation remains unchanged. When the original
 grants or parent associations are missing, retain the evidence for reconciliation and refuse further
 spending.
+
+## 16.20 DNS approval windows
+
+[Authorization decisions](07-orders-dns01.md#72-state-transitions) use a shared marker per account
+claim and required authorization URL. Register a pending order's common expiry under the same lock
+that reads those markers. Record the latest deadline covered by outstanding decisions on each
+member. A newly observed earlier deadline withdraws the group, including an operation waiting for a
+signature, nonce or exchange slot. Ordinary refreshes outside the covered window leave independent
+pending challenges usable. Keep finalization subject to its own stricter authorization checks.
+
+Checking time only when a trigger starts misses expiry learned during the operation. Invalidating
+every sibling on every refresh would disrupt independent challenges even when no bound changes. A
+separate list of every outstanding application approval could grow without a fixed bound. The group
+marker uses constant space per member. It can conservatively withdraw a shorter approval when
+another order shares the member. Recompute the material, confirm propagation and decide again if
+time remains. Never repeat an uncertain trigger. Observers across processes must compare the current
+set, terminal facts and stored deadlines at admission and dispatch. No marker is serialized.

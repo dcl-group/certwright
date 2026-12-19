@@ -254,7 +254,9 @@
 - Aligned the error reported for a usable badNonce replacement without enough HTTP credit. Keep
   definitive rejection evidence and never allocate an unfunded retry.
 - Withdraw DNS-01 approvals for the whole affected order when any required authorization or selected
-  challenge has a terminal failure. Keep separate reconciliation reads available.
+  challenge has a terminal failure, including when a direct route is denied. Keep separate
+  reconciliation reads available. Suspend triggers on unknown states and require renewed approval
+  when a sibling shortens the validation window.
 - Retain the embedded order problem on the observing attempt when cancellation or a competing read
   prevents delivery. Keep it separate from an HTTP rejection.
 - Reject an empty or reversed order validity interval before evaluating identity conflicts. Preserve

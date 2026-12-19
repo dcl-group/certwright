@@ -52,6 +52,7 @@ type HeadAction = Box<dyn FnOnce() -> AdapterResult<()> + Send>;
 pub(super) struct Log {
     facts: Vec<Fact>,
     pub(super) collection: Option<CollectionBudget>,
+    pub(super) sibling_expiry: Option<std::time::SystemTime>,
     pub(super) stop_at_order_commit: Option<Arc<super::peer::Stop>>,
     pub(super) conflict: Option<ObservationId>,
     pub(super) budget: Option<AdapterResult<certwright::BudgetStatus>>,
@@ -192,7 +193,7 @@ fn check_search(plan: &Plan) {
 }
 
 // Design §§5.5 and 7.4. The parent owns the exact leaf and DER. Nonce children have no pin.
-fn check_plan(plan: &Plan) {
+fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
     match plan.purpose() {
         Purpose::NewNonce => {
             assert!(plan.issuance().is_none() && plan.binding().is_none());
@@ -249,6 +250,7 @@ fn check_plan(plan: &Plan) {
                     .expires()
                     .into_iter()
                     .chain(auth.expires())
+                    .chain(sibling_expiry)
                     .min()
             );
             assert!(plan.binding().is_none());
@@ -322,7 +324,7 @@ impl Observer for Journal {
 
     async fn admit<'a>(&self, request: AdmissionRequest<'a>) -> AdapterResult<Admission<'a>> {
         let plan = request.plan();
-        check_plan(plan);
+        check_plan(plan, self.log.lock().unwrap().sibling_expiry);
         check_collection(plan, self.log.lock().unwrap().collection);
         let id = plan.attempt();
         let purpose = plan.purpose();
@@ -337,7 +339,7 @@ impl Observer for Journal {
 
     async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
         let plan = request.plan();
-        check_plan(plan);
+        check_plan(plan, self.log.lock().unwrap().sibling_expiry);
         check_collection(plan, self.log.lock().unwrap().collection);
         let id = plan.attempt();
         assert_eq!(
