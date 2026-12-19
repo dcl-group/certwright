@@ -51,6 +51,22 @@ struct Reservation {
     checked: Option<Duration>,
 }
 
+/// Local time bounds only. No nonce or pool reference crosses the observer boundary.
+#[derive(Clone, Copy)]
+pub(crate) struct Freshness {
+    checked: Duration,
+    remaining: Duration,
+}
+
+impl Freshness {
+    pub(crate) fn check(self, now: Duration) -> Result<(), FailureKind> {
+        match now.checked_sub(self.checked) {
+            Some(elapsed) if elapsed < self.remaining => Ok(()),
+            _ => Err(FailureKind::InvalidResponse),
+        }
+    }
+}
+
 impl Pool {
     pub(crate) fn new(limits: &Limits) -> Self {
         Self {
@@ -271,6 +287,13 @@ impl Session<'_> {
 
     /// Recheck before signing and again before dispatch. Neither operation holds the mutex.
     pub(crate) fn current(&self, now: Duration) -> Result<&[u8], FailureKind> {
+        self.freshness(now)?;
+        let value = self.held.last().ok_or(FailureKind::Observer)?;
+        Ok(&value.0)
+    }
+
+    /// Retain the remaining lifetime, relative to this check to avoid clock addition overflow.
+    pub(crate) fn freshness(&self, now: Duration) -> Result<Freshness, FailureKind> {
         let mut state = self.pool.lock()?;
         state.check(self.revision)?;
         if !matches!(self.phase, Phase::Reserved) {
@@ -283,9 +306,14 @@ impl Session<'_> {
         if now < previous || !self.pool.fresh(active.received, latest) {
             return Err(FailureKind::InvalidResponse);
         }
+        let age = now
+            .checked_sub(active.received)
+            .ok_or(FailureKind::InvalidResponse)?;
         active.checked = Some(now);
-        let value = self.held.last().ok_or(FailureKind::Observer)?;
-        Ok(&value.0)
+        Ok(Freshness {
+            checked: now,
+            remaining: self.pool.lifetime.saturating_sub(age),
+        })
     }
 
     /// Called only after a fully validated, successful response. An obsolete or repeated

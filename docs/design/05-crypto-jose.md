@@ -71,11 +71,21 @@ only fresh values from successful, fully consumed and validated exchanges in tha
 unauthenticated ARI, errors, incomplete bodies and invalid framing. A fresh acquisition goes
 directly to its admitted parent. Atomically check out the newest unexpired value, evict the oldest
 at either [pool limit](04-transport.md#43-bounds) and expire by monotonic age. This local policy
-makes no assumption about server TTL. Within a client track active checkouts across all its account
-partitions for the same CA and consumed values for the duration of each operation. Reject duplicate
-checkout. Separate clients never share the pool. Independent processes cannot detect every
-duplicated server value and must still handle badNonce. Discard abandoned, consumed or uncertain
-values. Reset on restart or scope change.
+makes no assumption about server TTL.
+
+Apply the same half-open age interval from first receipt to every use, including direct acquisitions
+and error replacements. Check it before signing, after waiting for a slot, inside the journal debit
+decision and immediately before the transport handoff. Carry only local time bounds into the
+decision. A stale input nonce yields `InvalidResponse` and cannot authorize a refill. If the debit
+already committed, retain its charge and settle the no-handoff evidence. Expiration after handoff
+does not interrupt delivery or invalidate a confirmed response. Limiting age only at checkout would
+allow a blocked signer or observer to extend the configured lifetime.
+
+Within a client track active checkouts across all its account partitions for the same CA and
+consumed values for the duration of each operation. Reject duplicate checkout. Separate clients
+never share the pool. Independent processes cannot detect every duplicated server value and must
+still handle badNonce. Discard abandoned, consumed or uncertain values. Reset on restart or scope
+change.
 
 [RFC 8555 §6.5](https://www.rfc-editor.org/rfc/rfc8555#section-6.5) recommends retrying a badNonce
 rejection and requires the error response nonce for that retry. In this profile, only a complete

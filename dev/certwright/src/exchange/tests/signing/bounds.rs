@@ -51,3 +51,80 @@ fn the_smaller_signed_response_grant_controls_reads_delivery_and_cache_insertion
         }
     }
 }
+
+#[test]
+fn nonce_age_still_bounds_the_debit_decision_and_transport_handoff() {
+    // Design §5.2. The credential lifetime can be much shorter than the operation,
+    // permit or commit. Neither a pending observer nor a retry resets the age.
+    use super::{Access, OPERATION, SECOND, StopAt, drive, registration};
+    use crate::{Purpose, ReleaseKind};
+    use std::pin::pin;
+
+    for retry in [false, true] {
+        for cut in [StopAt::BeforeRecord, StopAt::AfterRecord] {
+            for seconds in 1..=3 {
+                let mut replies = vec![Reply::head(200, Some("AA"))];
+                if retry {
+                    replies.push(Reply::rejection("AA", Some("AQ")));
+                }
+                replies.push(Reply::success(if retry { "AQ" } else { "AA" }, None));
+                let h = setup(
+                    Log {
+                        pause_dispatch: Some((Purpose::NewAccount, cut)),
+                        pause_in_retry: retry,
+                        nonce_lifetime: Some(SECOND * 2),
+                        permit_lifetime: Some(OPERATION),
+                        commit_timeout: Some(SECOND * 5),
+                        ..Log::default()
+                    },
+                    replies,
+                );
+                let mut work = pin!(h.submit(
+                    1,
+                    4,
+                    Access::Register {
+                        external: None,
+                        encode: &registration,
+                    }
+                ));
+                assert!(super::super::poll(work.as_mut()).is_pending());
+                let prior = usize::from(retry);
+                assert_eq!(h.log.count(Mark::Write), prior);
+                h.log.control.advance_to(Duration::from_secs(seconds));
+                h.log.control.release();
+                let result = drive(work);
+                if seconds < 2 {
+                    result.unwrap();
+                    assert_eq!(h.log.count(Mark::Write), prior + 1);
+                    continue;
+                }
+                let failure = result.unwrap_err();
+                assert_eq!(failure.kind, FailureKind::InvalidResponse);
+                assert_eq!(
+                    failure.effect,
+                    if retry {
+                        Certainty::Rejected
+                    } else {
+                        Certainty::Unsent
+                    }
+                );
+                let debited = cut == StopAt::AfterRecord;
+                let last = failure.evidence.decisive_attempt().unwrap();
+                assert_eq!(last.effect, Certainty::Unsent);
+                assert_eq!(last.settled, debited);
+                assert!(!last.handed_off());
+                let release = if debited {
+                    ReleaseKind::Settled
+                } else {
+                    ReleaseKind::Fenced
+                };
+                assert_eq!(last.pin.as_ref().unwrap().released, Some(release));
+                let charges = prior + 1 + usize::from(debited);
+                assert_eq!(h.log.count(Mark::Debit), charges);
+                assert_eq!(h.log.count(Mark::Settle), charges);
+                assert_eq!(h.log.count(Mark::Write), prior);
+                assert_eq!(h.log.count(Mark::Sign), prior + 1);
+            }
+        }
+    }
+}

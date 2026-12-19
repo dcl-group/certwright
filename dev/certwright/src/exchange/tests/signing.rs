@@ -77,6 +77,9 @@ struct Log {
     repeat_id: bool,
     signer_delay: Duration,
     permit_lifetime: Option<Duration>,
+    nonce_lifetime: Option<Duration>,
+    commit_timeout: Option<Duration>,
+    pause_in_retry: bool,
     control: Arc<Control>,
     public: AtomicUsize,
     capability: AtomicUsize,
@@ -219,6 +222,8 @@ fn scenario<O: crate::Observer>(
             .unwrap()
             .with_concurrency(1)
             .unwrap()
+            .with_nonce_lifetime(log.nonce_lifetime.unwrap_or(Duration::from_secs(300)))
+            .unwrap()
             .with_body_bytes(log.response_budget.map_or(1_048_576, |(cap, _)| cap))
             .unwrap(),
         RoutingPolicy::new(scope),
@@ -245,7 +250,7 @@ impl<O: crate::Observer> Scenario<O> {
             deadline: self.client.deadline_after(OPERATION).unwrap(),
             cancellation: self.log.control.as_ref(),
             attempt_limit: credit,
-            commit_timeout: SECOND,
+            commit_timeout: self.log.commit_timeout.unwrap_or(SECOND),
         };
         let (target, purpose, effect) = match &access {
             Access::Register { .. } => (

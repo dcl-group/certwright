@@ -56,6 +56,7 @@ struct Attempt {
     witness: Option<ExclusionWitness>,
     release: Option<ReleaseProof>,
     nonce: Option<(crate::nonce::Nonce, Duration)>,
+    input_nonce: Option<crate::nonce::Freshness>,
     replacement_reserved: bool,
     body_read_started: bool,
     fence_failed: bool,
@@ -69,6 +70,7 @@ impl Attempt {
             witness: None,
             release: None,
             nonce: None,
+            input_nonce: None,
             replacement_reserved: false,
             body_read_started: false,
             fence_failed: false,
@@ -353,6 +355,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         let summary = &mut attempt.summary;
         let request = DispatchRequest {
             witness: attempt.witness.as_ref(),
+            input_nonce: attempt.input_nonce,
             permit,
             stop: self.op.cancellation,
             live,
@@ -500,6 +503,9 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 }
                 client.time.check(deadline, self.op.cancellation)?;
                 request.check_endpoints()?;
+                if let Some(validity) = attempt.input_nonce {
+                    validity.check(client.time.clock().now())?;
+                }
                 attempt.summary.stage = Stage::PossibleWrite;
                 client
                     .transport

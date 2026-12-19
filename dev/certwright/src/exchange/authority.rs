@@ -489,6 +489,7 @@ pub struct DispatchRequest<'a> {
     pub(super) stop: &'a dyn CancelSignal,
     pub(super) live: &'a Arc<()>,
     pub(super) witness: Option<&'a ExclusionWitness>,
+    pub(super) input_nonce: Option<crate::nonce::Freshness>,
 }
 
 redacted!(DispatchRequest<'_>);
@@ -510,7 +511,8 @@ impl DispatchRequest<'_> {
     /// Decide whether to debit after revalidating policy, credit and the stored admission.
     ///
     /// Call this inside the transaction, before recording the debit. The decision checks
-    /// cancellation and expiration, then narrows the allowance to the plan's ceiling. A zero
+    /// cancellation, permit expiration and signed nonce age before narrowing the allowance
+    /// to the plan's ceiling. A zero
     /// grant for a request expecting a body yields an unsent budget refusal. Commit the chosen
     /// branch before returning it, even if cancellation arrives after the decision.
     #[must_use]
@@ -540,6 +542,14 @@ impl DispatchRequest<'_> {
                 error
             };
             return Dispatch::unsent(plan, reason);
+        }
+        if let Some(validity) = self.input_nonce {
+            let Ok(now) = time.now_in(plan.deadline()) else {
+                return Dispatch::unsent(plan, FailureKind::PolicyDenied);
+            };
+            if let Err(reason) = validity.check(now) {
+                return Dispatch::unsent(plan, reason);
+            }
         }
         if limit == 0 && plan.body_limit != 0 {
             return self.exhausted();

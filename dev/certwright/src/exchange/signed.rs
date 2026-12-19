@@ -200,15 +200,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         let ready = self
             .recheck(exchange, attempt, state, &permit)
             .await
-            .and_then(|()| {
-                state
-                    .session
-                    .current(self.client.time.clock().now())
-                    .map(|_| ())
-            });
-        if let Err(reason) = ready {
-            drop(slot);
-            return Err(exchange.close(attempt, reason).await);
+            .and_then(|()| state.session.freshness(self.client.time.clock().now()));
+        match ready {
+            Ok(validity) => attempt.input_nonce = Some(validity),
+            Err(reason) => {
+                drop(slot);
+                return Err(exchange.close(attempt, reason).await);
+            }
         }
         let retry = (self.durability == Durability::Durable && ordinal < MAX_POSTS)
             .then_some(&mut state.session);

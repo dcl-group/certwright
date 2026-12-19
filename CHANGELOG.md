@@ -160,3 +160,5 @@
   responses.
 - Made the mock spend the nonce of a complete signed request independently of where surplus input
   appears in the read sequence.
+- Enforced the input nonce lifetime at the journal debit and immediately before handing off a signed
+  request. A late acknowledgment cannot restart the lifetime.

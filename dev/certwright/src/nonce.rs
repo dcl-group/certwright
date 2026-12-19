@@ -14,7 +14,7 @@ mod cache_control;
 mod pool;
 
 pub(crate) use cache_control::no_store;
-pub(crate) use pool::{Partition, Pool, Session};
+pub(crate) use pool::{Freshness, Partition, Pool, Session};
 
 /// A Replay-Nonce field observation (RFC 8555 §6.5.1), independent of freshness and use.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

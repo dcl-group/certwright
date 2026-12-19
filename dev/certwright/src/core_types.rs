@@ -442,7 +442,8 @@ impl Limits {
         self.exchange_timeout
     }
 
-    /// Maximum age of a cached nonce from its original receipt (design §5.2).
+    /// Maximum nonce age from original receipt through transport handoff (design §5.2).
+    /// The same limit applies to a direct acquisition, a checkout and a retry replacement.
     #[must_use]
     pub const fn nonce_lifetime(&self) -> Duration {
         self.nonce_lifetime

@@ -72,7 +72,9 @@ impl Observer for Journal {
 
     async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
         let purpose = request.plan().purpose();
-        if self.0.pause_dispatch == Some((purpose, super::StopAt::BeforeRecord)) {
+        let pause =
+            !self.0.pause_in_retry || matches!(request.plan().origin(), AttemptOrigin::RetryOf(_));
+        if pause && self.0.pause_dispatch == Some((purpose, super::StopAt::BeforeRecord)) {
             self.0.control.wait_for_release().await;
         }
         let binding = request.plan().binding();
@@ -86,7 +88,7 @@ impl Observer for Journal {
         let decision = request.record(grant);
         if matches!(decision, Dispatch::Recorded(_)) {
             self.0.note(Mark::Debit)?;
-            if self.0.pause_dispatch == Some((purpose, super::StopAt::AfterRecord)) {
+            if pause && self.0.pause_dispatch == Some((purpose, super::StopAt::AfterRecord)) {
                 self.0.control.wait_for_release().await;
             }
         }
