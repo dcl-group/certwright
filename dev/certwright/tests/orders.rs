@@ -29,6 +29,8 @@ mod pki;
 mod preflight;
 #[path = "orders/read.rs"]
 mod read;
+#[path = "orders/records.rs"]
+mod records;
 
 use peer::{ACCOUNT, Bound, EXPIRY, NEW_ORDER, PROFILE, Peer, Reply, both, cold, head, post};
 

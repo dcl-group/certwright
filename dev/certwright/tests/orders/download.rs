@@ -165,7 +165,7 @@ pub(super) fn primary(
     );
 }
 
-fn issued(p: &Peer, account: &Bound<'_>, key: &EcdsaKeyPair) -> OrderSnapshot {
+pub(super) fn issued(p: &Peer, account: &Bound<'_>, key: &EcdsaKeyPair) -> OrderSnapshot {
     let ready = p.created(account, "ready").ready().unwrap();
     let der = signed(key, NAMES);
     p.nonce("BA");

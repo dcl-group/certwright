@@ -234,6 +234,7 @@ pub struct ChallengeRef {
     pub(super) parent: AuthorizationRef,
     pub(super) facts: Arc<AuthorizationObservation>,
     pub(super) details: ChallengeDetails,
+    pub(super) observed_at: SystemTime,
     pub(super) token: Arc<Zeroizing<String>>,
     pub(super) authorization_epoch: Weak<()>,
     pub(super) challenge_epoch: Weak<()>,
@@ -258,6 +259,13 @@ impl ChallengeRef {
     #[must_use]
     pub const fn url(&self) -> &Target {
         self.details.url()
+    }
+
+    /// Time of the authorization head for the initial selection or of the latest
+    /// accepted direct response when this reference came from a challenge snapshot.
+    #[must_use]
+    pub const fn observed_at(&self) -> SystemTime {
+        self.observed_at
     }
 
     /// Most recent challenge data carried by this handle.

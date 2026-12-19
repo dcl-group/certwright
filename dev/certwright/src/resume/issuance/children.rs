@@ -37,7 +37,8 @@ redacted!(AuthorizationRecordFields<'_>);
 pub struct AuthorizationRecord {
     meta: Metadata,
     // Keep the shared order reference for current route checks when restoring a challenge.
-    order: OrderRecord,
+    pub(super) order: OrderRecord,
+    pub(super) observation: Option<crate::ObservationId>,
     url: Target,
     name: DnsName,
     status: Zeroizing<String>,
@@ -70,6 +71,7 @@ impl AuthorizationRecord {
         let record = Self {
             meta: Metadata::new(version, parent.version(), observed_at, routing)?,
             order: parent.clone(),
+            observation: None,
             url: url.clone(),
             name: fields.name.clone(),
             status: status(fields.status, limits)?,

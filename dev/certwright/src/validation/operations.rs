@@ -121,6 +121,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let selected = selected.map(|(details, token)| ChallengeRef {
             parent: reference.clone(),
             facts: Arc::clone(&observed),
+            observed_at: observed.observed_at(),
             details,
             token,
             authorization_epoch,
@@ -249,6 +250,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         journal.challenge = Some(Arc::clone(&facts));
         let challenge_epoch = self.validations.direct(reference, Some(&details))?;
         let reference = ChallengeRef {
+            observed_at: facts.observed_at(),
             details,
             challenge_epoch,
             ..reference.clone()

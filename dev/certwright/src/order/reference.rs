@@ -214,6 +214,18 @@ impl OrderReference {
         })
     }
 
+    // Compare the entire original binding even if both URLs or both attempt IDs match.
+    pub(crate) fn same_resource(&self, other: &Self) -> bool {
+        let left = self.intent();
+        let right = other.intent();
+        self.url() == other.url()
+            && super::same_account(left.account(), right.account())
+            && left.creation() == right.creation()
+            && left.operation() == right.operation()
+            && left.names() == right.names()
+            && left.requested_profile() == right.requested_profile()
+    }
+
     /// Previous fields to compare at the next read. Absent for a provisional Location.
     #[must_use]
     pub fn details(&self) -> Option<&super::OrderDetails> {

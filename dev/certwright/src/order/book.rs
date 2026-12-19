@@ -177,15 +177,7 @@ impl Table {
         });
         if let Some(index) = index {
             let row = self.entries.get_mut(index).ok_or(FailureKind::Observer)?;
-            let prior = row.known.intent();
-            if row.quarantined
-                || row.known.url() != reference.url()
-                || !same_account(prior.account(), intent.account())
-                || prior.creation() != intent.creation()
-                || prior.operation() != intent.operation()
-                || prior.names() != intent.names()
-                || prior.requested_profile() != intent.requested_profile()
-            {
+            if row.quarantined || !row.known.same_resource(reference) {
                 return Err(FailureKind::BindingMismatch);
             }
             return Ok(row);

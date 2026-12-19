@@ -129,6 +129,7 @@ mod cursor;
 pub use cursor::ListCursorRecord;
 mod decode;
 mod encode;
+mod observed;
 
 pub use children::{
     AuthorizationRecord, AuthorizationRecordFields, CertificateRecord, ChallengeRecord,
@@ -212,6 +213,8 @@ impl ProvisionalOrderRecord {
 #[derive(Clone)]
 pub struct OrderRecord {
     meta: Metadata,
+    // V1 stores the resource projection only. The caller authenticates the attempt join.
+    observation: Option<crate::ObservationId>,
     reference: OrderReference,
 }
 
@@ -236,6 +239,7 @@ impl OrderRecord {
         let record = Self {
             meta: Metadata::new(version, parent.version(), observed_at, routing)?,
             reference: reference.clone(),
+            observation: None,
         };
         record.recheck(routing, limits)?;
         record.measured(limits)
@@ -307,10 +311,7 @@ impl OrderRecord {
 fn check_account(parent: &AccountRecord, reference: &OrderReference) -> Result<(), ResumeError> {
     let trusted = parent.reference();
     let account = reference.intent().account();
-    if trusted.scope() != account.scope()
-        || trusted.claim() != account.claim()
-        || trusted.url() != account.url()
-    {
+    if !crate::order::same_account(trusted, account) {
         return Err(ResumeError::BindingMismatch);
     }
     Ok(())

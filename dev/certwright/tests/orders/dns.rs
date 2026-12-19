@@ -22,20 +22,20 @@ use super::{
 const OWNER: &str = "_acme-challenge.leaf.test";
 
 #[derive(Clone, Copy)]
-struct Choice {
+pub(super) struct Choice {
     authorization: &'static str,
     challenge: &'static str,
-    token: &'static str,
+    pub(super) token: &'static str,
     wildcard: bool,
 }
 
-const ORDINARY: Choice = Choice {
+pub(super) const ORDINARY: Choice = Choice {
     authorization: APEX,
     challenge: "/dns/%61?ref=%2F&ref=%2f",
     token: "private-apex-token_12345X",
     wildcard: false,
 };
-const STAR: Choice = Choice {
+pub(super) const STAR: Choice = Choice {
     authorization: WILDCARD,
     challenge: "/dns/%62?ref=%2f&ref=%2F",
     token: "private-wild-token_1234Z",
@@ -78,7 +78,7 @@ impl Choice {
 
     // RFC 8555 §§7.1.5, 8.2 and 8.4 (erratum 5732). An embedded error while processing
     // remains diagnostic. Only a separate authorization observation establishes success.
-    fn challenge_body(self, p: &Peer, status: &str) -> String {
+    pub(super) fn challenge_body(self, p: &Peer, status: &str) -> String {
         let url = p.url(self.challenge);
         let token = self.token;
         let extra = match status {
@@ -111,7 +111,7 @@ impl Choice {
         )
     }
 
-    fn observe(
+    pub(super) fn observe(
         self,
         p: &Peer,
         account: &Bound<'_>,
