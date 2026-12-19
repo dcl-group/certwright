@@ -161,10 +161,21 @@ an arbitrary saved order.
 | `list_cursor`       | Account       | `intent: id`, `next?: url`, `pages_left: u16`, `candidates_left: u16`, `pages: hash[]`, `candidates: hash[]`, `expires: time`, `incomplete: bool`                                                                                                                                       |
 | `collection`        | Certificate   | `issuance: id`, `expires: time`, `attempt_limit: u32`, `byte_limit: u64`, `path_limit: u16`, `targets: hash[]`, `edges: ref[]`, `pending: poll[]`, `artifacts: ref[]`, `ledger: id`, `ledger_revision: u64`. The record ID is the collection ID.                                        |
 
-A full account record always contains the observed status. A trusted pre-read `AccountReference` is
-a separate caller input. A provisional account location belongs only to its attempt. Save a complete
-order only after comparing its normalized identifiers with `expected_names`. On mismatch quarantine
-evidence separately. The resume record needs only one copy of the validated set.
+A full account record always contains the observed status. Use `AccountRecord::new` to project an
+observation and `encode` to produce the compact plaintext for protected storage. Omit an unusable
+listing. When a listing is present on restore, check it for the listing purpose. A provisional
+account location belongs only to its attempt.
+
+Before calling `AccountRecord::decode`, authenticate and decrypt the bytes. Supply a `RecordVersion`
+and an independently trusted `AccountReference` from the same authoritative transaction. The version
+pairs a stable store ID with a revision. The caller prevents rollback and wraparound. Plain JSON
+cannot prove that the local account ID, registry and any external association belong together. These
+come only from the trusted input. An authenticated record, including a saved `valid` status, still
+requires [local signer preflight and a new read](02-public-api.md#22-operations). A new generation
+requires a new authorization decision and a revalidated record.
+
+Save a complete order only after comparing its normalized identifiers with `expected_names`. On
+mismatch quarantine evidence separately. The resume record needs only one copy of the validated set.
 
 Bind the immutable ordered `formats` list through the parent certificate revision. Each collection
 uses one journal identified by the ledger. Require its authenticated `journal: id` with the ledger

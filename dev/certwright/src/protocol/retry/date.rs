@@ -7,7 +7,7 @@ use jiff::civil::{DateTime, Weekday, datetime};
 // Use civil arithmetic for UTC. This includes the very last day of the four-digit year range.
 const EPOCH: DateTime = datetime(1970, 1, 1, 0, 0, 0, 0);
 
-pub(super) fn civil(time: SystemTime) -> Option<DateTime> {
+pub(crate) fn civil(time: SystemTime) -> Option<DateTime> {
     let value = match time.duration_since(UNIX_EPOCH) {
         Ok(delta) => EPOCH.checked_add(delta),
         Err(before) => EPOCH.checked_sub(before.duration()),
@@ -16,7 +16,7 @@ pub(super) fn civil(time: SystemTime) -> Option<DateTime> {
     (value.year() >= 1).then_some(value)
 }
 
-fn system_time(date: DateTime) -> Option<SystemTime> {
+pub(crate) fn system_time(date: DateTime) -> Option<SystemTime> {
     let offset = date.duration_since(EPOCH);
     if offset.is_negative() {
         UNIX_EPOCH.checked_sub(offset.unsigned_abs())

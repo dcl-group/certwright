@@ -203,3 +203,5 @@
 - Withdraw registration consent on a signed operator challenge. Require a later discovery, exact
   HTTPS terms and explicit operator confirmation to resume. Check loopback pins for the local test
   exception.
+- Add provisional account records with independent revision checks, exact UTC round trips and active
+  route validation. Saved status and listing data grant no signing rights.

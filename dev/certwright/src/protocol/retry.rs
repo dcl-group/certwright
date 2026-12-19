@@ -6,7 +6,7 @@ use crate::transport::{RetryEvidence, RetryField};
 
 use super::syntax::ows;
 
-mod date;
+pub(super) mod date;
 
 /// The usability of Retry-After, independent of any hold or scheduling decision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

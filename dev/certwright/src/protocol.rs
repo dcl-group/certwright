@@ -32,6 +32,7 @@ pub use retry::{DateStatus, RetryAdvice, RetrySource, RetryStatus};
 pub(crate) use directory::{directory, valid_profile_name};
 pub(crate) use fields::inspect;
 pub(crate) use problem::problem;
+pub(crate) use retry::date::{civil, system_time};
 pub(crate) use retry::retry;
 pub(crate) use syntax::{ows, tchar};
 

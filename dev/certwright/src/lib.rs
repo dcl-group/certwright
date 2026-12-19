@@ -36,6 +36,7 @@ mod names;
 mod nonce;
 mod protocol;
 mod registry;
+mod resume;
 mod routing;
 mod transport;
 
@@ -57,6 +58,7 @@ pub use names::{DnsName, DnsNameError, DnsNames};
 pub use nonce::NonceStatus;
 pub use protocol::*;
 pub use registry::*;
+pub use resume::{AccountRecord, RecordVersion, ResumeError};
 pub use routing::*;
 pub use transport::{
     BodyBytes, BodyLimits, Dispatched, Receipt, ReceiptMetadata, Received, RefusalReceipt,
