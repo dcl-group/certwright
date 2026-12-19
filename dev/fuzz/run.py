@@ -12,7 +12,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 VECTORS = HERE.parents[1] / "docs" / "vectors"
 TARGETS = ("url", "json", "link", "retry", "framing")
-ENV = {**os.environ, "CARGO_NET_OFFLINE": "true", "ASAN_OPTIONS": "quarantine_size_mb=32"}
+ENV = {
+    **os.environ,
+    "CARGO_NET_OFFLINE": "true",
+    "ASAN_OPTIONS": "quarantine_size_mb=32",
+}
 SEED = 19012
 
 
@@ -81,7 +85,10 @@ def document_contexts():
     identifier = {"type": "dns", "value": "BAD name!"}
     sub = {
         "type": "urn:ietf:params:acme:error:rateLimited",
-        "title": "Title", "status": 429, "detail": "Description", "instance": "opaque",
+        "title": "Title",
+        "status": 429,
+        "detail": "Description",
+        "instance": "opaque",
         "identifier": identifier,
     }
     for obj in (
@@ -90,9 +97,17 @@ def document_contexts():
         {"type": "urn:test", "subproblems": [sub, {"type": "urn:x"}]},
         {"type": "urn:test", "identifier": identifier},
         {"type": sub["type"], "status": 400},
-        {"type": sub["type"], "title": "Title", "detail": "Detail", "instance": "/opaque"},
+        {
+            "type": sub["type"],
+            "title": "Title",
+            "detail": "Detail",
+            "instance": "/opaque",
+        },
         {"type": "urn:test", "subproblems": [sub | {"subproblems": []}]},
-        {"type": "urn:test", "subproblems": [sub | {"identifier": {"value": "missing"}}]},
+        {
+            "type": "urn:test",
+            "subproblems": [sub | {"identifier": {"value": "missing"}}],
+        },
     ):
         yield json.dumps(obj, separators=(",", ":")).encode()
     for count in (63, 64, 65):
@@ -104,12 +119,20 @@ def delay_contexts():
     epoch = b"Thu, 01 Jan 1970 00:00:00 GMT"
     last = b"Fri, 31 Dec 9999 23:59:59 GMT"
     for value in (
-        b"", b" 000\t", b"251604748799", b"251604748800",
-        b"18446744073709551616", b"18446744073709551616x",
-        b"Mon, 01 Jan 1900 00:00:00 GMT", b"Tue, 29 Feb 2000 23:59:59 GMT",
-        b"Friday, 18-Dec-76 00:00:00 GMT", b"Saturday, 18-Dec-76 00:00:01 GMT",
-        b"Sunday, 06-Nov-94 08:49:37 GMT", b"Sun Nov  6 08:49:37 1994",
-        b"Sun Nov 06 08:49:37 1994", last,
+        b"",
+        b" 000\t",
+        b"251604748799",
+        b"251604748800",
+        b"18446744073709551616",
+        b"18446744073709551616x",
+        b"Mon, 01 Jan 1900 00:00:00 GMT",
+        b"Tue, 29 Feb 2000 23:59:59 GMT",
+        b"Friday, 18-Dec-76 00:00:00 GMT",
+        b"Saturday, 18-Dec-76 00:00:01 GMT",
+        b"Sunday, 06-Nov-94 08:49:37 GMT",
+        b"Sun Nov  6 08:49:37 1994",
+        b"Sun Nov 06 08:49:37 1994",
+        last,
     ):
         yield b"@0\0" + value
     yield epoch + b"\0" + last
@@ -164,7 +187,9 @@ def seeds():
     """Combine the independent HTTP cases with synthetic structural boundaries."""
     http = json.loads((VECTORS / "http.json").read_bytes())
     base = b"https://ca.example/"
-    directory = b'{"newNonce":"https://ca.example/n","newAccount":"https://ca.example/a",'
+    directory = (
+        b'{"newNonce":"https://ca.example/n","newAccount":"https://ca.example/a",'
+    )
     directory += b'"newOrder":"https://ca.example/o"'
     batches = {
         "url": [
@@ -196,9 +221,12 @@ def seeds():
             b'{"type":"urn:ietf:params:acme:error:rateLimited","status":403}',
             b'{"type":"urn:test","subproblems":[{"type":"urn:other"}]}',
         ],
-        "link": [b"\0".join(v.encode() for v in case["fields"]) for case in http["links"]],
+        "link": [
+            b"\0".join(v.encode() for v in case["fields"]) for case in http["links"]
+        ],
         "retry": [
-            b"\0".join(v.encode() for v in [case.get("date", ""), *case["fields"]]) for case in http["retry"]
+            b"\0".join(v.encode() for v in [case.get("date", ""), *case["fields"]])
+            for case in http["retry"]
         ],
         "framing": [
             b"L0",
@@ -233,7 +261,9 @@ def seeds():
         batches["json"].append((directory + b"}").ljust(n))
         batches["framing"].append(b"X" * n)
     for n in (31, 32, 33):
-        batches["json"].append(directory + b',"x":' + b"[" * (n - 1) + b"]" * (n - 1) + b"}")
+        batches["json"].append(
+            directory + b',"x":' + b"[" * (n - 1) + b"]" * (n - 1) + b"}"
+        )
         batches["link"].append(b",".join([b"<b>; rel=alternate"] * n))
     for n in (255, 256, 257):
         batches["framing"].append(b"\0".join([b"Xv"] * (n - 1)))
@@ -251,7 +281,9 @@ def seed_directory(directory, values):
 
 
 def output(*args):
-    return subprocess.check_output(args, cwd=HERE, env=ENV, text=True, timeout=60).strip()
+    return subprocess.check_output(
+        args, cwd=HERE, env=ENV, text=True, timeout=60
+    ).strip()
 
 
 def campaign(executable, root, name, inputs, seconds):
@@ -286,14 +318,20 @@ def campaign(executable, root, name, inputs, seconds):
     completed = re.search(r"Done (\d+) runs in (\d+) second", text)
     peak = re.search(r"stat::peak_rss_mb:\s*(\d+)", text)
     if result.returncode or not completed or not peak or int(completed[2]) < seconds:
-        raise SystemExit(f"{name} failed or stopped early. Inspect {log} and minimize the saved input.")
-    print(f"{name} passed {completed[1]} executions in {completed[2]} seconds, peak RSS {peak[1]} MiB")
+        raise SystemExit(
+            f"{name} failed or stopped early. Inspect {log} and minimize the saved input."
+        )
+    print(
+        f"{name} passed {completed[1]} executions in {completed[2]} seconds, peak RSS {peak[1]} MiB"
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS)
-    parser.add_argument("--seconds", type=int, default=60, help="Seconds per target (at least 60)")
+    parser.add_argument(
+        "--seconds", type=int, default=60, help="Seconds per target (at least 60)"
+    )
     parser.add_argument("--toolchain", default="nightly")
     args = parser.parse_args()
     if args.seconds < 60:
@@ -303,12 +341,25 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="run-", dir=build.parent))
     compiler = output("rustc", toolchain, "-Vv")
-    host = next(line.split()[1] for line in compiler.splitlines() if line.startswith("host:"))
-    print(f"{compiler}\n{output('cargo', toolchain, 'fuzz', '--version')}\nSeed {SEED}, results {root}")
+    host = next(
+        line.split()[1] for line in compiler.splitlines() if line.startswith("host:")
+    )
+    print(
+        f"{compiler}\n{output('cargo', toolchain, 'fuzz', '--version')}\nSeed {SEED}, results {root}"
+    )
     lock = (HERE / "Cargo.lock").read_bytes()
     output("cargo", toolchain, "metadata", "--frozen", "--format-version=1")
     subprocess.run(
-        ["cargo", toolchain, "fuzz", "build", "--fuzz-dir", HERE, "--target-dir", build],
+        [
+            "cargo",
+            toolchain,
+            "fuzz",
+            "build",
+            "--fuzz-dir",
+            HERE,
+            "--target-dir",
+            build,
+        ],
         cwd=HERE.parent,
         env=ENV,
         check=True,

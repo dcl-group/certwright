@@ -60,11 +60,36 @@ TRANSPORT = HTTPS.keys() | {
     "socket2",
 }
 BOUNDARIES = {
-    "aws-lc-rs", "aws-lc-sys", "rcgen", "rustls", "rustls-pki-types", "rustls-webpki",
-    "tokio-rustls", "zeroize", "der", "spki", "x509-cert", "base64ct", "pem-rfc7468", "yasna",
-    "httparse", "http", "http-body", "http-body-util", "hyper", "hyper-util",
+    "aws-lc-rs",
+    "aws-lc-sys",
+    "rcgen",
+    "rustls",
+    "rustls-pki-types",
+    "rustls-webpki",
+    "tokio-rustls",
+    "zeroize",
+    "der",
+    "spki",
+    "x509-cert",
+    "base64ct",
+    "pem-rfc7468",
+    "yasna",
+    "httparse",
+    "http",
+    "http-body",
+    "http-body-util",
+    "hyper",
+    "hyper-util",
 }
-BANNED = {"ring", "openssl", "openssl-sys", "openssl-src", "native-tls", "rsa", "aws-lc-fips-sys"}
+BANNED = {
+    "ring",
+    "openssl",
+    "openssl-sys",
+    "openssl-src",
+    "native-tls",
+    "rsa",
+    "aws-lc-fips-sys",
+}
 REQUIRED = {
     "Cargo.toml",
     "Cargo.toml.orig",
@@ -88,7 +113,9 @@ def read_toml(path):
 
 
 def metadata(cargo, cwd, *flags, lock="--frozen"):
-    return json.loads(cargo("metadata", lock, "--format-version=1", *flags, cwd=cwd, capture=True))
+    return json.loads(
+        cargo("metadata", lock, "--format-version=1", *flags, cwd=cwd, capture=True)
+    )
 
 
 def isolated_build_env(root):
@@ -140,7 +167,8 @@ def normal_dependencies(package):
         features = package["features"]
         require(
             features.get("aws-lc-rs") == ["dep:aws-lc-rs"]
-            and sorted(features.get("https", [])) == ["aws-lc-rs", *sorted(f"dep:{n}" for n in HTTPS)],
+            and sorted(features.get("https", []))
+            == ["aws-lc-rs", *sorted(f"dep:{n}" for n in HTTPS)],
             "The provider must be independent and HTTPS must enable it explicitly",
         )
     requirements = {}
@@ -160,7 +188,10 @@ def normal_dependencies(package):
             f"Review the direct dependency on {name} in {package['name']}",
         )
         requirements[name] = dep["req"]
-    require(requirements.keys() == expected.keys(), f"Missing dependencies in {package['name']}")
+    require(
+        requirements.keys() == expected.keys(),
+        f"Missing dependencies in {package['name']}",
+    )
     return requirements
 
 
@@ -202,7 +233,14 @@ def verify_resolution(metadata, local, edge=None):
     expected = []
     if edge:
         parent, child, kind = edge
-        expected.append((ids[parent], ids[child], child.replace("-", "_"), [{"kind": kind, "target": None}]))
+        expected.append(
+            (
+                ids[parent],
+                ids[child],
+                child.replace("-", "_"),
+                [{"kind": kind, "target": None}],
+            )
+        )
     actual = [
         (node["id"], dep["pkg"], dep["name"], dep["dep_kinds"])
         for node in metadata["resolve"]["nodes"]
@@ -215,11 +253,19 @@ def verify_resolution(metadata, local, edge=None):
 def verify_policy(policy, packages, mock_edge, locked=()):
     bans = policy["bans"]
     require(
-        bans.get("wildcards") == "deny" and bans.get("allow-wildcard-paths", False) is mock_edge,
+        bans.get("wildcards") == "deny"
+        and bans.get("allow-wildcard-paths", False) is mock_edge,
         "The path exception must be enabled only with the repository mock dependency",
     )
-    guarded = {rule["crate"] for rule in bans.get("deny", []) if rule.get("deny-multiple-versions")}
-    require(BOUNDARIES <= guarded, "Missing duplicate-version policy for a protocol boundary")
+    guarded = {
+        rule["crate"]
+        for rule in bans.get("deny", [])
+        if rule.get("deny-multiple-versions")
+    }
+    require(
+        BOUNDARIES <= guarded,
+        "Missing duplicate-version policy for a protocol boundary",
+    )
     if any(package["dependencies"] for package in packages):
         require(
             policy["licenses"].get("unused-license-exception") == "deny",
@@ -227,7 +273,10 @@ def verify_policy(policy, packages, mock_edge, locked=()):
         )
     versions = {f"{name}@={version}" for name, version, _ in locked}
     require(
-        all(rule["crate"] in versions for rule in policy["licenses"].get("exceptions", [])),
+        all(
+            rule["crate"] in versions
+            for rule in policy["licenses"].get("exceptions", [])
+        ),
         "License exceptions must identify exact locked versions",
     )
 
@@ -235,7 +284,14 @@ def verify_policy(policy, packages, mock_edge, locked=()):
 def verify_tree(cargo, cwd, *flags, client_features=None):
     # Cargo.lock and full metadata can include dormant optional providers.
     tree = cargo(
-        "tree", "--frozen", "--target=all", "--prefix=none", "--format={p}|{f}", *flags, cwd=cwd, capture=True
+        "tree",
+        "--frozen",
+        "--target=all",
+        "--prefix=none",
+        "--format={p}|{f}",
+        *flags,
+        cwd=cwd,
+        capture=True,
     ).decode()
     names = set()
     versions = {}
@@ -247,7 +303,10 @@ def verify_tree(cargo, cwd, *flags, client_features=None):
         name, version, *_ = package.split()
         names.add(name)
         if name in BOUNDARIES:
-            require(versions.setdefault(name, version) == version, f"Multiple active versions of {name}")
+            require(
+                versions.setdefault(name, version) == version,
+                f"Multiple active versions of {name}",
+            )
         if name == CLIENT and client_features is not None:
             require(features == client_features, "Unexpected active client features")
         if name in PROVIDER:
@@ -256,13 +315,24 @@ def verify_tree(cargo, cwd, *flags, client_features=None):
             allowed = required
             if client_features is None or "https" in client_features:
                 allowed = required | {"prebuilt-nasm"}
-            require(required <= features <= allowed, f"Unexpected provider features for {name}")
+            require(
+                required <= features <= allowed,
+                f"Unexpected provider features for {name}",
+            )
         if name in {"rustls", "rcgen", "rustls-webpki"}:
             backend = "aws-lc-rs" if name == "rustls-webpki" else "aws_lc_rs"
-            require(backend in features and "ring" not in features, f"Expected only AWS-LC for {name}")
+            require(
+                backend in features and "ring" not in features,
+                f"Expected only AWS-LC for {name}",
+            )
         if name in {"hyper", "hyper-util"}:
-            require(features.isdisjoint({"http2", "client-legacy"}), "Unexpected HTTP client features")
-    require(names.isdisjoint(BANNED), "Unexpected active cryptography or TLS dependency")
+            require(
+                features.isdisjoint({"http2", "client-legacy"}),
+                "Unexpected HTTP client features",
+            )
+    require(
+        names.isdisjoint(BANNED), "Unexpected active cryptography or TLS dependency"
+    )
     if client_features is not None:
         require(
             CLIENT in names and PORTABLE.keys() <= names,
@@ -298,7 +368,10 @@ def verify_lock(root, local):
                 "Unexpected package or source in the standalone lockfile",
             )
             registry.add((name, package["version"], package["checksum"]))
-    require(sorted(paths) == sorted(local), "Unexpected path package in the standalone lockfile")
+    require(
+        sorted(paths) == sorted(local),
+        "Unexpected path package in the standalone lockfile",
+    )
     return registry
 
 
@@ -312,10 +385,21 @@ def verify_build(cargo, root, package):
             selection = ("--workspace",)
         else:
             selection = ("-p", name)
-        print(f"Checking {' '.join(selection)} with {' '.join(flags) or 'defaults'}", flush=True)
+        print(
+            f"Checking {' '.join(selection)} with {' '.join(flags) or 'defaults'}",
+            flush=True,
+        )
         verify_tree(cargo, root, *selection, *flags, "--edges=normal,build,dev")
         if name == CLIENT:
-            verify_tree(cargo, root, "-p", CLIENT, *flags, "--edges=normal,build", client_features=enabled)
+            verify_tree(
+                cargo,
+                root,
+                "-p",
+                CLIENT,
+                *flags,
+                "--edges=normal,build",
+                client_features=enabled,
+            )
         cargo("check", "--frozen", "--all-targets", *selection, *flags, cwd=root)
         cargo("test", "--frozen", *selection, *flags, cwd=root)
         if root != WORKSPACE and name == CLIENT:
@@ -345,7 +429,9 @@ def consumer_inputs(tests):
         "issuer": flow["issuerDer"],
     }.items():
         (tests / name).write_bytes(decode(value))
-    (tests / "input").write_text(f"{request['protected']}.{request['payload']}", encoding="ascii")
+    (tests / "input").write_text(
+        f"{request['protected']}.{request['payload']}", encoding="ascii"
+    )
     (tests / "jwk").write_text(json.dumps(flow["jwk"]), encoding="ascii")
 
 
@@ -369,7 +455,9 @@ def prepare_consumer(root, package):
     shutil.copyfile(WORKSPACE / "scripts/consumer.rs", tests / "consumer.rs")
     consumer_inputs(tests)
     # Forward each feature separately. Enabling HTTPS must suffice for the provider API.
-    features = "".join(f'{name} = ["certwright/{name}"]\n' for name in package["features"])
+    features = "".join(
+        f'{name} = ["certwright/{name}"]\n' for name in package["features"]
+    )
     (consumer / "Cargo.toml").write_text(
         f"{consumer_header(CONSUMER, package)}"
         f'[dependencies]\ncertwright = {{ path = "../{root.name}", default-features = false }}\n'
@@ -386,13 +474,17 @@ def verify_consumer(root, package, cargo, locked):
     """Use only the extracted client and its locked registry versions, entirely offline."""
     consumer = prepare_consumer(root, package)
     graph = metadata(cargo, consumer, "--all-features", lock="--offline")
-    verify_resolution(graph, {CLIENT: root, CONSUMER: consumer}, (CONSUMER, CLIENT, None))
+    verify_resolution(
+        graph, {CLIENT: root, CONSUMER: consumer}, (CONSUMER, CLIENT, None)
+    )
     require(
         verify_lock(consumer, {CLIENT, CONSUMER}) <= locked,
         "Consumer dependencies diverged from the packaged lockfile",
     )
     for flags, enabled in feature_matrix(package["features"]):
-        verify_tree(cargo, consumer, "--edges=normal,build", *flags, client_features=enabled)
+        verify_tree(
+            cargo, consumer, "--edges=normal,build", *flags, client_features=enabled
+        )
         cargo("run", "--frozen", *flags, cwd=consumer)
         cargo("test", "--frozen", "--test", "consumer", *flags, cwd=consumer)
 
@@ -402,9 +494,13 @@ def verify_mock_consumer(root, package, cargo, locked):
     consumer = root.parent / "mock-consumer"
     name = "certwright-mock-consumer"
     (consumer / "src").mkdir(parents=True)
-    (consumer / "src/lib.rs").write_text("//! Offline checks of the packaged mock.\n", encoding="utf-8")
+    (consumer / "src/lib.rs").write_text(
+        "//! Offline checks of the packaged mock.\n", encoding="utf-8"
+    )
     tests = Path(package["manifest_path"]).parent / "tests"
-    targets = {target["name"] for target in package["targets"] if "test" in target["kind"]}
+    targets = {
+        target["name"] for target in package["targets"] if "test" in target["kind"]
+    }
     require(
         {"transport", "limits", "signed"} <= targets,
         "The mock consumer needs the transport, limits and signed request suites",
@@ -421,16 +517,21 @@ def verify_mock_consumer(root, package, cargo, locked):
         f"{consumer_header(name, package)}"
         f'[dev-dependencies]\n{MOCK} = {{ path = "../{root.name}", default-features = false }}\n'
         f'rustls = {{ version = "{tls["version"]}", default-features = false, '
-        f'features = {json.dumps(tls["features"])} }}\n',
+        f"features = {json.dumps(tls['features'])} }}\n",
         encoding="utf-8",
     )
     shutil.copyfile(root / "Cargo.lock", consumer / "Cargo.lock")
     graph = metadata(cargo, consumer, "--all-features", lock="--offline")
     verify_resolution(graph, {MOCK: root, name: consumer}, (name, MOCK, "dev"))
-    require(verify_lock(consumer, {MOCK, name}) <= locked, "Mock consumer changed registry versions")
+    require(
+        verify_lock(consumer, {MOCK, name}) <= locked,
+        "Mock consumer changed registry versions",
+    )
     active = verify_tree(cargo, consumer, "--edges=normal,build,dev", "--all-features")
     require(CLIENT not in active, "The mock consumer must be independent of the client")
-    print("Checking repository integration tests against the extracted mock", flush=True)
+    print(
+        "Checking repository integration tests against the extracted mock", flush=True
+    )
     flags = [flag for target in sorted(targets) for flag in ("--test", target)]
     cargo("test", "--frozen", *flags, cwd=consumer)
 
@@ -439,13 +540,19 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
     """Check the allowlist before extracting regular files outside the workspace."""
     name = f"{package['name']}-{package['version']}"
     source = Path(package["manifest_path"]).parent
-    examples = {target["name"]: target for target in package["targets"] if "example" in target["kind"]}
+    examples = {
+        target["name"]: target
+        for target in package["targets"]
+        if "example" in target["kind"]
+    }
     files = set()
     with tarfile.open(archive, mode="r:gz") as crate:
         for member in crate:
             path = PurePosixPath(member.name)
             require(
-                member.isfile() and path.parts[:1] == (name,) and ".." not in path.parts,
+                member.isfile()
+                and path.parts[:1] == (name,)
+                and ".." not in path.parts,
                 f"Unexpected archive entry in {name}",
             )
             relative = str(path.relative_to(name))
@@ -455,7 +562,9 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
                 or (package["name"] == CLIENT and relative.startswith("examples/"))
             )
             require(
-                relative in REQUIRED or relative == ".cargo_vcs_info.json" or rust_input,
+                relative in REQUIRED
+                or relative == ".cargo_vcs_info.json"
+                or rust_input,
                 f"Unexpected file in {name}. Review the package allowlist.",
             )
             files.add(relative)
@@ -466,8 +575,14 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
     expected = set(REQUIRED)
     folders = ["src", "examples"] if package["name"] == CLIENT else ["src"]
     for folder in folders:
-        expected.update(path.relative_to(source).as_posix() for path in (source / folder).rglob("*.rs"))
-    require(files - {".cargo_vcs_info.json"} == expected, f"Source inventory changed in {name}")
+        expected.update(
+            path.relative_to(source).as_posix()
+            for path in (source / folder).rglob("*.rs")
+        )
+    require(
+        files - {".cargo_vcs_info.json"} == expected,
+        f"Source inventory changed in {name}",
+    )
     for filename in expected - {"Cargo.toml", "Cargo.lock"}:
         original = "Cargo.toml" if filename == "Cargo.toml.orig" else filename
         require(
@@ -476,12 +591,15 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
         )
     for filename in ["LICENSE-APACHE", "LICENSE-MIT"]:
         require(
-            (root / filename).read_bytes() == (WORKSPACE.parent / filename).read_bytes(),
+            (root / filename).read_bytes()
+            == (WORKSPACE.parent / filename).read_bytes(),
             f"License mismatch in {name}",
         )
     manifest = read_toml(root / "Cargo.toml")
     require(manifest["package"]["name"] == package["name"], "Package name mismatch")
-    require(manifest["package"]["version"] == package["version"], "Package version mismatch")
+    require(
+        manifest["package"]["version"] == package["version"], "Package version mismatch"
+    )
     require(
         manifest["package"]["rust-version"] == package["rust_version"]
         and manifest["package"]["edition"] == package["edition"]
@@ -506,11 +624,20 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
         relative = Path(target["src_path"]).relative_to(source)
         require((root / relative).is_file(), f"Missing example in {name}")
     if package["name"] == CLIENT:
-        require("directory" in examples, "The client must ship the offline directory example")
+        require(
+            "directory" in examples,
+            "The client must ship the offline directory example",
+        )
 
-    print(f"Checking {name} with {len(files)} files and {len(examples)} example targets", flush=True)
+    print(
+        f"Checking {name} with {len(files)} files and {len(examples)} example targets",
+        flush=True,
+    )
     locked = verify_lock(root, {package["name"]})
-    require(locked <= workspace_lock, f"Registry versions changed during packaging of {name}")
+    require(
+        locked <= workspace_lock,
+        f"Registry versions changed during packaging of {name}",
+    )
     graph = metadata(cargo, root, "--all-features")
     verify_resolution(graph, {package["name"]: root})
     extracted = next(p for p in graph["packages"] if p["name"] == package["name"])
@@ -523,7 +650,15 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
     for example in sorted(OTHER_OFFLINE_EXAMPLES.intersection(examples)):
         features = examples[example].get("required-features", [])
         flags = ["--features", ",".join(features)] if features else []
-        cargo("run", "--frozen", "--example", example, "--no-default-features", *flags, cwd=root)
+        cargo(
+            "run",
+            "--frozen",
+            "--example",
+            example,
+            "--no-default-features",
+            *flags,
+            cwd=root,
+        )
     if package["name"] == CLIENT:
         verify_consumer(root, package, cargo, locked)
     else:
@@ -535,7 +670,16 @@ def verify_uri_corpus(toolchain, output):
     source = WORKSPACE / "certwright/tests/support/uri_reference.rs"
     program = output / ("uri-reference.exe" if os.name == "nt" else "uri-reference")
     subprocess.run(
-        ["rustc", toolchain, "--edition=2024", "-Dwarnings", "-O", source, "-o", program],
+        [
+            "rustc",
+            toolchain,
+            "--edition=2024",
+            "-Dwarnings",
+            "-O",
+            source,
+            "-o",
+            program,
+        ],
         check=True,
     )
     with subprocess.Popen([program], stdout=subprocess.PIPE) as process:
@@ -551,7 +695,9 @@ def verify_uri_corpus(toolchain, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("toolchain")
-    parser.add_argument("--allow-dirty", action="store_true", help="Local package preview only")
+    parser.add_argument(
+        "--allow-dirty", action="store_true", help="Local package preview only"
+    )
     options = parser.parse_args()
     toolchain = "+" + options.toolchain
 
@@ -590,7 +736,8 @@ def main():
         packages = workspace_metadata["packages"]
         local = {CLIENT: WORKSPACE / CLIENT, MOCK: WORKSPACE / "mock"}
         require(
-            len(packages) == len(local) and {p["name"] for p in packages} == local.keys(),
+            len(packages) == len(local)
+            and {p["name"] for p in packages} == local.keys(),
             "Review the package verification matrix for this workspace",
         )
         workspace = read_toml(WORKSPACE / "Cargo.toml")
@@ -600,7 +747,10 @@ def main():
             "Both packages must use the workspace repository URL",
         )
         require(
-            all(p["publish"] == [] and p["features"].get("default") == [] for p in packages),
+            all(
+                p["publish"] == [] and p["features"].get("default") == []
+                for p in packages
+            ),
             "Both packages must disable publication and have empty default features",
         )
         mock_edge = verify_declarations(packages, WORKSPACE)
@@ -616,8 +766,14 @@ def main():
 
         # Simulate feature unification with another JSON consumer in the same graph.
         cargo(
-            "test", "--frozen", "-p", CLIENT, "--lib", "--no-default-features",
-            "--features", "serde_json/arbitrary_precision,serde_json/raw_value,serde_json/float_roundtrip",
+            "test",
+            "--frozen",
+            "-p",
+            CLIENT,
+            "--lib",
+            "--no-default-features",
+            "--features",
+            "serde_json/arbitrary_precision,serde_json/raw_value,serde_json/float_roundtrip",
             "protocol::tests::json",
         )
 
@@ -625,7 +781,9 @@ def main():
         cargo("package", "--workspace", "--frozen", *dirty_flag)
         for package in packages:
             filename = f"{package['name']}-{package['version']}.crate"
-            archive = Path(workspace_metadata["target_directory"]) / "package" / filename
+            archive = (
+                Path(workspace_metadata["target_directory"]) / "package" / filename
+            )
             verify_archive(archive, package, output / package["name"], cargo, locked)
 
 

@@ -46,12 +46,17 @@ class MockPolicy(unittest.TestCase):
         root = Path(temp.name).resolve()
         self.dev = root / "dev"
         self.local = {CLIENT: self.dev / CLIENT, MOCK: self.dev / "mock"}
-        for name, folder in [*self.local.items(), (MOCK, root / "other"), ("extra", root / "extra")]:
+        for name, folder in [
+            *self.local.items(),
+            (MOCK, root / "other"),
+            ("extra", root / "extra"),
+        ]:
             (folder / "src").mkdir(parents=True)
             (folder / "src/lib.rs").touch()
             (folder / "Cargo.toml").write_text(package(name), encoding="utf-8")
         (self.dev / "Cargo.toml").write_text(
-            '[workspace]\nmembers = ["certwright", "mock"]\nresolver = "3"\n', encoding="utf-8"
+            '[workspace]\nmembers = ["certwright", "mock"]\nresolver = "3"\n',
+            encoding="utf-8",
         )
 
     def metadata(self, declaration, *args):
@@ -59,7 +64,8 @@ class MockPolicy(unittest.TestCase):
         manifest.write_text(package(CLIENT) + declaration + "\n", encoding="utf-8")
         return json.loads(
             subprocess.check_output(
-                ["cargo", "metadata", "--offline", "--format-version=1", *args], cwd=self.dev
+                ["cargo", "metadata", "--offline", "--format-version=1", *args],
+                cwd=self.dev,
             )
         )
 
@@ -74,7 +80,9 @@ class MockPolicy(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_declarations(data["packages"])  # No exception inside an archive.
         with self.assertRaises(ValueError):
-            verify_lock(self.dev, {CLIENT})  # A workspace lock cannot ship with the client.
+            verify_lock(
+                self.dev, {CLIENT}
+            )  # A workspace lock cannot ship with the client.
 
     def test_reject_substitutions_before_fetch(self):
         variants = {
@@ -89,10 +97,14 @@ class MockPolicy(unittest.TestCase):
             "extra path": VALID + '\nextra = { path = "../../extra" }',
             "versioned path": VALID.replace("path =", 'version = "0.1", path ='),
             "versioned registry": '[dev-dependencies]\ncertwright-mock = "0.1"',
-            "versioned git": VALID + '\nextra = { git = "https://example.invalid/x", version = "1" }',
+            "versioned git": VALID
+            + '\nextra = { git = "https://example.invalid/x", version = "1" }',
             "other wildcard": VALID + '\nextra = "*"',
-            "extra path with version": VALID + '\nextra = { path = "../../extra", version = "0.1" }',
-            "additional target": VALID + "\n[target.'cfg(windows)'.dev-dependencies]\n" + EDGE,
+            "extra path with version": VALID
+            + '\nextra = { path = "../../extra", version = "0.1" }',
+            "additional target": VALID
+            + "\n[target.'cfg(windows)'.dev-dependencies]\n"
+            + EDGE,
         }
         for label, declaration in variants.items():
             with self.subTest(label=label):
@@ -169,10 +181,12 @@ class MockPolicy(unittest.TestCase):
         self.assertEqual(manifest["package"]["license"], package["license"])
         self.assertEqual(manifest["package"]["rust-version"], package["rust_version"])
         self.assertEqual(
-            manifest["dependencies"], {CLIENT: {"path": "../certwright", "default-features": False}}
+            manifest["dependencies"],
+            {CLIENT: {"path": "../certwright", "default-features": False}},
         )
         self.assertEqual(
-            manifest["features"], {name: [f"certwright/{name}"] for name in package["features"]}
+            manifest["features"],
+            {name: [f"certwright/{name}"] for name in package["features"]},
         )
         self.assertNotIn("dev-dependencies", manifest)
         self.assertNotIn("build-dependencies", manifest)
@@ -198,7 +212,10 @@ class MockPolicy(unittest.TestCase):
 
     def test_deny_policy_tracks_the_edge(self):
         packages = self.metadata(VALID)["packages"]
-        rules = [{"crate": name, "deny-multiple-versions": True} for name in sorted(BOUNDARIES)]
+        rules = [
+            {"crate": name, "deny-multiple-versions": True}
+            for name in sorted(BOUNDARIES)
+        ]
         policy = {
             "bans": {"wildcards": "deny", "deny": rules},
             "licenses": {"unused-license-exception": "deny"},
@@ -208,9 +225,16 @@ class MockPolicy(unittest.TestCase):
         policy["bans"]["allow-wildcard-paths"] = True
         verify_policy(policy, packages, True)
         locked = {("example", "1.0.0", "checksum")}
-        with patch.dict(policy["licenses"], {"exceptions": [{"crate": "example@=1.0.0"}]}):
+        with patch.dict(
+            policy["licenses"], {"exceptions": [{"crate": "example@=1.0.0"}]}
+        ):
             verify_policy(policy, packages, True, locked)
-            for requirement in ("example", "example@1", "example@=1.0.1", "other@=1.0.0"):
+            for requirement in (
+                "example",
+                "example@1",
+                "example@=1.0.1",
+                "other@=1.0.0",
+            ):
                 policy["licenses"]["exceptions"][0]["crate"] = requirement
                 with (
                     self.subTest(requirement=requirement),
@@ -219,7 +243,10 @@ class MockPolicy(unittest.TestCase):
                     verify_policy(policy, packages, True, locked)
         for rule in rules:
             rule["deny-multiple-versions"] = False
-            with self.subTest(rule=rule), self.assertRaisesRegex(ValueError, "duplicate-version"):
+            with (
+                self.subTest(rule=rule),
+                self.assertRaisesRegex(ValueError, "duplicate-version"),
+            ):
                 verify_policy(policy, packages, True)
             rule["deny-multiple-versions"] = True
         with self.assertRaises(ValueError):
@@ -241,11 +268,18 @@ class MockPolicy(unittest.TestCase):
             }.get(name, "aws_lc_rs")
             version = f"{name} v1.0.0|{features}"
             duplicate = f"{version}\n{version} (*)"
-            self.assertEqual(verify_tree(Mock(return_value=duplicate.encode()), self.dev), {name})
+            self.assertEqual(
+                verify_tree(Mock(return_value=duplicate.encode()), self.dev), {name}
+            )
             changed = f"{duplicate}\n{name} v2.0.0|aws_lc_rs"
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Multiple active versions"):
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValueError, "Multiple active versions"),
+            ):
                 verify_tree(Mock(return_value=changed.encode()), self.dev)
-        self.assertEqual(verify_tree(Mock(return_value=b"syn v1|\nsyn v2|"), self.dev), {"syn"})
+        self.assertEqual(
+            verify_tree(Mock(return_value=b"syn v1|\nsyn v2|"), self.dev), {"syn"}
+        )
 
     def test_active_providers_and_minimal_build(self):
         for line in (
@@ -272,27 +306,50 @@ class MockPolicy(unittest.TestCase):
                 ((), {"default"}),
                 (("--no-default-features",), set()),
                 (("--no-default-features", "--features", "aws-lc-rs"), {"aws-lc-rs"}),
-                (("--no-default-features", "--features", "https"), {"https", "aws-lc-rs"}),
+                (
+                    ("--no-default-features", "--features", "https"),
+                    {"https", "aws-lc-rs"},
+                ),
                 (("--all-features",), set(features)),
             ],
         )
         self.assertIn(
-            (("--no-default-features", "--features", "https,mtc"), {"https", "aws-lc-rs", "mtc"}),
+            (
+                ("--no-default-features", "--features", "https,mtc"),
+                {"https", "aws-lc-rs", "mtc"},
+            ),
             list(feature_matrix({**features, "mtc": []})),
         )
 
     def test_client_graph_requires_each_capability_independently(self):
-        core = {"base64ct", "der", "idna", "iri-string", "jiff", "serde", "serde_json", "zeroize"}
-        features = {"aws-lc-rs": "aws-lc-sys", "rustls": "aws_lc_rs", "rustls-webpki": "aws-lc-rs"}
+        core = {
+            "base64ct",
+            "der",
+            "idna",
+            "iri-string",
+            "jiff",
+            "serde",
+            "serde_json",
+            "zeroize",
+        }
+        features = {
+            "aws-lc-rs": "aws-lc-sys",
+            "rustls": "aws_lc_rs",
+            "rustls-webpki": "aws-lc-rs",
+        }
         self.assertEqual(PROVIDER, {"aws-lc-rs", "aws-lc-sys"})
-        self.assertTrue({"tokio", "rustls", "tokio-rustls", "hyper", "hyper-util"} <= TRANSPORT)
+        self.assertTrue(
+            {"tokio", "rustls", "tokio-rustls", "hyper", "hyper-util"} <= TRANSPORT
+        )
 
         def check(enabled, names, actual=None):
             root = enabled if actual is None else actual
             lines = [f"certwright v1|{','.join(sorted(root))}"]
             lines.extend(f"{name} v1|{features.get(name, '')}" for name in names)
             cargo = Mock(return_value="\n".join(lines).encode())
-            verify_tree(cargo, self.dev, "--edges=normal,build", client_features=enabled)
+            verify_tree(
+                cargo, self.dev, "--edges=normal,build", client_features=enabled
+            )
 
         for enabled, extra in [
             (set(), set()),
@@ -303,13 +360,21 @@ class MockPolicy(unittest.TestCase):
         ]:
             names = core | extra
             check(enabled, names)
-            for name in core | PROVIDER | TRANSPORT | {MOCK, "rcgen", "yasna", "tokio-macros"}:
-                with self.subTest(enabled=enabled, name=name), self.assertRaises(ValueError):
+            for name in (
+                core | PROVIDER | TRANSPORT | {MOCK, "rcgen", "yasna", "tokio-macros"}
+            ):
+                with (
+                    self.subTest(enabled=enabled, name=name),
+                    self.assertRaises(ValueError),
+                ):
                     check(enabled, names ^ {name})
             # A transitive AWS-LC dependency cannot substitute for the client feature.
             with self.subTest(enabled=enabled), self.assertRaises(ValueError):
                 check(enabled, names, enabled ^ {"aws-lc-rs"})
-        with patch.dict(features, {"aws-lc-rs": "aws-lc-sys,prebuilt-nasm"}), self.assertRaises(ValueError):
+        with (
+            patch.dict(features, {"aws-lc-rs": "aws-lc-sys,prebuilt-nasm"}),
+            self.assertRaises(ValueError),
+        ):
             check({"aws-lc-rs"}, core | PROVIDER)
 
     def test_direct_dependency_contract(self):
@@ -350,7 +415,10 @@ class MockPolicy(unittest.TestCase):
             ("https", [f for f in client["features"]["https"] if f != "aws-lc-rs"]),
             ("aws-lc-rs", ["dep:aws-lc-rs", "dep:tokio"]),
         ]:
-            with patch.dict(client["features"], {name: value}), self.assertRaises(ValueError):
+            with (
+                patch.dict(client["features"], {name: value}),
+                self.assertRaises(ValueError),
+            ):
                 normal_dependencies(client)
 
 
