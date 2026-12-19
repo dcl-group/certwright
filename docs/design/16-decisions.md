@@ -45,9 +45,9 @@ Use unsigned [directory discovery](06-directory-accounts.md#61-discovery) as the
 operation. It exercises the complete admission, routing, HTTP and observation path without a signing
 capability or an account. A public raw request function would let callers bypass operation
 validation. Keep the low-level handoff private and supply one checked request to the transport
-adapter. Revisit the construction signature when the first signed operation needs cryptography.
-Adopting the eventual [four-adapter design](02-public-api.md#21-construction) may require changing
-client construction and adapter implementations before the API freeze.
+adapter. [Attach cryptography](#164-attaching-a-cryptography-provider) to that same client before
+using a signed operation. The [four-adapter design](02-public-api.md#21-construction) is
+provisional.
 
 The opt-in connector requires positive HTTP/1.1 negotiation. Accepting a missing ALPN extension
 would support more legacy endpoints. It would also require relying on an implicit protocol choice.
@@ -183,3 +183,26 @@ Resolve `idna` with compiled Unicode data and process the complete base name bef
 round trip. A simple LDH check would accept false A-labels. The data adds Unicode-3.0 notices and
 version-specific checks in both Cargo workspaces. Requalify the name corpus after data changes.
 Applications converting Unicode input must keep that conversion separate from ACME identity checks.
+
+## 16.6 Reserving the exact retry nonce
+
+The original attempt receives and acknowledges a definitive
+[badNonce rejection](05-crypto-jose.md#52-replay-protection) even when the response cannot support a
+retry. In an eligible durable operation, the executor reserves the response nonce before waiting for
+settlement. Waiting until after settlement and pin release would let a concurrent consumer take a
+duplicate grant during either storage call. Publishing the value to the shared cache would also lose
+its association with the rejected request.
+
+Hold the replacement and all earlier checkouts for the lifetime of the operation. This costs up to
+six live entries per operation, with an independent hard client ceiling. Capacity exhaustion stops
+the retry and leaves the acknowledged rejection visible. Settlement and release still run. Never
+persist those nonce bytes. A process restart invalidates all checkouts.
+
+## 16.7 Exercising a private signing path
+
+The first end-to-end wire check uses a [repository test](../../dev/scripts/test_signed_peer.py) in a
+temporary copy. It adds a test module declaration to the private unit test tree. Exporting an
+untyped signing function would bypass operation-specific controls. Adding a regular dependency on
+the unpublished mock would prevent an isolated client package. The temporary test has a maintenance
+cost because its module path and exact test inventory must follow the executor. Replace it with
+public operation tests when they cover the same grants, signatures, transport and recovery cases.

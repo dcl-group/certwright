@@ -59,7 +59,12 @@ The isolated dependency study compiled the candidate selections, including all f
 arm64 with Rust 1.99.0 and 1.100.1. The all-feature HTTP variant added nine active normal/build
 packages compared with direct httparse 1.10.1, counting distinct versions across all targets. This
 comparison excludes the mock. The study graph contained two syn versions. A lockfile entry for ring
-was inactive in the inspected normal and build features. Repeat the checks with the actual code.
+was inactive in the inspected normal and build features. These historical figures describe a
+candidate. The current client imports public keys, parses PKCS #10 with borrowed `der` readers and
+uses `idna` for DNS validation. The mock explicitly depends on the provider, base64ct, serde and
+serde_json for independent signature checks. Keep the provider-only client independent of Tokio,
+rustls and Hyper. Check normal and build edges separately from test feature unification.
+
 AWS-LC also requires native build tools. Check C compiler, assembler and any platform-specific CMake
 or bindgen requirements against the
 [pinned build guidance](https://github.com/aws/aws-lc-rs/blob/v1.20.0/README.md) before claiming

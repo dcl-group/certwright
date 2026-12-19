@@ -29,7 +29,13 @@ injected faults with the independent peer.
 
 The [local cryptography API](dev/certwright/README.md#local-cryptography) checks public keys and
 distinguishes JWK thumbprints from SPKI fingerprints. Use your own provider or enable `aws-lc-rs`
-for ES256 signing and verification, SHA-256 and provisioned HS256 keys.
+for ES256 signing and verification, SHA-256 and provisioned HS256 keys. Use `DnsNames` and
+`CheckedCsr` to compare an existing caller-signed PKCS #10 request with an expected DNS set. The
+caller verifies the CSR signature and owns the leaf key.
+
+The [signed exchange tests](TESTING.md#loopback-https-and-worker-loss) exercise replay protection,
+JWS and external account binding through an independent peer. These exchanges are private to the
+client. Discovery remains the only public network operation.
 
 ## Planned certificate workflow
 

@@ -7,8 +7,11 @@ The [offline example](../../dev/certwright/examples/directory.rs) uses the imple
 connector identity, in that order. `directory` is the first operation. It needs no key or crypto
 adapter. `cached_directory` reads the last accepted snapshot without a request. It returns a
 standalone `FailureKind` on local failure. The category and the operation-level `Failure` implement
-`std::error::Error` with bounded messages. The rest of this chapter and the
-[appendix](api-contract.rs) describe the target including signed operations.
+`std::error::Error` with bounded messages. [Provider attachment](#21-construction),
+[key roles](05-crypto-jose.md#53-excluding-account-keys-from-certificates), checked DNS sets and
+caller-signed CSR parsing are available locally. The
+[signed executor](05-crypto-jose.md#implementation-boundary) is private. The
+[appendix](api-contract.rs) and operation table describe the target API.
 
 For the current contracts, see the [observer](../../dev/certwright/src/exchange/authority.rs) and
 [transport](../../dev/certwright/src/transport.rs). The observer issues one allocation per request.

@@ -2,8 +2,10 @@
 
 **Development preview.** This document specifies the full target behavior. The implemented
 [directory operation](../../dev/certwright/examples/directory.rs) exercises the exchange boundary.
-The [mock](../../dev/mock/README.md) provides loopback TLS and scripted HTTP faults. Remaining
-operations are design contracts. Names may change before the consumer gates pass. Consult the
+The [local APIs](../../dev/certwright/README.md#local-cryptography) validate names, keys and
+caller-signed requests. A private executor and [loopback peer](../../dev/mock/README.md) exercise
+ES256, EAB and replay protection. Account, order and certificate operations are design contracts.
+Names may change before the consumer gates pass. Consult the
 [verification records](../verification/README.md) for tested scope.
 
 ## 1. Scope and ownership
