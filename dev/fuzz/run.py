@@ -58,6 +58,47 @@ def framing_contexts():
                     yield tag + b"L1,1\0" + advice
 
 
+def document_contexts():
+    """RFC 8555 §§6.6, 6.7.1 and 7.1.1, RFC 7807 §3.1, design §§3.2 and 6.1."""
+    directory = {
+        "newNonce": "https://ca.example/n",
+        "newOrder": "https://ca.example/o",
+        "newAccount": "https://ca.example/a",
+        "revokeCert": "https://ca.example/r",
+        "renewalInfo": "https://ca.example/ari/",
+        "keyChange": "https://other.example/k",
+        "newAuthz": "https://other.example/z",
+        "extension": [3],
+        "meta": {
+            "termsOfService": "https://ca.example/terms",
+            "website": "inert",
+            "caaIdentities": ["Ca.Example", "authority.example"],
+            "externalAccountRequired": True,
+            "profiles": {"b": "legacy", "a": "data:,"},
+            "extra": False,
+        },
+    }
+    identifier = {"type": "dns", "value": "BAD name!"}
+    sub = {
+        "type": "urn:ietf:params:acme:error:rateLimited",
+        "title": "Title", "status": 429, "detail": "Description", "instance": "opaque",
+        "identifier": identifier,
+    }
+    for obj in (
+        directory,
+        directory | {"renewalInfo": "https://ca.example/ari?a"},
+        {"type": "urn:test", "subproblems": [sub, {"type": "urn:x"}]},
+        {"type": "urn:test", "identifier": identifier},
+        {"type": sub["type"], "status": 400},
+        {"type": sub["type"], "title": "Title", "detail": "Detail", "instance": "/opaque"},
+        {"type": "urn:test", "subproblems": [sub | {"subproblems": []}]},
+        {"type": "urn:test", "subproblems": [sub | {"identifier": {"value": "missing"}}]},
+    ):
+        yield json.dumps(obj, separators=(",", ":")).encode()
+    for count in (63, 64, 65):
+        yield json.dumps({"type": "urn:p", "subproblems": [sub] * count}).encode()
+
+
 def delay_contexts():
     """RFC 9110 §§5.6.7 and 10.2.3 at 2026-12-18T00:00:00Z, design §4.4."""
     epoch = b"Thu, 01 Jan 1970 00:00:00 GMT"
@@ -177,6 +218,7 @@ def seeds():
     batches["framing"].extend(framing_contexts())
     batches["link"].extend(index_contexts())
     batches["retry"].extend(delay_contexts())
+    batches["json"].extend(document_contexts())
     for n in (511, 512, 513, 8191, 8192, 8193):
         batches["url"].append(base.ljust(n, b"a"))
     for n in (65535, 65536, 65537):

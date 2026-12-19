@@ -37,7 +37,11 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   lowered limits. A separate RFC 3986 comparison covers dot-segment-free paths, including empty
   queries and network-path references. It also requires acceptance for a known-valid subset. The
   [workspace comparison](../certwright/tests/support/uri_reference.rs) exercises dot segments.
-- `json` gives the same bytes to the directory and error paths through a single-use client.
+- [`json`](src/documents.rs) supplies the same bytes to directory and error decoders, then checks
+  every accepted endpoint, metadata member, problem and identifier against a separate JSON value
+  tree. Only the top-level type with a compatible HTTP status can establish a body rate limit. This
+  tree uses the same JSON library and cannot prove duplicate detection. Independent tests exercise
+  repeated decoded keys, including within a subproblem.
 - [`link`](src/links.rs) supplies NUL-delimited Link occurrences. Empty input omits the field. The
   public directory GET and a separate resource inspection use the same effective URL. In the
   resource case the configured directory is at `/directory`. Check exact index spelling, anchor

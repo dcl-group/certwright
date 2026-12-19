@@ -61,10 +61,12 @@ use protocol::{
 };
 
 mod delay;
+mod documents;
 mod framing;
 mod links;
 mod references;
 pub use delay::retry;
+pub use documents::json;
 pub use framing::framing;
 pub use links::link;
 pub use references::url;
@@ -272,38 +274,6 @@ fn sample(status: u16, fields: &[Field<'_>], data: &[u8]) -> Sample {
         parse_bytes,
         #[cfg(test)]
         total_bytes,
-    }
-}
-
-/// Feed the same bytes to the directory and problem paths, including malformed UTF-8.
-///
-/// # Panics
-///
-/// Reports a fuzz failure if malformed data passes validation or an output exceeds a field limit.
-pub fn json(input: &[u8]) {
-    let success = sample(200, &[("Content-Type", b"application/json")], input);
-    let error = sample(403, &[("Content-Type", b"application/problem+json")], input);
-    let failure = error.outcome.unwrap_err();
-    if input.len() > 65_536 || str::from_utf8(input).is_err() {
-        assert!(success.outcome.is_err() && failure.problem.is_none());
-    }
-    if let Ok(value) = success.outcome {
-        let data = value.value.data();
-        assert!(data.profiles().len() <= 128 && data.caa_identities().len() <= 128);
-        for profile in data.profiles() {
-            assert!((1..=256).contains(&profile.name().len()));
-            assert!(!profile.name().chars().any(char::is_control));
-            assert!(profile.descriptor().len() <= 4096);
-        }
-        for endpoint in [data.new_nonce(), data.new_order(), data.new_account()] {
-            assert!(endpoint.as_str().len() <= 8192);
-            assert!(endpoint.same_origin(value.value.scope().directory().target()));
-        }
-    }
-    if let Some(problem) = failure.problem {
-        assert!(problem.problem_type().len() <= 2048 && problem.subproblems().len() <= 64);
-        assert!(problem.detail().is_none_or(|d| d.len() <= 4096));
-        assert!(problem.title().is_none_or(|t| t.len() <= 1024));
     }
 }
 
