@@ -33,7 +33,7 @@ mod inventory;
 mod requirements;
 
 // RFC 8555 §6.5 and design §5.2. One initial signature and at most five successors.
-const MAX_POSTS: u8 = 6;
+pub(crate) const MAX_POSTS: u8 = 6;
 type Body = Zeroizing<Vec<u8>>;
 type Registration<'a> = dyn Fn(Option<&[u8]>) -> Result<Body, FailureKind> + Send + Sync + 'a;
 

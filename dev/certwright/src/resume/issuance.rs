@@ -19,6 +19,7 @@ enum Kind {
     Challenge,
     Certificate,
     ListCursor,
+    Collection,
 }
 
 impl Kind {
@@ -30,6 +31,7 @@ impl Kind {
             Self::Challenge => "challenge",
             Self::Certificate => "certificate",
             Self::ListCursor => "list_cursor",
+            Self::Collection => "collection",
         }
     }
 
@@ -125,6 +127,8 @@ macro_rules! record {
 }
 
 mod children;
+mod collection;
+pub use collection::*;
 mod cursor;
 pub use cursor::ListCursorRecord;
 mod decode;

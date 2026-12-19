@@ -37,7 +37,7 @@ pub(super) fn measure(
     if doc.bytes > kind.limit(limits)
         || doc.members > limits.json_members()
         || values.is_none_or(|n| n > limits.json_values())
-        || (output.has_array && limits.json_depth() < 2)
+        || output.depth > limits.json_depth()
         || doc.longest > limits.json_key_bytes()
         || doc.keys > limits.json_total_key_bytes()
     {
@@ -69,7 +69,7 @@ fn capacity(_: fmt::Error) -> ResumeError {
 pub(super) struct Output<'a> {
     doc: Document<'a>,
     elements: usize,
-    has_array: bool,
+    depth: usize,
 }
 
 impl Output<'_> {
@@ -120,7 +120,7 @@ impl Output<'_> {
         key: &str,
         values: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), ResumeError> {
-        self.has_array = true;
+        self.depth = self.depth.max(2);
         self.doc.key(key).map_err(capacity)?;
         self.doc.write_char('[').map_err(capacity)?;
         for (index, value) in values.into_iter().enumerate() {
@@ -230,7 +230,7 @@ impl Output<'_> {
     fn hashes(&mut self, key: &str, values: &[crate::Digest]) -> Result<(), ResumeError> {
         use base64ct::{Base64UrlUnpadded, Encoding};
         use zeroize::Zeroizing;
-        self.has_array = true;
+        self.depth = self.depth.max(2);
         self.elements = self
             .elements
             .checked_add(values.len())
@@ -270,5 +270,51 @@ impl Fields for super::ListCursorRecord {
         output.time("expires", cursor.budget().expires())?;
         output.doc.key("incomplete").map_err(capacity)?;
         write!(output.doc, "{}", cursor.incomplete()).map_err(capacity)
+    }
+}
+
+impl Fields for super::CollectionRecord {
+    fn emit(&self, output: &mut Output<'_>) -> Result<(), ResumeError> {
+        let grant = self.budget();
+        output.binary("issuance", grant.issuance().as_bytes())?;
+        output.time("expires", grant.expires())?;
+        output.number("attempt_limit", u64::from(grant.attempt_limit()))?;
+        output.number(
+            "byte_limit",
+            u64::try_from(grant.byte_limit()).map_err(|_| ResumeError::LimitExceeded)?,
+        )?;
+        output.number(
+            "path_limit",
+            u64::try_from(grant.path_limit()).map_err(|_| ResumeError::LimitExceeded)?,
+        )?;
+        output.hashes("targets", self.target().as_slice())?;
+        output.array("edges", [])?;
+        output.array("pending", [])?;
+        output.artifact(self.primary().map(|primary| primary.artifact().version))?;
+        output.binary("ledger", self.ledger().id().as_bytes())?;
+        output.number("ledger_revision", self.ledger().revision())
+    }
+}
+
+impl Output<'_> {
+    fn artifact(&mut self, version: Option<super::RecordVersion>) -> Result<(), ResumeError> {
+        self.doc.key("artifacts").map_err(capacity)?;
+        self.doc.write_char('[').map_err(capacity)?;
+        if let Some(version) = version {
+            // Design §10.1. The sole nested object adds itself and two scalar values.
+            // Count keys globally and members per object. The root always has more than two.
+            self.depth = 3;
+            self.elements = self
+                .elements
+                .checked_add(3)
+                .ok_or(ResumeError::LimitExceeded)?;
+            let outer = std::mem::take(&mut self.doc.members);
+            self.doc.write_char('{').map_err(capacity)?;
+            self.binary("id", version.id().as_bytes())?;
+            self.number("revision", version.revision())?;
+            self.doc.write_char('}').map_err(capacity)?;
+            self.doc.members = outer;
+        }
+        self.doc.write_char(']').map_err(capacity)
     }
 }

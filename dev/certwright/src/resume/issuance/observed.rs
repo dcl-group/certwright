@@ -38,7 +38,7 @@ impl OrderRecord {
         Ok(record)
     }
 
-    fn compare_observation(&self, order: &OrderObservation) -> Result<(), ResumeError> {
+    pub(super) fn compare_observation(&self, order: &OrderObservation) -> Result<(), ResumeError> {
         if self.observation.is_some_and(|id| id != order.observed_by())
             || self.observed_at() != order.observed_at()
             || !self.reference().same_resource(order.reference())

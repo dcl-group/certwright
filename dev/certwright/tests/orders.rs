@@ -9,6 +9,8 @@ use certwright::{
     OrderStatus, Purpose, Stage,
 };
 
+#[path = "orders/collection.rs"]
+mod collection;
 #[path = "orders/creation.rs"]
 mod creation;
 #[path = "orders/dns.rs"]

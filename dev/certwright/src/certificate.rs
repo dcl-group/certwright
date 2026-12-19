@@ -11,7 +11,7 @@ use crate::{
 };
 
 mod der;
-mod pem;
+pub(crate) mod pem;
 
 // Design §12.3. Never delegate formatting to certificate bytes, paths, links or hashes.
 macro_rules! redacted {
@@ -182,7 +182,7 @@ pub struct Primary(Arc<Candidate>);
 redacted!(Primary);
 
 struct Candidate {
-    order: OrderReference,
+    order: crate::OrderObservation,
     budget: CollectionBudget,
     formats: Formats,
     observed_by: ObservationId,
@@ -197,6 +197,10 @@ impl Primary {
     /// Authenticated order used for this download, without live submission authority.
     #[must_use]
     pub fn order(&self) -> &OrderReference {
+        self.order_observation().reference()
+    }
+
+    pub(crate) fn order_observation(&self) -> &crate::OrderObservation {
         &self.0.order
     }
 
@@ -283,7 +287,7 @@ impl Primary {
         original.extend_from_slice(bytes);
         let digest = crypto.sha256(bytes).map_err(|_| FailureKind::Crypto)?;
         Ok(Self(Arc::new(Candidate {
-            order: request.certificate.order().reference().clone(),
+            order: request.certificate.order().clone(),
             budget: request.budget,
             formats: request.formats,
             observed_by: id,

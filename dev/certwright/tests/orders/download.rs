@@ -26,7 +26,7 @@ const MEDIA: &str = "application/pem-certificate-chain";
 const ALTERNATE: &str = "/issuer/%62?q=%2f&q=%2F";
 const LINK: &str = r#"<../issuer/%62?q=%2f&q=%2F>; rel="alternate"; title="private-path, two""#;
 
-fn grant(p: &Peer, bytes: usize, attempts: u32) -> CollectionBudget {
+pub(super) fn grant(p: &Peer, bytes: usize, attempts: u32) -> CollectionBudget {
     let limits = p
         .client
         .limits()
@@ -50,13 +50,13 @@ fn grant(p: &Peer, bytes: usize, attempts: u32) -> CollectionBudget {
     .unwrap()
 }
 
-fn step(p: &Peer, nonce: &str, reply: &Reply<'_>) -> Step {
+pub(super) fn step(p: &Peer, nonce: &str, reply: &Reply<'_>) -> Step {
     p.kid(CERTIFICATE, nonce, "", reply)
         .expect_header("accept", MEDIA.as_bytes())
         .unwrap()
 }
 
-fn fetch(
+pub(super) fn fetch(
     p: &Peer,
     account: &Bound<'_>,
     certificate: &CertificateRef,

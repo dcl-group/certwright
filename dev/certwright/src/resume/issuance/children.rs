@@ -273,6 +273,7 @@ impl ChallengeRecord {
 /// This projection cannot authorize a download or establish trust in a certificate.
 pub struct CertificateRecord {
     meta: Metadata,
+    pub(super) order: OrderRecord,
     url: Target,
     issuance: RecordId,
 }
@@ -306,6 +307,7 @@ impl CertificateRecord {
         Self {
             meta: Metadata::new(version, parent.version(), observed_at, routing)?,
             url: url.clone(),
+            order: parent.clone(),
             issuance,
         }
         .measured(limits)
@@ -389,7 +391,7 @@ mod tests {
     use crate::{DirectoryUrl, ProviderId, Scope};
 
     use super::{
-        CertificateRecord, Limits, Metadata, RecordId, RecordVersion, ResumeError, RoutingPolicy,
+        ChallengeRecord, Limits, Metadata, RecordId, RecordVersion, ResumeError, RoutingPolicy,
         Target,
     };
 
@@ -401,10 +403,10 @@ mod tests {
         let routes =
             RoutingPolicy::new(Scope::new(ProviderId::new([1; 16]).unwrap(), 1, directory));
         let version = |byte| RecordVersion::new(RecordId::new([byte; 16]).unwrap(), 1);
-        let mut record = CertificateRecord {
+        let mut record = ChallengeRecord {
             meta: Metadata::new(version(2), version(3), UNIX_EPOCH, &routes).unwrap(),
             url: Target::parse("https://ca.example/c", &limits).unwrap(),
-            issuance: RecordId::new([4; 16]).unwrap(),
+            status: zeroize::Zeroizing::new("pending".to_owned()),
         }
         .measured(&limits)
         .unwrap();
