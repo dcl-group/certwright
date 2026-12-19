@@ -5,7 +5,7 @@ use zeroize::Zeroizing;
 use crate::{
     AccountClaim, AccountKey, AttemptOrigin, Certainty, Client, Clock, Crypto, DirectorySnapshot,
     Durability, EabHandle, FailureKind, JournalId, Method, Observer, OperationContext, Outcome,
-    Purpose, ReceiptMetadata, Registry, Rejection, Signer, Stage, Target, Transport,
+    Purpose, ReceiptMetadata, Registry, Signer, Stage, Target, Transport,
     nonce::{Partition, Session},
     transport::RequestSpec,
 };
@@ -129,7 +129,14 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                     .await?;
             let mut attempt = history.begin(self.journal, &exchange.plan, r.effect)?;
             let result = self
-                .submit(&exchange, &mut attempt, &mut state, history, decode)
+                .submit(
+                    &exchange,
+                    &mut attempt,
+                    &mut state,
+                    history,
+                    decode,
+                    ordinal,
+                )
                 .await;
             // Each confirmed closure gets one cleanup transaction even on cooperative stop.
             let release = self.release(&exchange, &mut attempt).await;
@@ -138,8 +145,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 (_, Err(kind)) => Err(kind),
                 (result, Ok(())) => result,
             };
-            let status = attempt.summary.rejection;
-            let settled = attempt.summary.settled;
+            let retry = attempt.summary.settled && attempt.replacement_reserved;
             let nonce = attempt.nonce.take();
             history.end(attempt, false)?;
             if matches!(result, Err(FailureKind::Observer | FailureKind::Registry)) {
@@ -158,26 +164,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 }
                 return Ok(value);
             }
-            if !matches!(result, Err(FailureKind::Acme))
-                || !settled
-                || !status
-                    .is_some_and(|fact| fact.reason == Rejection::BadNonce && fact.acknowledged)
-                || self.durability != Durability::Durable
-                || ordinal == MAX_POSTS
-            {
+            if !matches!(result, Err(FailureKind::Acme)) || !retry {
                 return result;
             }
-            let Some((nonce, at)) = nonce else {
-                return result;
-            };
             history.credit()?;
-            if state
-                .session
-                .reserve(nonce, at, self.client.time.clock().now())
-                .is_err()
-            {
-                return result;
-            }
+            state.session.current(self.client.time.clock().now())?;
             state.origin = AttemptOrigin::RetryOf(exchange.plan.attempt());
         }
         Err(FailureKind::BudgetExhausted)
@@ -190,6 +181,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         state: &mut State<'_>,
         history: &mut History,
         decode: &(impl Fn(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Sync),
+        ordinal: u8,
     ) -> Result<R, FailureKind> {
         let ready = self.prepare(exchange, attempt, state, history).await;
         let (permit, payload) = match ready {
@@ -214,7 +206,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             drop(slot);
             return Err(exchange.close(attempt, reason).await);
         }
-        exchange.emit(slot, permit, attempt, &payload, decode).await
+        let retry = (self.durability == Durability::Durable && ordinal < MAX_POSTS)
+            .then_some(&mut state.session);
+        exchange
+            .emit(slot, permit, attempt, &payload, decode, retry)
+            .await
     }
 
     async fn prepare<'e>(

@@ -83,12 +83,16 @@ for this retry. Record the rejection and settle the attempt even when the replac
 invalid or repeated. Release any [attempt pin](#pin-state-transitions) only with the matching proof.
 A missing or unusable replacement ends the operation.
 
-For an eligible retry, await durable rejection acknowledgment, settlement and any required release
-before allocating a new ID. Recheck prerequisites and obtain a fresh pin for registration or
-finalization only. Obtain a fresh permit and sign the unchanged payload and target with the reserved
-nonce. Discard it on any failed prerequisite. Never substitute a nonce fetch or a cached value. Use
-the [finalization retry transition](10-recovery.md#closing-a-finalization-retry) to reserve or close
-the successor. All other settlements pass `FinalizeRetry::NoReservation`.
+For an eligible retry, reserve the exact replacement after durable rejection acknowledgment, before
+settlement. Keep it exclusive during settlement and pin release. Failure to obtain local capacity
+reports `BudgetExhausted` while preserving the rejection and its problem. An invalid or repeated
+replacement leaves the original ACME failure. Wait for successful settlement and any required
+release, then check freshness again before allocating a new ID. Recheck prerequisites and obtain a
+fresh pin for registration or finalization only. Obtain a fresh permit and sign the unchanged
+payload and target with the reserved nonce. Discard it on any failed prerequisite. Never substitute
+a nonce fetch or a cached value. Use the
+[finalization retry transition](10-recovery.md#closing-a-finalization-retry) to reserve or close the
+successor. All other settlements pass `FinalizeRetry::NoReservation`.
 
 The observer defaults to `Durability::Volatile`. A durable implementation must explicitly opt in. A
 complete signed badNonce refusal produces an `ObservationKind::Rejected` event, independent of its

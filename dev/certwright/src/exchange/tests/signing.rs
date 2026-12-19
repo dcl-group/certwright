@@ -63,9 +63,10 @@ struct Log {
     volatile: bool,
     repeat_id: bool,
     signer_delay: Duration,
+    permit_lifetime: Option<Duration>,
     control: Arc<Control>,
     public: AtomicUsize,
-    pending: bool,
+    pause_after: Option<Mark>,
     disk: Option<recovery::Disk>,
 }
 
@@ -133,7 +134,7 @@ impl Signer for Key {
 
     async fn sign(&self, _: &[u8]) -> AdapterResult<Signature> {
         self.log.note(Mark::Sign)?;
-        if self.log.pending {
+        if self.log.pause_after == Some(Mark::Sign) {
             std::future::pending::<()>().await;
         }
         if !self.log.signer_delay.is_zero() {

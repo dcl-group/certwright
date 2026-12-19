@@ -158,6 +158,82 @@ fn missing_no_store_is_diagnostic_and_duplicate_fields_allow_one_fallback() {
     assert_eq!(h.log.count(Debit), 4);
 }
 
+// Design §5.2. The retry must own the replacement during accounting and pin cleanup.
+#[test]
+fn the_replacement_is_exclusive_before_settlement_and_dropped_with_the_owner() {
+    use crate::nonce::{self, Partition};
+
+    let h = setup(
+        Log {
+            pause_after: Some(Reject),
+            ..Log::default()
+        },
+        vec![fresh(), Reply::rejection("AA", Some("AQ"))],
+    );
+    let compete = || {
+        let partition = Partition::Pending(h.claim.fingerprint());
+        let revision = h.directory.endpoint_revision();
+        let mut other = h.client.nonces.begin(revision, partition).unwrap();
+        let value = nonce::parse([b"AQ".as_slice()].into_iter(), h.client.limits())
+            .1
+            .unwrap();
+        other.reserve(value, std::time::Duration::ZERO, std::time::Duration::ZERO)
+    };
+    {
+        let mut future = pin!(h.submit(
+            1,
+            3,
+            Access::Register {
+                external: None,
+                encode: &registration,
+            }
+        ));
+        assert!(super::super::poll(future.as_mut()).is_pending());
+        assert_eq!(h.log.count(Reject), 1);
+        assert_eq!(h.log.count(Settle), 2);
+        assert_eq!(h.log.count(Release), 0);
+        assert_eq!(compete(), Err(FailureKind::InvalidResponse));
+    }
+    assert_eq!(h.log.count(Sign), 1);
+    assert_eq!(h.log.count(Release), 0);
+    // Dropping a future clears the in-memory exclusion and never returns a checkout to the cache.
+    assert_eq!(compete(), Ok(()));
+}
+
+#[test]
+fn local_capacity_failure_does_not_hide_the_rejection_or_trigger_a_fetch() {
+    use crate::nonce::{self, Partition};
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    use std::time::Duration;
+
+    let h = setup(
+        Log::default(),
+        vec![fresh(), Reply::rejection("AA", Some("AQ"))],
+    );
+    let revision = h.directory.endpoint_revision();
+    let mut held = Vec::new();
+    for index in 0_u16..1023 {
+        let partition = Partition::Pending(h.claim.fingerprint());
+        let mut other = h.client.nonces.begin(revision, partition).unwrap();
+        let mut bytes = [0; 3];
+        let text = Base64UrlUnpadded::encode(&index.to_be_bytes(), &mut bytes).unwrap();
+        let value = nonce::parse([text.as_bytes()].into_iter(), h.client.limits())
+            .1
+            .unwrap();
+        other
+            .reserve(value, Duration::ZERO, Duration::ZERO)
+            .unwrap();
+        held.push(other);
+    }
+    let failure = h.register(1, 4).unwrap_err();
+    assert_eq!(failure.effect, Certainty::Rejected);
+    assert_eq!(failure.kind, FailureKind::BudgetExhausted);
+    assert!(failure.problem.is_some());
+    assert_eq!(h.log.count(Release), 1);
+    assert_eq!(h.log.count(Sign), 1);
+    assert_eq!(h.log.count(Debit), 2);
+}
+
 #[test]
 fn a_rejection_alone_never_creates_a_retry_or_substitute_fetch() {
     for replacement in [None, Some("A"), Some("AA"), Some("AB")] {
@@ -400,7 +476,7 @@ fn interrupted_journal_or_inventory_work_never_produces_an_extra_post() {
 fn a_stop_while_the_signer_is_pending_closes_the_parent_and_discards_the_checkout() {
     let h = setup(
         Log {
-            pending: true,
+            pause_after: Some(Sign),
             ..Log::default()
         },
         vec![fresh()],

@@ -59,11 +59,14 @@ impl Observer for Journal {
         &self,
         request: AdmissionRequest<'a>,
     ) -> impl Future<Output = AdapterResult<Admission<'a>>> + Send {
-        assert!(request.plan().endpoint_revision().is_some());
+        assert_eq!(
+            request.plan().endpoint_revision().is_none(),
+            request.plan().purpose() == crate::Purpose::Directory
+        );
         ready(
             self.0
                 .note(Mark::Admit)
-                .and_then(|()| request.grant_for(super::SECOND)),
+                .and_then(|()| request.grant_for(self.0.permit_lifetime.unwrap_or(super::SECOND))),
         )
     }
 
@@ -98,10 +101,14 @@ impl Observer for Journal {
         ready(self.0.note(mark))
     }
 
-    fn settle(&self, settlement: Settlement<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
+    async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
         assert_eq!(settlement.plan().attempt(), settlement.attempt().id);
         assert!(settlement.attempt().dispatched());
-        ready(self.0.note(Mark::Settle))
+        self.0.note(Mark::Settle)?;
+        if self.0.pause_after == Some(Mark::Reject) && settlement.attempt().rejection.is_some() {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
     }
 }
 

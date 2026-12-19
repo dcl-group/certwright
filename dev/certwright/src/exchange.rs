@@ -56,6 +56,7 @@ struct Attempt {
     witness: Option<ExclusionWitness>,
     release: Option<ReleaseProof>,
     nonce: Option<(crate::nonce::Nonce, Duration)>,
+    replacement_reserved: bool,
 }
 
 impl Attempt {
@@ -66,7 +67,30 @@ impl Attempt {
             witness: None,
             release: None,
             nonce: None,
+            replacement_reserved: false,
         }
+    }
+
+    // RFC 8555 §6.5 and design §5.2. An acknowledged rejection is independent of
+    // replacement quality. Keep an eligible nonce exclusive across settlement and cleanup.
+    fn reserve_replacement(
+        &mut self,
+        session: &mut crate::nonce::Session<'_>,
+        now: Duration,
+    ) -> Result<(), FailureKind> {
+        if self
+            .summary
+            .rejection
+            .is_some_and(|fact| fact.reason == Rejection::BadNonce && fact.acknowledged)
+            && let Some((value, received)) = self.nonce.take()
+        {
+            match session.reserve(value, received, now) {
+                Ok(()) => self.replacement_reserved = true,
+                Err(FailureKind::InvalidResponse) => {}
+                Err(kind) => return Err(kind),
+            }
+        }
+        Ok(())
     }
 
     fn fenced(&mut self, plan: &Plan) {
@@ -370,7 +394,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             Ok(slot) => slot,
             Err(reason) => return Err(self.close(attempt, reason).await),
         };
-        self.emit(slot, permit, attempt, payload, decode).await
+        self.emit(slot, permit, attempt, payload, decode, None)
+            .await
     }
 
     // The slot and the permit are consumed together. Signing can recheck authorization
@@ -382,6 +407,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt: &mut Attempt,
         payload: &[u8],
         decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
+        retry: Option<&mut crate::nonce::Session<'_>>,
     ) -> Result<R, FailureKind> {
         // Drop this marker before the slot. A woken waiter must already see any abandoned
         // volatile dispatch, even if its waker immediately polls on this thread.
@@ -389,7 +415,13 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         let receipt = self.dispatch(permit, &live, attempt).await?;
         let body_limit = receipt.body_limit();
         // No early return between an acknowledged dispatch and the single settlement.
-        let result = self.stopped(self.handoff(receipt, attempt, payload, decode).await);
+        let mut result = self.stopped(self.handoff(receipt, attempt, payload, decode).await);
+        if matches!(result, Err(FailureKind::Acme))
+            && let Some(session) = retry
+            && let Err(kind) = attempt.reserve_replacement(session, self.client.time.clock().now())
+        {
+            result = Err(kind);
+        }
         let settlement = Settlement {
             plan: &self.plan,
             attempt: &attempt.summary,
