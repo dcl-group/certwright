@@ -19,9 +19,14 @@ use certwright::{
     ExternalAssociation, FailureKind, FramingPolicy, IsolatedRegistry, JournalId, KeyFingerprint,
     Limits, Method, NeverCancel, OperationContext, OperationId, Outcome, PendingAccount,
     ProductVersion, Purpose, Received, RecordId, RecordVersion, Registration, Registry, RegistryId,
-    ResumeError, RoutingPolicy, Scope, Target, TermsConsent, Transport, TransportIdentity,
-    Unconfirmed, VolatileObserver,
+    ReleaseKind, ResumeError, RoutingPolicy, Scope, Signer, Target, TermsConsent, Transport,
+    TransportIdentity, Unconfirmed, VolatileObserver,
 };
+
+#[path = "issuance.rs"]
+mod issuance;
+#[path = "replies.rs"]
+mod replies;
 
 // RFC 8555 §§7.1.1 and 7.3.4, ACME Profiles draft 03 §4. No URL is dereferenced.
 const DIRECTORY: &[u8] = br#"{
@@ -55,19 +60,24 @@ impl Peer {
             (4, Method::Head, Purpose::NewNonce) => ("/nonce", b"".as_slice(), Some("BA")),
             (5, Method::Post, Purpose::ReadAccount) => ("/acct/%41", EXISTING, Some("BQ")),
             (6, Method::Post, Purpose::UpdateContacts) => ("/acct/%41", UPDATED, Some("Bg")),
-            _ => return Err(AdapterError::PolicyDenied),
+            _ => replies::step(index, &request)?,
         };
         let target = request.target().clone();
         let has_body = !request.payload().is_empty();
+        let accept = (request.purpose() == Purpose::Download).then_some(replies::PEM);
         if target.authority() != "127.0.0.1"
             || target.origin_form() != expected
             || has_body != (request.method() == Method::Post)
+            || request.accept() != accept
         {
             return Err(AdapterError::PolicyDenied);
         }
         let length = body.len().to_string();
         let mut fields = vec![
-            ("Content-Type", b"application/json".as_slice()),
+            (
+                "Content-Type",
+                accept.unwrap_or("application/json").as_bytes(),
+            ),
             ("Content-Length", length.as_bytes()),
         ];
         if let Some(value) = nonce {
@@ -75,6 +85,11 @@ impl Peer {
         }
         if request.purpose() == Purpose::NewAccount {
             fields.push(("Location", LOCATION.as_bytes()));
+        }
+        // RFC 8555 §7.4. Only creation returns a 201 and a new order Location.
+        if request.purpose() == Purpose::NewOrder {
+            fields.push(("Location", replies::LOCATION.as_bytes()));
+            return request.respond(&target, 201, fields, body);
         }
         request.respond(&target, 200, fields, body)
     }
@@ -137,10 +152,36 @@ fn accepted<T>(
     let evidence = &observed.evidence;
     let attempt = evidence
         .decisive_attempt()
-        .ok_or("missing account evidence")?;
+        .ok_or("missing exchange evidence")?;
     assert_eq!(attempt.purpose, purpose);
-    assert_eq!(attempt.status, Some(200));
+    let status = if purpose == Purpose::NewOrder {
+        201
+    } else {
+        200
+    };
+    assert_eq!(attempt.status, Some(status));
     assert_eq!(attempt.effect, effect);
+    // Only registration and the first authenticated account read need a nonce child here.
+    if !matches!(purpose, Purpose::NewAccount | Purpose::ReadAccount) {
+        assert_eq!(evidence.attempts.len(), 1);
+    }
+    if purpose == Purpose::Finalize {
+        assert!(
+            attempt.pin.as_ref().is_some_and(|pin| {
+                pin.id.is_some() && pin.released == Some(ReleaseKind::Settled)
+            })
+        );
+    } else if purpose != Purpose::NewAccount {
+        assert!(attempt.pin.is_none());
+    }
+    if purpose == Purpose::Download {
+        assert_eq!(attempt.body_grant, Some(replies::CHAIN.len()));
+        assert_eq!(attempt.body_bytes, attempt.body_grant);
+        assert!(attempt.issuance.primary().is_some_and(|candidate| {
+            candidate.observed_by().attempt() == attempt.id
+                && Some(candidate.observed_by().journal()) == evidence.journal
+        }));
+    }
     assert!(
         evidence
             .attempts
@@ -150,7 +191,7 @@ fn accepted<T>(
     Ok(observed.value)
 }
 
-fn denied(outcome: Outcome<AccountSnapshot>, kind: FailureKind) {
+fn denied<T>(outcome: Outcome<T>, kind: FailureKind) {
     assert!(matches!(outcome, Err(failure) if failure.kind == kind
         && failure.effect == Certainty::Unsent && failure.evidence.attempts.is_empty()));
 }
@@ -179,6 +220,12 @@ impl Caller {
             Purpose::ReadAccount,
             Purpose::UpdateContacts,
             Purpose::ListOrders,
+            Purpose::ReadOrder,
+            Purpose::ReadAuthorization,
+            Purpose::ReadChallenge,
+            Purpose::Acknowledge,
+            Purpose::Finalize,
+            Purpose::Download,
         ] {
             routing = routing.with_address(
                 purpose,
@@ -343,6 +390,11 @@ pub(super) async fn exercise(
     limits: Limits,
 ) -> Result<(), Box<dyn Error>> {
     let calls = Arc::new(AtomicUsize::new(0));
+    let limits = limits
+        .with_listing_pages(1)?
+        .with_listing_candidates(1)?
+        .with_collection_paths(1)?
+        .with_collection_bytes(replies::CHAIN.len())?;
     let caller = Caller::new(scope, fingerprint, limits, Arc::clone(&calls))?;
     let client = &caller.client;
     let inventory = caller.inventory.as_ref();
@@ -395,6 +447,10 @@ pub(super) async fn exercise(
             .is_some_and(|echo| echo.as_slice() == contacts)
     );
 
+    assert_eq!(calls.load(Ordering::Relaxed), 7);
+    let current = Account::new(&identity, updated.usable().ok_or("missing active account")?);
+    issuance::exercise(&caller, &current, &directory, signer.public()?).await?;
+
     inventory.retire(scope, claim)?;
     denied(
         client
@@ -402,6 +458,6 @@ pub(super) async fn exercise(
             .await,
         FailureKind::KeyConflict,
     );
-    assert_eq!(calls.load(Ordering::Relaxed), 7);
+    assert_eq!(calls.load(Ordering::Relaxed), replies::EXCHANGES);
     Ok(())
 }

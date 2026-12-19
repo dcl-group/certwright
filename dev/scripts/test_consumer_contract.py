@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 DEV = Path(__file__).resolve().parents[1]
+OPERATION_SIGNATURE = (
+    "fn invalid<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>("
+    "client: &Client<T, O, C, K>, op: &OperationContext<'_>, "
+)
 CONTROL = """
 fn thumb(k: &AccountKey, c: &impl Crypto) -> AdapterResult<JwkThumbprint> { k.thumbprint(c) }
 fn identity(k: &PublicKey, c: &impl Crypto) -> AdapterResult<KeyFingerprint> { k.fingerprint(c) }
@@ -84,6 +88,110 @@ fn restore(bytes: &[u8], expected: RecordVersion, trusted: &AccountReference,
            routing: &RoutingPolicy, limits: &Limits) -> Result<AccountRecord, ResumeError> {
     AccountRecord::decode(bytes, expected, trusted, routing, limits)
 }
+
+// RFC 8555 §§7.4, 7.5 and 8.4. Type-check each step independently, without a poller.
+fn issuance<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
+    client: &Client<T, O, C, K>, op: &OperationContext<'_>, account: &Account<'_, S, G>,
+    names: DnsNames, profile: ProfileSelection, order: &OrderSnapshot, key: &AccountKey,
+    authorization: &AuthorizationSnapshot, approved: DnsApproval, csr: &CheckedCsr,
+    collection: &CollectionBudget,
+) {
+    let input = OrderInput::new(names).with_profile(profile);
+    send::<Outcome<OrderSnapshot>>(client.new_order(op, account, input));
+    send::<Outcome<OrderSnapshot>>(client.read_order(op, account, order.reference()));
+    for member in order.authorizations() {
+        send::<Outcome<AuthorizationSnapshot>>(client.read_authorization(op, account, member));
+    }
+    let _: Outcome<Dns01Material> = client.dns01(op, key, order, authorization);
+    if let Some(challenge) = authorization.challenge() {
+        send::<Outcome<ChallengeSnapshot>>(client.read_challenge(op, account, challenge));
+    }
+    send::<Outcome<ChallengeSnapshot>>(client.acknowledge(op, account, approved));
+    if let Some(ready) = order.ready() {
+        send::<Outcome<OrderSnapshot>>(client.finalize_csr(op, account, &ready, csr.der()));
+    }
+    if let Some(certificate) = order.certificate() {
+        send::<Outcome<Primary>>(client.download(op, account, certificate, &Formats::PemChain, collection));
+    }
+}
+fn propagated(material: Dns01Material, owner: &str, observed: &str) -> Result<DnsApproval, FailureKind> {
+    let _: (&str, &str, &ChallengeRef) = (material.owner(), material.value(), material.challenge());
+    material.approve(owner, observed)
+}
+fn reconcile(failure: &Failure) -> (CreationAction, Option<&OrderReference>, Option<BindingConflict>) {
+    (failure.creation_action(), failure.evidence.provisional_order.as_ref(), failure.evidence.binding_conflict)
+}
+// RFC 8555 §7.1.2.1 and design §10.4. A listing supplies comparison evidence only.
+fn investigation<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
+    client: &Client<T, O, C, K>, op: &OperationContext<'_>, account: &Account<'_, S, G>,
+    cursor: Option<&ListCursor>, page: &OrderPage, budget: &ListingBudget, evidence: &CandidateEvidence,
+) {
+    send::<Outcome<OrderPage>>(client.list_orders(op, account, cursor, budget));
+    for candidate in page.candidates() {
+        send::<Outcome<CandidateEvidence>>(client.inspect_order(op, account, candidate, budget));
+    }
+    let _: (&ListCursor, Option<&Target>) = (page.cursor(), page.cursor().next());
+    let _: (&ListedCandidate, &DnsNames, &OrderDetails) =
+        (evidence.candidate(), evidence.identifiers(), evidence.details());
+}
+fn spending(plan: &Plan, settlement: &Settlement<'_>) {
+    let _: (Option<&ListingBudget>, Option<&Download>) = (plan.listing(), plan.download());
+    let _: (usize, usize) = (settlement.body_limit(), settlement.body_charge());
+    let facts: &IssuanceEvidence = &settlement.attempt().issuance;
+    let _: (Option<&OrderPage>, Option<&CandidateEvidence>, Option<&Primary>) =
+        (facts.page(), facts.candidate(), facts.primary());
+    match plan.issuance() {
+        Some(Issuance::Finalize { order, csr }) => {
+            let _: (&OrderObservation, KeyFingerprint, Digest) =
+                (order.observation(), csr.fingerprint(), csr.digest());
+        }
+        Some(Issuance::Acknowledge(binding)) => { let _: &ChallengeRef = binding.challenge(); }
+        _ => {}
+    }
+}
+// RFC 8555 §7.4.2 and design §8.1. Verification is the application's responsibility.
+fn inspect_unverified(primary: &Primary) {
+    let _: (&OrderReference, &Target, &CollectionBudget) =
+        (primary.order(), primary.source(), primary.budget());
+    let _: (Formats, MediaType, Digest) = (primary.formats(), primary.media_type(), primary.digest());
+    let _: (&[u8], &[u8]) = (primary.pem(), primary.leaf_der());
+    for certificate in primary.certificates() { let _: &[u8] = certificate; }
+}
+// Design §10.1. Only a restored order reference can be passed to a reconciliation read.
+fn order_records(bytes: &[u8], version: RecordVersion, account: &AccountRecord,
+                 trusted: &OrderReference, routes: &RoutingPolicy, limits: &Limits,
+                 provisional: bool) -> Result<EncodedRecord, ResumeError> {
+    if provisional {
+        let record = ProvisionalOrderRecord::decode(bytes, version, account, trusted, routes, limits)?;
+        let _: &OrderReference = record.reference();
+        record.encode()
+    } else {
+        let record = OrderRecord::decode(bytes, version, account, trusted, routes, limits)?;
+        let _: &OrderReference = record.reference();
+        record.encode()
+    }
+}
+fn authorization_record(bytes: &[u8], version: RecordVersion, parent: &OrderRecord,
+                        url: &Target, name: &DnsName, routes: &RoutingPolicy, limits: &Limits)
+    -> Result<EncodedRecord, ResumeError> {
+    let record = AuthorizationRecord::decode(bytes, version, parent, url, name, routes, limits)?;
+    let _: (&Target, &DnsName, RecordVersion) = (record.url(), record.name(), record.parent());
+    record.encode()
+}
+fn challenge_record(bytes: &[u8], version: RecordVersion, parent: &AuthorizationRecord,
+                    url: &Target, routes: &RoutingPolicy, limits: &Limits)
+    -> Result<EncodedRecord, ResumeError> {
+    let record = ChallengeRecord::decode(bytes, version, parent, url, routes, limits)?;
+    let _: (&Target, &str, &str) = (record.url(), record.challenge_type(), record.status());
+    record.encode()
+}
+fn certificate_record(bytes: &[u8], version: RecordVersion, parent: &OrderRecord,
+                      url: &Target, issuance: RecordId, routes: &RoutingPolicy, limits: &Limits)
+    -> Result<EncodedRecord, ResumeError> {
+    let record = CertificateRecord::decode(bytes, version, parent, url, issuance, routes, limits)?;
+    let _: (&Target, RecordId, &[&str]) = (record.url(), record.issuance(), record.formats());
+    record.encode()
+}
 """
 
 
@@ -109,6 +217,16 @@ def no_display(kind):
         "E0277",
         "std::fmt::Display",
     )
+
+
+def no_serde(kind):
+    for bound in ("serde::Serialize", "serde::de::DeserializeOwned"):
+        yield Case(
+            f"fn invalid() {{ fn require<T: {bound}>() {{}} require::<{kind}>(); }}",
+            "E0277",
+            f"certwright::{kind}: {bound}",
+            uses_serde=True,
+        )
 
 
 def exhaustive_match(kind, variants):
@@ -425,10 +543,7 @@ def account_examples():
     )
 
     # Test the operation signatures. A generic Account can borrow any state.
-    signature = (
-        "fn invalid<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>("
-        "client: &Client<T, O, C, K>, op: &OperationContext<'_>, "
-    )
+    signature = OPERATION_SIGNATURE
     yield Case(
         signature + "a: &AccountIdentity<'_, S, G>, r: Registration) "
         "{ drop(client.register_account(op, a, r)); }",
@@ -491,13 +606,7 @@ def account_examples():
             "lifetime may not live long enough",
         )
     for kind in ("AccountRecord", "Confirmed", "EncodedRecord"):
-        for bound in ("serde::Serialize", "serde::de::DeserializeOwned"):
-            yield Case(
-                f"fn invalid() {{ fn require<T: {bound}>() {{}} require::<{kind}>(); }}",
-                "E0277",
-                f"certwright::{kind}: {bound}",
-                uses_serde=True,
-            )
+        yield from no_serde(kind)
     for kind in (
         "TermsConsent",
         "Contacts",
@@ -515,6 +624,290 @@ def account_examples():
         ("ListingCapability", ("Available(_)", "Missing", "Malformed")),
     ):
         yield exhaustive_match(kind, variants)
+
+
+def wrong_argument(given, expected, call, extra=""):
+    """Keep the other arguments valid so the primary span identifies the wrong input."""
+    return Case(
+        OPERATION_SIGNATURE
+        + f"a: &Account<'_, S, G>, v: {given}{extra}) {{ drop(client.{call}); }}",
+        "E0308",
+        f"expected `{expected}`, found `{given}`",
+    )
+
+
+def issuance_examples():
+    """Separate an authenticated observation from permission to perform the next step."""
+    for kind in (
+        "OrderInput",
+        "OrderReference",
+        "OrderDetails",
+        "OrderObservation",
+        "OrderSnapshot",
+        "AuthorizationRef",
+        "AuthorizationObservation",
+        "AuthorizationSnapshot",
+        "ChallengeRef",
+        "ChallengeDetails",
+        "ChallengeObservation",
+        "ChallengeSnapshot",
+        "CertificateRef",
+        "ListingBudget",
+        "PageRequest",
+        "OrderPage",
+        "ListedCandidate",
+        "CandidateEvidence",
+        "Finalization",
+        "CollectionBudget",
+        "Download",
+    ):
+        yield Case(f"fn forge() -> {kind} {{ {kind} {{}} }}", None, "private fields")
+    for kind in (
+        "OrderIntent",
+        "ReadyOrder",
+        "ListCursor",
+        "Dns01Material",
+        "DnsApproval",
+        "Acknowledgment",
+        "Primary",
+    ):
+        yield Case(
+            f"fn forge() -> {kind} {{ {kind}(Default::default()) }}",
+            "E0423",
+            "private fields",
+        )
+    for kind, field, value in (
+        ("OrderReference", "url", "target"),
+        ("AuthorizationRef", "url", "target"),
+        ("ChallengeRef", "token", "Default::default()"),
+        ("CertificateRef", "url", "target"),
+        ("ListedCandidate", "url", "target"),
+        ("Finalization", "leaf_fingerprint", "key"),
+        ("ListingBudget", "attempts", "42"),
+        ("CollectionBudget", "bytes", "42"),
+    ):
+        yield Case(
+            f"fn change(v: &mut {kind}, target: Target, key: KeyFingerprint) "
+            f"{{ v.{field} = {value}; }}",
+            "E0616",
+            f"field `{field}`",
+        )
+
+    # RFC 8555 §§7.1.2.1 and 7.4. No automatic adoption or promotion after a search.
+    for method in ("reference", "ready", "authorizations", "certificate"):
+        yield Case(
+            f"fn invalid(v: CandidateEvidence) {{ let _ = v.{method}(); }}",
+            "E0599",
+            f"no method named `{method}`",
+        )
+    for given, expected in (
+        ("ListedCandidate", "OrderReference"),
+        ("CandidateEvidence", "OrderSnapshot"),
+        ("OrderObservation", "ReadyOrder"),
+        ("Acknowledgment", "DnsApproval"),
+        ("Primary", "CertificateRef"),
+    ):
+        yield Case(
+            f"fn invalid(v: {given}) -> {expected} {{ v.into() }}",
+            "E0277",
+            f"certwright::{expected}: From<certwright::{given}>",
+        )
+    yield Case(
+        OPERATION_SIGNATURE + "a: &Account<'_, S, G, Unconfirmed>, input: OrderInput) "
+        "{ drop(client.new_order(op, a, input)); }",
+        "E0308",
+        "expected `&Account<'_, _, _>`, found `&Account<'_, S, G, Unconfirmed>`",
+    )
+    yield Case(
+        "fn invalid(names: DnsNames, v: &str) { let _ = OrderInput::new(names).with_profile(v); }",
+        "E0308",
+        "expected `ProfileSelection`, found `&str`",
+    )
+    yield wrong_argument("DnsNames", "OrderInput", "new_order(op, a, v)")
+    for given in ("&Target", "&ListedCandidate", "&CandidateEvidence", "&OrderIntent"):
+        yield wrong_argument(given, "&OrderReference", "read_order(op, a, v)")
+    for given in ("&Target", "&OrderReference"):
+        yield wrong_argument(
+            given,
+            "&ListedCandidate",
+            "inspect_order(op, a, v, b)",
+            ", b: &ListingBudget",
+        )
+    yield wrong_argument(
+        "&CollectionBudget", "&ListingBudget", "list_orders(op, a, None, v)"
+    )
+    yield wrong_argument(
+        "&CollectionBudget",
+        "&ListingBudget",
+        "inspect_order(op, a, c, v)",
+        ", c: &ListedCandidate",
+    )
+
+    # RFC 8555 §§7.5.1 and 8.4. Only a fresh propagation decision may trigger validation.
+    for given in ("&Target", "&AuthorizationObservation"):
+        yield wrong_argument(given, "&AuthorizationRef", "read_authorization(op, a, v)")
+    for given in ("&Target", "&ChallengeDetails", "&ChallengeObservation"):
+        yield wrong_argument(given, "&ChallengeRef", "read_challenge(op, a, v)")
+    for given in ("&PublicKey", "&JwkThumbprint", "&KeyFingerprint"):
+        yield wrong_argument(
+            given,
+            "&AccountKey",
+            "dns01(op, v, order, auth)",
+            ", order: &OrderSnapshot, auth: &AuthorizationSnapshot",
+        )
+    yield wrong_argument(
+        "&CandidateEvidence",
+        "&OrderSnapshot",
+        "dns01(op, key, v, auth)",
+        ", key: &AccountKey, auth: &AuthorizationSnapshot",
+    )
+    yield wrong_argument(
+        "&AuthorizationObservation",
+        "&AuthorizationSnapshot",
+        "dns01(op, key, order, v)",
+        ", key: &AccountKey, order: &OrderSnapshot",
+    )
+    for given in ("Dns01Material", "ChallengeRef", "Acknowledgment", "&DnsApproval"):
+        yield wrong_argument(given, "DnsApproval", "acknowledge(op, a, v)")
+    for kind in ("Dns01Material", "DnsApproval"):
+        yield Case(
+            f"fn invalid(v: {kind}) {{ let _ = v.clone(); }}",
+            "E0599",
+            "no method named `clone`",
+        )
+    yield Case(
+        "fn invalid(v: Dns01Material, owner: &str, value: &str) "
+        "{ let _ = v.approve(owner, value); let _ = v.approve(owner, value); }",
+        "E0382",
+        "moved value: `v`",
+    )
+    yield Case(
+        OPERATION_SIGNATURE + "a: &Account<'_, S, G>, proof: DnsApproval) "
+        "{ drop(client.acknowledge(op, a, proof)); drop(client.acknowledge(op, a, proof)); }",
+        "E0382",
+        "moved value: `proof`",
+    )
+
+    # RFC 8555 §§7.4, 7.4.2 and 11.1. A pin, a URL and signed DER are distinct inputs.
+    for given in ("&OrderSnapshot", "&OrderReference", "&CandidateEvidence", "&Target"):
+        yield wrong_argument(
+            given, "&ReadyOrder", "finalize_csr(op, a, v, der)", ", der: &[u8]"
+        )
+    for given in ("&AccountKey", "&Signature", "&CheckedCsr", "&ExclusionWitness"):
+        yield wrong_argument(
+            given, "&[u8]", "finalize_csr(op, a, ready, v)", ", ready: &ReadyOrder"
+        )
+    yield Case(
+        "fn invalid(s: Scope, op: OperationId, claim: AccountClaim, request: Finalization) "
+        "{ let _ = PinIntent::finalization(s, op, claim, request); }",
+        "E0624",
+        "associated function `finalization` is private",
+    )
+    for given in ("&Target", "&OrderReference", "&CandidateEvidence", "&Primary"):
+        yield wrong_argument(
+            given,
+            "&CertificateRef",
+            "download(op, a, v, &Formats::PemChain, b)",
+            ", b: &CollectionBudget",
+        )
+    yield wrong_argument(
+        "&ListingBudget",
+        "&CollectionBudget",
+        "download(op, a, cert, &Formats::PemChain, v)",
+        ", cert: &CertificateRef",
+    )
+    yield wrong_argument(
+        "&MediaType",
+        "&Formats",
+        "download(op, a, cert, v, b)",
+        ", cert: &CertificateRef, b: &CollectionBudget",
+    )
+    yield Case(
+        "fn implicit(v: &Primary) -> &[u8] { v }",
+        "E0308",
+        "expected `&[u8]`, found `&Primary`",
+    )
+    for kind in (
+        "OrderReference",
+        "OrderSnapshot",
+        "ReadyOrder",
+        "AuthorizationSnapshot",
+        "ChallengeRef",
+        "ChallengeSnapshot",
+        "Dns01Material",
+        "DnsApproval",
+        "Acknowledgment",
+        "ListCursor",
+        "ListedCandidate",
+        "CandidateEvidence",
+        "CertificateRef",
+        "Primary",
+    ):
+        yield no_display(kind)
+        yield from no_serde(kind)
+
+    for kind, variants in (
+        (
+            "OrderStatus",
+            ("Pending", "Ready", "Processing", "Valid", "Invalid", "Unknown(_)"),
+        ),
+        ("OrderOrigin", ("Created", "Read", "Finalized")),
+        ("BindingConflict", ("Provisional", "Confirmed")),
+        (
+            "CreationAction",
+            ("Quarantine", "ReconcileLocation", "InvestigateMissingLocation", "Stop"),
+        ),
+        (
+            "AuthorizationStatus",
+            (
+                "Pending",
+                "Valid",
+                "Invalid",
+                "Expired",
+                "Deactivated",
+                "Revoked",
+                "Unknown(_)",
+            ),
+        ),
+        (
+            "ChallengeStatus",
+            ("Pending", "Processing", "Valid", "Invalid", "Unknown(_)"),
+        ),
+        ("Formats", ("PemChain",)),
+    ):
+        yield exhaustive_match(kind, variants)
+
+
+def record_examples():
+    """Design §10.1. A v1 projection preserves evidence without restoring live permissions."""
+    for kind in (
+        "ProvisionalOrderRecord",
+        "OrderRecord",
+        "AuthorizationRecord",
+        "ChallengeRecord",
+        "CertificateRecord",
+    ):
+        yield Case(f"fn forge() -> {kind} {{ {kind} {{}} }}", None, "private fields")
+        yield no_display(kind)
+        yield from no_serde(kind)
+    for given in ("&ProvisionalOrderRecord", "&OrderRecord"):
+        yield wrong_argument(given, "&OrderReference", "read_order(op, a, v)")
+    yield wrong_argument(
+        "&OrderRecord", "&ReadyOrder", "finalize_csr(op, a, v, der)", ", der: &[u8]"
+    )
+    yield wrong_argument(
+        "&AuthorizationRecord", "&AuthorizationRef", "read_authorization(op, a, v)"
+    )
+    yield wrong_argument(
+        "&ChallengeRecord", "&ChallengeRef", "read_challenge(op, a, v)"
+    )
+    yield wrong_argument("ChallengeRecord", "DnsApproval", "acknowledge(op, a, v)")
+    yield wrong_argument(
+        "&CertificateRecord",
+        "&CertificateRef",
+        "download(op, a, v, &Formats::PemChain, b)",
+        ", b: &CollectionBudget",
+    )
 
 
 def packaged_client(root, toolchain, env):
@@ -635,10 +1028,15 @@ def main():
     args = parser.parse_args()
     legacy = list(invalid_examples())
     accounts = list(account_examples())
-    examples = legacy + accounts
+    issuance = list(issuance_examples())
+    records = list(record_examples())
+    examples = legacy + accounts + issuance + records
     sources = {"".join(case.source.split()) for case in examples}
-    if len(legacy) != 95 or len(accounts) != 75 or len(sources) != len(examples):
-        raise SystemExit("Expected 95 original and 75 account cases, all distinct")
+    counts = (len(legacy), len(accounts), len(issuance), len(records))
+    if counts != (95, 75, 139, 27) or len(sources) != len(examples):
+        raise SystemExit(
+            "Expected 95 original, 75 account, 139 issuance and 27 record cases, all distinct"
+        )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:
         root = Path(work).resolve()
         env = dict(
