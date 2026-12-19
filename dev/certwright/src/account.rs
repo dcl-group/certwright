@@ -20,6 +20,8 @@ macro_rules! redacted {
 }
 
 mod reference;
+#[cfg(test)]
+mod wire;
 
 pub use reference::{
     AccountReference, ExternalAssociation, ProvisionalAccountLocation, Unconfirmed,
