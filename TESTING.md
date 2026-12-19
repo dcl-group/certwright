@@ -20,7 +20,8 @@ npm run format:check
 npm run vectors
 cd dev
 cargo +1.100.1 fmt --all --check
-rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs certwright/tests/support/signed_peer.rs
+rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
+  certwright/tests/support/signed_peer.rs certwright/tests/support/jws_reference.rs
 cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
 python3 scripts/verify.py 1.99.0
@@ -29,8 +30,8 @@ python3 -I -B scripts/test_consumer_contract.py 1.99.0
 python3 -I -B scripts/test_consumer_contract.py stable
 python3 -I -B scripts/test_provider_consumer.py 1.99.0
 python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
-python3 -I -B scripts/test_signed_peer.py 1.99.0
-python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
+python3 -I -B scripts/test_signed_peer.py 1.99.0 --node
+python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint --node
 cargo +1.99.0 deny --locked check
 ```
 
@@ -131,11 +132,20 @@ nonblocking store.
 
 For real ES256 and EAB checks on loopback, use the
 [signed peer runner](dev/scripts/test_signed_peer.py) above. The executor is private until typed
-operations expose signing. The runner copies both crates to a temporary workspace, adds one
-[test module](dev/certwright/tests/support/signed_peer.rs) under the existing unit tests and checks
-its exact test inventory. Production sources, the checkout, the frozen lock and both package
+operations expose signing. The runner copies both crates to a temporary workspace, adds the
+[loopback module](dev/certwright/tests/support/signed_peer.rs) under the existing unit tests and
+checks the exact test inventory. Production sources, the checkout, the frozen lock and both package
 archives are unchanged. The mock stays out of normal client dependencies. Use `--lint` on the pinned
 formatting toolchain.
+
+With `--node` the runner also installs an
+[envelope generator](dev/certwright/tests/support/jws_reference.rs) in the temporary test tree. An
+[independent recipient](dev/scripts/jws_reference.mjs) uses the [pinned Node.js](.node-version) to
+check one ephemeral public JWK and 386 newly signed envelopes. Only the public key and synthetic
+records travel through a local pipe. The recipient reconstructs every expected input, checks the
+exact encoded segments and verifies ES256 using
+[IEEE P1363 signatures](https://nodejs.org/api/crypto.html#cryptoverifyalgorithm-data-key-signature-callback).
+The quality job runs this check. On a host without Node.js omit `--node` for only the TLS tests.
 
 On each of TLS 1.2 and 1.3 the script checks the exact protected URL and independently verified
 inner and outer signatures. For the durable simulation, it requires one effect across the first five

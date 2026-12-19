@@ -37,7 +37,8 @@ jobs:
       - run: cargo +1.100.1 fmt --all --check
       - run: |
           rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs \
-            scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs certwright/tests/support/signed_peer.rs
+            scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
+            certwright/tests/support/signed_peer.rs certwright/tests/support/jws_reference.rs
       - run: cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
       - run: cargo +1.100.1 doc --workspace --locked --all-features --no-deps
         env:
@@ -58,8 +59,8 @@ jobs:
         run: |
           cargo +1.100.1 fetch --locked
           python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
-      - name: Lint and run the private signing tests with the pinned compiler
-        run: python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
+      - name: Check signed traffic and verify fresh envelopes with Node.js
+        run: python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint --node
 
   test:
     name: Workspace and packages (${{ matrix.toolchain }})

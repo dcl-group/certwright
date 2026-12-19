@@ -43,8 +43,8 @@ python3 -I -B scripts/test_consumer_contract.py 1.99.0
 python3 -I -B scripts/test_consumer_contract.py 1.100.1
 python3 -I -B scripts/test_provider_consumer.py 1.99.0
 python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
-python3 -I -B scripts/test_signed_peer.py 1.99.0
-python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
+python3 -I -B scripts/test_signed_peer.py 1.99.0 --node
+python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint --node
 ```
 
 Repeat the Cargo commands with `+1.99.0` and `+1.100.1` after `cargo`. Use a host with both loopback
@@ -66,6 +66,13 @@ additional OpenSSL comparison use the
   POST-as-GET, literal braces, fixed-width ES256, an inner HS256 binding and the complete request
   ceiling. The [offline checker](../vectors/check.mjs) verifies seven fixed signed requests
   independently. Randomized signatures need to verify over the original segments.
+- A [separate recipient](../../dev/scripts/jws_reference.mjs) reconstructs the inputs for
+  [fresh ES256 signatures](../../dev/certwright/tests/support/jws_reference.rs). It derives each
+  nonce from 1–384 zero bytes. This spans all 384 canonical widths through 512 symbols. Check JWK
+  and account URL authorization, whitespace, zero-byte reads and literal braces. Two more records
+  exercise simultaneous 8,192-byte target and account URLs and a 1,048,576-byte wire body. A changed
+  message must fail verification. A one-byte payload increase at the ceiling must fail before
+  output.
 - [DNS inputs](../../dev/certwright/tests/names.rs) cover ASCII case, wildcard separation, the
   service-owner length and A-label round trips. [CSR tests](../../dev/certwright/tests/csr.rs) cover
   exact DER, original SET ordering, the DNS union across common names and subjectAltName, algorithm

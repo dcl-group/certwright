@@ -1,4 +1,4 @@
-"""Exercise the private signing executor against the separate mock on loopback only."""
+"""Exercise private signing with the loopback mock and an optional offline Node.js recipient."""
 
 import argparse
 import os
@@ -9,9 +9,10 @@ from pathlib import Path
 
 DEV = Path(__file__).resolve().parents[1]
 TARGET = "exchange::tests::signing::loopback::"
+REFERENCE = "jose::tests::reference::"
 
 
-def prepare(dest):
+def prepare(dest, *, node):
     """Keep the original production sources unchanged in both the checkout and the test."""
     for name in ("Cargo.toml", "Cargo.lock", "clippy.toml", "rustfmt.toml"):
         if (DEV / name).is_file():
@@ -32,16 +33,45 @@ def prepare(dest):
     )
     with (tests / "signing.rs").open("a", encoding="utf-8") as file:
         file.write('\n#[cfg(feature = "https")]\nmod loopback;\n')
+    if node:
+        root = dest / "certwright"
+        tests = root / "src/jose/tests"
+        tests.parent.chmod(0o700)
+        tests.mkdir(exist_ok=True)
+        tests.chmod(0o700)
+        tests.with_suffix(".rs").chmod(0o600)
+        shutil.copyfile(
+            DEV / "certwright/tests/support/jws_reference.rs", tests / "reference.rs"
+        )
+        with tests.with_suffix(".rs").open("a", encoding="utf-8") as file:
+            file.write('\n#[cfg(feature = "aws-lc-rs")]\nmod reference;\n')
+        root.chmod(0o700)
+        shutil.copyfile(DEV / "scripts/jws_reference.mjs", root / "jws_reference.mjs")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("toolchain", choices=("1.99.0", "1.100.1", "stable"))
     parser.add_argument("--lint", action="store_true")
+    parser.add_argument(
+        "--node",
+        action="store_true",
+        help="also check freshly signed JWS records with the pinned Node.js",
+    )
     args = parser.parse_args()
+    filters = [TARGET]
+    extra_sources = []
+    if args.node:
+        version = subprocess.check_output(
+            ["node", "-p", "process.versions.node"], text=True
+        )
+        if version.strip() != (DEV.parent / ".node-version").read_text().strip():
+            raise SystemExit("Install the Node.js version in .node-version")
+        filters.append(REFERENCE)
+        extra_sources.append(DEV / "certwright/tests/support/jws_reference.rs")
     with tempfile.TemporaryDirectory(prefix="certwright-signed-") as work:
         dest = Path(work)
-        prepare(dest)
+        prepare(dest, node=args.node)
         # A pinned offline toolchain may provide Cargo and rustc directly without rustup.
         native = args.toolchain != "stable" and all(
             subprocess.check_output([program, "-V"], text=True).split()[1]
@@ -64,6 +94,7 @@ def main():
                     "--edition",
                     "2024",
                     DEV / "certwright/tests/support/signed_peer.rs",
+                    *extra_sources,
                 ],
                 cwd=DEV,
                 env=environment,
@@ -77,7 +108,7 @@ def main():
             )
         # Cargo accepts a filter that matched no tests. Verify the exact test inventory first.
         inventory = subprocess.check_output(
-            [*cargo, "test", *flags, "--lib", TARGET, "--", "--list"],
+            [*cargo, "test", *flags, "--lib", "--", "--list", *filters],
             cwd=dest,
             env=environment,
             text=True,
@@ -90,11 +121,16 @@ def main():
                 "volatile_rejection_and_lost_delivery_stop",
             )
         }
+        if args.node:
+            expected.add(
+                REFERENCE
+                + "independent_recipient_checks_each_width_and_wire_limit: test"
+            )
         names = [line for line in inventory.splitlines() if line.endswith(": test")]
         if len(names) != len(expected) or set(names) != expected:
             raise SystemExit("Unexpected signed peer test inventory")
         subprocess.run(
-            [*cargo, "test", *flags, "--lib", TARGET],
+            [*cargo, "test", *flags, "--lib", "--", *filters],
             cwd=dest,
             env=environment,
             check=True,
