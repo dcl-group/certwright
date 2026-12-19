@@ -77,6 +77,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64ct"
+version = "1.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
 name = "bit-vec"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -107,6 +113,8 @@ dependencies = [
 name = "certwright"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "base64ct",
  "certwright-mock",
  "http-body-util",
  "hyper",

@@ -5,11 +5,10 @@
 The caller supplies an account signer with a stable public JWK, algorithm and permission to sign the
 exact protected input. Treat denial, cancellation and an inconsistent public identity as terminal
 for that attempt. No private-key export is required. Validate the public point and verify the
-returned signature over the exact input before dispatch. The proposed built-in signer targets ES256
-with the
-[aws-lc-rs candidate](13-features-dependencies.md#132-candidates-for-the-first-implementation). Use
-provider primitives for hashing, HMAC, signatures and key validation. The signer owns any randomness
-its signature algorithm needs. The Crypto trait has no RNG method. The
+returned signature over the exact input before dispatch. The bundled signer uses ES256 with
+[aws-lc-rs](13-features-dependencies.md#132-candidates-for-the-first-implementation). Use provider
+primitives for hashing, HMAC, signatures and key validation. The signer owns any randomness its
+signature algorithm needs. The Crypto trait has no RNG method. The
 [observer allocates attempt IDs](10-recovery.md#101-durable-records) independently.
 
 Build a flattened [JWS](https://www.rfc-editor.org/rfc/rfc7515#section-7.2.2) with exactly one

@@ -112,3 +112,5 @@
   for validation and added wiping storage for request, field and response bytes.
 - Recorded definitive HTTP 400 badNonce rejections independently of settlement. Added a volatile
   default for observer durability and separate evidence of the acknowledgment.
+- Added checked public key, ES256 signer and scoped EAB interfaces. The optional `aws-lc-rs`
+  provider is available independently and through `https`.

@@ -11,6 +11,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/dcl-group/certwright"
 
 [workspace.dependencies]
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+base64ct = { version = "1.8.3", default-features = false }
 http-body-util = { version = "0.1.5", default-features = false }
 httparse = { version = "1.10.1", default-features = false, features = ["std"] }
 hyper = { version = "1.13.1", default-features = false, features = ["client", "http1"] }
