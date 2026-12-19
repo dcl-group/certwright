@@ -3,6 +3,8 @@
 #![cfg(test)]
 #![cfg(feature = "https")]
 
+#[path = "restart/holds.rs"]
+mod holds;
 #[path = "restart/issuer.rs"]
 mod issuer;
 #[path = "restart/peer.rs"]

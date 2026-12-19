@@ -4,7 +4,7 @@ use std::{fmt::Write, process::Command, time::Duration};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use certwright::{AwsLcCrypto, Crypto, Digest};
-use certwright_mock::{MockServer, Outcome, Step, TlsVersion};
+use certwright_mock::{Barrier, MockServer, Outcome, Step, TlsVersion};
 use serde_json::{Value, json};
 
 use super::{
@@ -44,6 +44,8 @@ pub(super) struct Trial {
     pub(super) root: Vec<u8>,
     pub(super) approval: Option<Digest>,
     pub(super) rejection: Option<&'static str>,
+    pub(super) limited: Option<(u16, Option<u32>)>,
+    pub(super) disconnect: Option<Barrier>,
     tls: TlsVersion,
     nonce: u8,
     wire: Vec<&'static str>,
@@ -71,6 +73,8 @@ impl Trial {
             root,
             approval: None,
             rejection: None,
+            limited: None,
+            disconnect: None,
             tls,
             nonce: 0,
             wire: Vec::new(),
@@ -85,7 +89,8 @@ impl Trial {
     }
 
     fn step(&self, method: &str, path: &str, body: &str, nonce: Option<&str>) -> Step {
-        let problem = path == REVOKE && self.rejection.is_some();
+        let hold = self.limited.filter(|_| path == PRIMARY);
+        let problem = hold.is_some() || path == REVOKE && self.rejection.is_some();
         let mut fields = if problem {
             "Content-Type: application/problem+json\r\n".to_owned()
         } else if path == PRIMARY {
@@ -98,7 +103,15 @@ impl Trial {
         if let Some(value) = nonce {
             write!(fields, "Replay-Nonce: {value}\r\n").unwrap();
         }
-        let status = if problem { 400 } else { 200 };
+        // RFC 8555 §6.6 and RFC 9110 §10.2.3. Keep the body-only limit distinct.
+        let (status, body) = if let Some((code, delay)) = hold {
+            if let Some(seconds) = delay {
+                write!(fields, "Retry-After: {seconds}\r\n").unwrap();
+            }
+            (code, r#"{"type":"urn:ietf:params:acme:error:rateLimited"}"#)
+        } else {
+            (if problem { 400 } else { 200 }, body)
+        };
         let head = format!(
             "HTTP/1.1 {status} Response\r\n{fields}Cache-Control: no-store\r\nContent-Length: {}\r\n\r\n",
             body.len()
@@ -140,6 +153,13 @@ impl Trial {
     }
 
     fn queue(&mut self, call: &'static str, step: Step) {
+        let step = if matches!(call, "primary" | "revoke")
+            && let Some(boundary) = self.disconnect.take()
+        {
+            step.disconnect_at(boundary).unwrap()
+        } else {
+            step
+        };
         self.wire.push(call);
         assert_eq!(self.server.enqueue(step).unwrap(), self.wire.len());
     }
@@ -270,6 +290,13 @@ impl Trial {
             })
             .unwrap();
         assert!(pending.is_none(), "worker missed the selected transaction");
+        // A worker that reached its cut or sent a report cannot initiate another request.
+        // Every expected call here reached peer acceptance before the cut.
+        assert_eq!(
+            self.server.journal().requests,
+            self.wire.len(),
+            "worker outcome {result:?}"
+        );
         if !self.wire.is_empty() {
             self.server.wait_done(self.wire.len(), WAIT).unwrap();
         }
@@ -291,7 +318,9 @@ impl Trial {
     }
 
     pub(super) fn finish(mut self, withheld: &[usize], effects: usize, signatures: usize) {
+        let rows = self.store.records().unwrap();
         let debits = self.matching("dispatch", "");
+        check_journal(&rows, &debits, withheld);
         assert_eq!(self.store.signatures, signatures);
         assert_eq!(
             debits.len(),
@@ -299,6 +328,8 @@ impl Trial {
         );
         let events = self.server.shutdown().unwrap();
         assert_eq!((events.exhausted, events.effects), (0, effects));
+        assert_eq!(events.events.len(), self.wire.len());
+        assert_eq!(events.requests, self.wire.len());
         let sent = debits
             .iter()
             .enumerate()
@@ -307,6 +338,19 @@ impl Trial {
             assert!(
                 row["call"] == call && wire.request && wire.sni_present && wire.request_bytes > 0
             );
+            let id = row["id"].as_u64().unwrap();
+            if let Some(head) = receipt(&rows, id, "headers") {
+                assert_eq!(head["status"], wire.status.unwrap());
+            }
+            if let Some(done) = receipt(&rows, id, "settle") {
+                assert_eq!(done["handed_off"], true);
+                if matches!(
+                    done["result"].as_str(),
+                    Some("validated" | "revoked" | "rejected")
+                ) {
+                    assert_eq!(done["spent"], wire.body_bytes);
+                }
+            }
             assert_eq!(wire.effect, call == "revoke" && wire.status == Some(200));
             if call == "revoke" {
                 assert!(row["approval"]["leaf"].eq(&json!(self.approval.unwrap().as_bytes())));
@@ -318,6 +362,59 @@ impl Trial {
                 wire.outcome,
                 Outcome::Complete | Outcome::Disconnected | Outcome::Abrupt
             ));
+        }
+    }
+}
+
+fn receipt<'a>(rows: &'a [Value], id: u64, event: &str) -> Option<&'a Value> {
+    let mut found = rows
+        .iter()
+        .filter(|row| row["id"] == id && row["event"] == event);
+    let row = found.next();
+    assert!(found.next().is_none(), "duplicate journal event");
+    row
+}
+
+fn check_journal(rows: &[Value], debits: &[Value], withheld: &[usize]) {
+    // Every debit has exactly one allocation and matching admission in the same journal.
+    let mut next = 2u64;
+    for row in rows {
+        if row["event"] == "allocate" {
+            assert_eq!(row["id"], next);
+            next = next.checked_add(1).unwrap();
+        }
+        if row["event"] == "headers" || row["event"] == "settle" {
+            let id = row["id"].as_u64().unwrap();
+            let dispatch = receipt(rows, id, "dispatch").unwrap();
+            assert!(row["call"].eq(&dispatch["call"]));
+        }
+    }
+    assert!(withheld.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(withheld.iter().all(|index| *index < debits.len()));
+    for (index, debit) in debits.iter().enumerate() {
+        let id = debit["id"].as_u64().unwrap();
+        let admitted = receipt(rows, id, "admit").unwrap();
+        let assigned = receipt(rows, id, "allocate").unwrap();
+        assert!(assigned["op"].eq(&debit["op"]));
+        for key in [
+            "call",
+            "op",
+            "url",
+            "method",
+            "revision",
+            "collection",
+            "approval",
+        ] {
+            assert!(debit[key].eq(&admitted[key]));
+        }
+        assert!(receipt(rows, id, "close").is_none());
+        let end = receipt(rows, id, "settle");
+        if withheld.contains(&index) {
+            assert!(receipt(rows, id, "headers").is_none());
+            assert!(end.is_none_or(|row| row["result"] == "unsent" && row["spent"] == 0));
+        }
+        if let Some(row) = end {
+            assert!(row["spent"].as_u64().unwrap() <= debit["grant"].as_u64().unwrap());
         }
     }
 }

@@ -119,10 +119,16 @@ impl Application {
                         _ => return Ok(Some(UNCERTAIN)),
                     }
                 }
-                let lost_head_or_problem = find(&log, id, "headers")
-                    .is_none_or(|head| !matches!(number(head, "status"), Ok(200..=399)));
+                let headers = find(&log, id, "headers");
+                let lost_head_or_problem =
+                    headers.is_none_or(|head| !matches!(number(head, "status"), Ok(200..=399)));
+                // A committed hold remains authoritative through a lost settlement.
+                // Its deadline is checked above when we visit that exact receipt.
+                let known_hold = headers.is_some_and(|row| number(row, "until_hold").is_ok())
+                    || find(&log, id, "body_limit").is_some();
                 if (settled.is_none() && lost_head_or_problem
                     || settled.is_some_and(|r| r.get("lost_hold") == Some(&Value::Bool(true))))
+                    && !known_hold
                     && find(&log, id, "recovery").is_none()
                 {
                     missing.push(id);
@@ -493,14 +499,19 @@ impl Journal<'_> {
             .as_secs();
         let hold =
             matches!(receipt.status(), 429 | 503) || event.kind() == ObservationKind::BodyLimit;
-        let until = hold.then(|| {
-            receipt
-                .advice()
-                .delay()
-                .and_then(|d| at.checked_add(d.as_secs().max(1)))
-                .unwrap_or(u64::MAX)
-        });
-        let blocked = event.conflicting_order_location().is_some()
+        // The script uses whole UTC seconds. Round any subsecond deadline up.
+        let earliest = receipt
+            .advice()
+            .earliest()
+            .and_then(|deadline| deadline.duration_since(UNIX_EPOCH).ok())
+            .and_then(|elapsed| {
+                elapsed
+                    .as_secs()
+                    .checked_add(u64::from(elapsed.subsec_nanos() != 0))
+            });
+        let until = if hold { earliest } else { None };
+        let blocked = (hold && until.is_none())
+            || event.conflicting_order_location().is_some()
             || matches!(
                 event.kind(),
                 ObservationKind::Quarantine(_)
@@ -528,7 +539,8 @@ impl Journal<'_> {
         };
         self.0.append(
             json!({"event":action,"id":id,"call":self.0.permitted(event.plan())?,"at":at,"status":receipt.status(),"pem":pem,
-            "links":links, "until_hold":until,"blocked":blocked}),
+            "links":links, "until_hold":until,"blocked":blocked,
+            "advice":earliest, "date_based":receipt.advice().retry_date().is_some()}),
         )
     }
 

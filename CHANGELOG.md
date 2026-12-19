@@ -303,6 +303,7 @@
 - Exercised overlapping orders and reversed authorization settlements on one account.
 - Added offline examples for one-shot issuance, renewal scheduling and supervised recovery. Checked
   the packaged application against a loopback peer across worker loss, cancellation and revocation.
-  Exercised changes to caller-supplied roots with outstanding permits.
+  Preserve a committed hold through worker loss and apply a separate recovery floor only to missing
+  decisions. Exercised changes to caller-supplied roots with outstanding permits.
 - Exercised an unsigned ARI request, an explicit replacement with matching echoes and revocation of
   the original certificate against local Pebble. Checked both certificates independently.
