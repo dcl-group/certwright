@@ -45,7 +45,6 @@ struct Exchange<'a, T: Transport, O: Observer, C: Clock> {
     client: &'a Client<T, O, C>,
     op: &'a OperationContext<'a>,
     plan: Plan,
-    payload: &'a [u8],
 }
 
 struct Attempt {
@@ -61,7 +60,7 @@ async fn execute<T: Transport, O: Observer, C: Clock, R: Send>(
     decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
 ) -> Outcome<R> {
     let mut evidence = Evidence::local(op);
-    let exchange = match Exchange::allocate(client, op, spec).await {
+    let exchange = match Exchange::allocate(client, op, &spec).await {
         Ok(exchange) => exchange,
         Err(kind) => {
             evidence.sample_stop(op);
@@ -77,7 +76,7 @@ async fn execute<T: Transport, O: Observer, C: Clock, R: Send>(
         summary: AttemptSummary::allocated(plan.attempt(), plan.purpose(), effect),
         problem: None,
     };
-    let result = exchange.run(&mut attempt, decode).await;
+    let result = exchange.run(&mut attempt, spec.payload, decode).await;
     evidence.attempts.push(attempt.summary);
     evidence.sample_stop(op);
     match result {
@@ -90,7 +89,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
     async fn allocate(
         client: &'a Client<T, O, C>,
         op: &'a OperationContext<'a>,
-        spec: RequestSpec<'a>,
+        spec: &RequestSpec<'_>,
     ) -> Result<Self, FailureKind> {
         client.time.check(&op.deadline, op.cancellation)?;
         let journal = client.observer.namespace();
@@ -140,12 +139,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             attempt_limit: op.attempt_limit,
             body_limit: spec.body_limit,
         };
-        Ok(Self {
-            client,
-            op,
-            plan,
-            payload: spec.payload,
-        })
+        Ok(Self { client, op, plan })
     }
 
     fn check(&self) -> Result<(), FailureKind> {
@@ -179,10 +173,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
         Ok(result)
     }
 
-    async fn admit(
-        &self,
-        summary: &mut AttemptSummary,
-    ) -> Result<(Slot<'_>, Permit<'_>), FailureKind> {
+    async fn admit(&self, summary: &mut AttemptSummary) -> Result<Permit<'_>, FailureKind> {
         self.check()?;
         let request = AdmissionRequest {
             plan: &self.plan,
@@ -200,8 +191,11 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             Admission::Defer(delay) => return Err(FailureKind::Deferred(delay)),
         };
         summary.stage = Stage::Admitted;
-        // An admitted operation owns no HTTP resources. Unsigned discovery needs no further
-        // prerequisites here. Any future signing must finish before taking the exchange slot.
+        // A nonce child may need the only slot while its parent holds this permit.
+        Ok(permit)
+    }
+
+    async fn slot(&self, permit: &Permit<'_>) -> Result<Slot<'_>, FailureKind> {
         let slot = self
             .client
             .time
@@ -217,7 +211,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             .time
             .check(&permit.expiry, self.op.cancellation)
             .map_err(|kind| self.permit_error(kind))?;
-        Ok((slot, permit))
+        Ok(slot)
     }
 
     fn permit_error(&self, kind: FailureKind) -> FailureKind {
@@ -291,10 +285,25 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
     async fn run<R: Send>(
         &self,
         attempt: &mut Attempt,
+        payload: &[u8],
         decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
-        let (_slot, permit) = match self.admit(&mut attempt.summary).await {
-            Ok(ready) => ready,
+        let permit = match self.admit(&mut attempt.summary).await {
+            Ok(permit) => permit,
+            Err(reason) => return Err(self.close(reason).await),
+        };
+        self.send(permit, attempt, payload, decode).await
+    }
+
+    async fn send<R: Send>(
+        &self,
+        permit: Permit<'_>,
+        attempt: &mut Attempt,
+        payload: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
+    ) -> Result<R, FailureKind> {
+        let _slot = match self.slot(&permit).await {
+            Ok(slot) => slot,
             Err(reason) => return Err(self.close(reason).await),
         };
         // Drop this marker before the slot. A woken waiter must already see any abandoned
@@ -303,7 +312,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
         let receipt = self.dispatch(permit, &live, &mut attempt.summary).await?;
         let body_limit = receipt.body_limit();
         // No early return between an acknowledged dispatch and the single settlement.
-        let result = self.stopped(self.handoff(receipt, attempt, decode).await);
+        let result = self.stopped(self.handoff(receipt, attempt, payload, decode).await);
         let settlement = Settlement {
             plan: &self.plan,
             attempt: &attempt.summary,
@@ -323,6 +332,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
         &self,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
+        payload: &[u8],
         decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         self.check()?;
@@ -331,7 +341,9 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             .time
             .cap(self.plan.deadline(), client.limits.exchange_timeout())
             .map_err(|error| error.failure_kind())?;
-        let result = self.receive(&deadline, receipt, attempt, decode).await;
+        let result = self
+            .receive(&deadline, receipt, attempt, payload, decode)
+            .await;
         // An in-progress poll may finish at expiry. Keep its facts (including required
         // observations) but reject a late delivery. Settlement has its own commit timer.
         if !matches!(result, Err(FailureKind::Observer)) {
@@ -345,6 +357,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
         deadline: &Deadline,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
+        payload: &[u8],
         decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         let client = self.client;
@@ -352,7 +365,7 @@ impl<'a, T: Transport, O: Observer, C: Clock> Exchange<'a, T, O, C> {
             purpose: self.plan.purpose(),
             method: self.plan.method(),
             target: self.plan.target(),
-            payload: self.payload,
+            payload,
             body_limit: receipt.body_limit(),
         };
         let (request, key) = transport::prepare(client, self.op, deadline, &spec, receipt);
