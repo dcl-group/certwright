@@ -134,10 +134,12 @@ fn investigation<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: R
     let _: (&ListedCandidate, &DnsNames, &OrderDetails) =
         (evidence.candidate(), evidence.identifiers(), evidence.details());
 }
-fn spending(plan: &Plan, settlement: &Settlement<'_>) {
+fn spending(observer: &impl Observer, plan: &Plan, settlement: &Settlement<'_>) {
+    send::<AdapterResult<BudgetStatus>>(observer.check_budget(plan));
     let _: (Option<&ListingBudget>, Option<&Download>) = (plan.listing(), plan.download());
     let _: (usize, usize) = (settlement.body_limit(), settlement.body_charge());
     let facts: &IssuanceEvidence = &settlement.attempt().issuance;
+    let _: Option<&OrderDetails> = facts.superseded_order();
     let _: (Option<&OrderPage>, Option<&CandidateEvidence>, Option<&Primary>) =
         (facts.page(), facts.candidate(), facts.primary());
     match plan.issuance() {
@@ -231,6 +233,7 @@ fn recovered_search<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G
 }
 // Design §§8.3 and 10.1. Debit and dispatch rows are separate inputs to the same check.
 fn collection_history(version: RecordVersion, parent: &CertificateRecord, rows: &CollectionSnapshot<'_>,
+                      operations: &[CollectionOperation<'_>],
                       at: std::time::SystemTime, routes: &RoutingPolicy, limits: &Limits, crypto: &impl Crypto)
     -> Result<CollectionRecord, ResumeError> {
     let _: (&[CollectionDispatch<'_>], &[CollectionDebit]) = (rows.attempts, rows.debits);
@@ -242,6 +245,9 @@ fn collection_history(version: RecordVersion, parent: &CertificateRecord, rows: 
             _ => return Err(ResumeError::Unsupported),
         };
     }
+    let explicit = CollectionRecord::new_with_history(version, parent, rows, operations, at, routes, limits, crypto)?;
+    let _ = CollectionRecord::decode_with_history(
+        explicit.encode()?.as_bytes(), version, parent, rows, operations, routes, limits, crypto)?;
     let bytes = CollectionRecord::new(version, parent, rows, at, routes, limits, crypto)?.encode()?;
     let saved = CollectionRecord::decode(bytes.as_bytes(), version, parent, rows, routes, limits, crypto)?;
     let _: (&CollectionBudget, RecordVersion, Option<Digest>) = (saved.budget(), saved.ledger(), saved.target());
@@ -981,6 +987,7 @@ def checkpoint_examples():
         "CollectionRecord",
         "RecoveredPrimary",
         "CollectionDispatch<'_>",
+        "CollectionOperation<'_>",
         "CollectionDebit",
         "CollectionSnapshot<'_>",
         "PrimaryArtifact<'_>",
@@ -988,12 +995,20 @@ def checkpoint_examples():
     ):
         yield no_display(kind)
         yield from no_serde(kind)
-    for kind in ("CollectionDispatch", "CollectionSnapshot", "PrimaryArtifact"):
+    for kind in (
+        "CollectionDispatch",
+        "CollectionOperation",
+        "CollectionSnapshot",
+        "PrimaryArtifact",
+    ):
         yield Case(
             f"fn escape(v: {kind}<'_>) -> {kind}<'static> {{ v }}",
             None,
             "lifetime may not live long enough",
         )
+    yield exhaustive_match(
+        "BudgetStatus", ("Available", "Exhausted", "Deferred(_)", "Stale", "Denied")
+    )
     yield exhaustive_match("CollectionCharge", ("Reserved", "Forfeited", "Settled(_)"))
     yield exhaustive_match("Formats", ("PemChain", "LocalPebble"))
 
@@ -1257,9 +1272,9 @@ def main():
     examples = legacy + accounts + issuance + records + checkpoints
     sources = {"".join(case.source.split()) for case in examples}
     counts = (len(legacy), len(accounts), len(issuance), len(records), len(checkpoints))
-    if counts != (95, 75, 139, 27, 64) or len(sources) != len(examples):
+    if counts != (95, 75, 139, 27, 69) or len(sources) != len(examples):
         raise SystemExit(
-            "Expected 95 original, 75 account, 139 issuance, 27 record and 64 checkpoint cases, all distinct"
+            "Expected 95 original, 75 account, 139 issuance, 27 record and 69 checkpoint cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:
         root = Path(work).resolve()

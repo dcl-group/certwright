@@ -6,10 +6,10 @@ use std::{error::Error, time::SystemTime};
 use certwright::{
     AccountRecord, AuthorizationRecord, AuthorizationSnapshot, CertificateRecord, CertificateRef,
     ChallengeRecord, ChallengeRef, CollectionBudget, CollectionCharge, CollectionDebit,
-    CollectionDispatch, CollectionRecord, CollectionSnapshot, Digest, Formats, IdError,
-    ListCursorRecord, ListedCandidate, ListingBudget, ObservationId, Observed, OperationContext,
-    OrderObservation, OrderPage, OrderRecord, Primary, PrimaryArtifact, Receipt, RecordId,
-    RecordVersion, ResumeError, Target,
+    CollectionDispatch, CollectionOperation, CollectionRecord, CollectionSnapshot, Digest, Formats,
+    IdError, ListCursorRecord, ListedCandidate, ListingBudget, ObservationId, Observed,
+    OperationContext, OrderObservation, OrderPage, OrderRecord, Primary, PrimaryArtifact, Receipt,
+    RecordId, RecordVersion, ResumeError, Target,
 };
 
 use super::{Caller, replies};
@@ -247,6 +247,7 @@ pub(super) fn collection(
         body: Some((body, primary.pem())),
     };
     let saved = restore(caller, certificate, &snapshot, head.observed_at())?;
+    check_history(caller, certificate, &snapshot, &saved, op)?;
     assert_eq!(saved.budget(), &budget);
     assert_eq!(saved.ledger(), snapshot.ledger);
     assert_eq!(saved.target(), Some(debit.target));
@@ -332,4 +333,58 @@ fn restore(
     assert_eq!(saved.observed_at(), at);
     assert!(saved.encode()?.as_bytes() == bytes.as_bytes());
     Ok(saved)
+}
+
+// Design §10.1. Supply the actual approved operation separately from both ledger tables.
+fn check_history(
+    caller: &Caller,
+    certificate: &CertificateRecord,
+    snapshot: &CollectionSnapshot<'_>,
+    original: &CollectionRecord,
+    op: &OperationContext<'_>,
+) -> Result<(), Box<dyn Error>> {
+    let history = [CollectionOperation {
+        operation: op.operation,
+        attempt_limit: op.attempt_limit,
+        certificate,
+        nonce: None,
+    }];
+    let routes = &caller.routing;
+    let limits = caller.client.limits();
+    let crypto = caller.client.crypto();
+    let version = original.version();
+    let projected = CollectionRecord::new_with_history(
+        version,
+        certificate,
+        snapshot,
+        &history,
+        original.observed_at(),
+        routes,
+        limits,
+        crypto,
+    )?;
+    let encoded = projected.encode()?;
+    assert!(encoded.as_bytes() == original.encode()?.as_bytes());
+    let decode = |rows: &[CollectionOperation<'_>]| {
+        CollectionRecord::decode_with_history(
+            encoded.as_bytes(),
+            version,
+            certificate,
+            snapshot,
+            rows,
+            routes,
+            limits,
+            crypto,
+        )
+    };
+    let restored = decode(&history)?;
+    assert_eq!(restored.attempts_used(), original.attempts_used());
+    assert_eq!(restored.spent_bytes(), original.spent_bytes());
+    assert!(matches!(decode(&[]), Err(ResumeError::BindingMismatch)));
+    let changed = [CollectionOperation {
+        attempt_limit: 0,
+        ..history[0]
+    }];
+    assert!(matches!(decode(&changed), Err(ResumeError::LimitExceeded)));
+    Ok(())
 }
