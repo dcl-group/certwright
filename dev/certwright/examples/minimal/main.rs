@@ -17,6 +17,8 @@ use certwright::{
     VolatileObserver,
 };
 
+#[path = "../offline/chain.rs"]
+mod chain;
 mod fixture;
 #[path = "../offline/mod.rs"]
 mod offline;

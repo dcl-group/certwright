@@ -62,3 +62,8 @@ required-features = ["aws-lc-rs"]
 name = "scheduler"
 path = "examples/scheduler/main.rs"
 required-features = ["aws-lc-rs"]
+
+[[example]]
+name = "restart"
+path = "examples/restart/main.rs"
+required-features = ["aws-lc-rs"]

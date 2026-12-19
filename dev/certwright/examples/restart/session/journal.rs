@@ -1,0 +1,560 @@
+//! One leased worker, one admitted operation and its nonce children. The supervisor
+//! cannot issue another lease until this worker exits. The script accepts no automatic retry.
+
+use std::{future::ready, time::UNIX_EPOCH};
+
+use certwright::{
+    AccountClaim, AccountKey, AccountRole,
+    AdapterError::{BudgetExhausted, Failed, PolicyDenied},
+    AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptOrigin,
+    BudgetStatus, Certainty, CloseRequest, Crypto, Dispatch, DispatchRequest, Durability,
+    ExclusionWitness, Formats, Issuance, JournalId, Method, Observation, ObservationKind, Observer,
+    PinBinding, PinReservation, Plan, Purpose, Receipt, Registry, RegistryError, RegistryId,
+    RegistryResult, Rejection, ReleaseProof, RevocationAccess, RevocationReason, Scope, Settlement,
+    Signature, Signer, Stage, UnsentProof,
+};
+use serde_json::{Value, json};
+
+use super::{
+    Application, AwsLcCrypto, EXCHANGES, MAX_ATTEMPTS, REVOKED, STOP, UNCERTAIN, attempt, number,
+    sequence, service, text,
+};
+
+pub(super) struct Journal<'a>(pub(super) &'a Application);
+
+impl Signer for Application {
+    fn public(&self) -> AdapterResult<&AccountKey> {
+        Ok(&self.key)
+    }
+
+    fn sign(&self, input: &[u8]) -> impl Future<Output = AdapterResult<Signature>> + Send {
+        ready(service::sign(input))
+    }
+}
+
+impl Registry for Application {
+    fn namespace(&self) -> RegistryId {
+        self.binding.account.claim().registry()
+    }
+
+    fn account_role(
+        &self,
+        scope: &Scope,
+        claim: &AccountClaim,
+    ) -> impl Future<Output = RegistryResult<AccountRole>> + Send {
+        let known = &self.binding.account;
+        ready(if known.scope() != scope || known.claim() != claim {
+            Err(RegistryError::KeyConflict)
+        } else if self.retired {
+            Ok(AccountRole::Retired(known.url().clone()))
+        } else {
+            Ok(AccountRole::Active(known.url().clone()))
+        })
+    }
+
+    fn reserve_account_key(
+        &self,
+        _: &AccountClaim,
+        _: &PinBinding,
+    ) -> impl Future<Output = RegistryResult<PinReservation>> + Send {
+        ready(Err(RegistryError::KeyConflict))
+    }
+
+    fn pin_csr_exclusion(
+        &self,
+        _: &PinBinding,
+    ) -> impl Future<Output = RegistryResult<PinReservation>> + Send {
+        ready(Err(RegistryError::KeyConflict))
+    }
+
+    fn revalidate_pin(
+        &self,
+        _: &ExclusionWitness,
+    ) -> impl Future<Output = RegistryResult<()>> + Send {
+        ready(Err(RegistryError::InvalidBinding))
+    }
+
+    fn release_pin(
+        &self,
+        _: &PinBinding,
+        _: &ReleaseProof,
+    ) -> impl Future<Output = RegistryResult<()>> + Send {
+        ready(Err(RegistryError::InvalidBinding))
+    }
+}
+
+pub(super) fn find<'a>(log: &'a [Value], id: u64, event: &str) -> Option<&'a Value> {
+    log.iter()
+        .find(|r| number(r, "id") == Ok(id) && text(r, "event") == Ok(event))
+}
+
+impl Application {
+    // Recovery requires a separate application decision. A possible revocation is never
+    // repeated. Missing hold information blocks until a fresh positive recovery floor elapses.
+    pub(super) fn stop_status(&self) -> AdapterResult<Option<u8>> {
+        let mut missing = Vec::new();
+        {
+            let log = self.log.lock().map_err(|_| Failed)?;
+            for event in &*log {
+                if event.get("blocked") == Some(&Value::Bool(true))
+                    || event
+                        .get("until_hold")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|end| end > self.at)
+                {
+                    return Ok(Some(STOP));
+                }
+                if text(event, "event")? != "dispatch" {
+                    continue;
+                }
+                let id = number(event, "id")?;
+                let settled = find(&log, id, "settle");
+                if text(event, "call")? == "revoke" {
+                    match settled
+                        .and_then(|row| row.get("result"))
+                        .and_then(Value::as_str)
+                    {
+                        Some("revoked") => return Ok(Some(REVOKED)),
+                        Some("unsent" | "rejected") => {}
+                        _ => return Ok(Some(UNCERTAIN)),
+                    }
+                }
+                let lost_head_or_problem = find(&log, id, "headers")
+                    .is_none_or(|head| !matches!(number(head, "status"), Ok(200..=399)));
+                if (settled.is_none() && lost_head_or_problem
+                    || settled.is_some_and(|r| r.get("lost_hold") == Some(&Value::Bool(true))))
+                    && find(&log, id, "recovery").is_none()
+                {
+                    missing.push(id);
+                }
+            }
+        }
+        if missing.is_empty() {
+            return Ok(None);
+        }
+        // Design §10.2. Measure the floor from recovery, never from dispatch.
+        let until = self.at.checked_add(300).ok_or(Failed)?;
+        for id in missing {
+            self.append(json!({"event":"recovery","id":id,"at":self.at,"until_hold":until}))?;
+        }
+        Ok(Some(STOP))
+    }
+
+    fn permitted(&self, plan: &Plan) -> AdapterResult<&'static str> {
+        let b = &self.binding;
+        if plan.scope() != b.routes.scope()
+            || plan.journal() != b.journal
+            || plan.attempt_limit() != EXCHANGES
+            || plan.binding().is_some()
+        {
+            return Err(PolicyDenied);
+        }
+        if let Some(intent) = plan.revocation() {
+            let record = intent.record();
+            let account = record.account();
+            let role = if self.retired {
+                RevocationAccess::Retired
+            } else {
+                RevocationAccess::Active
+            };
+            let allowed = match intent.purpose() {
+                Purpose::RevokeCert => {
+                    intent.target() == &b.revoke
+                        && intent.reason() == Some(RevocationReason::Superseded)
+                }
+                Purpose::ReadAccountForRevocation => {
+                    self.retired && intent.target() == b.account.url() && intent.reason().is_none()
+                }
+                _ => false,
+            };
+            if !allowed
+                || role != intent.access()
+                || self.approved != Some(record.digest())
+                || record.issuance() != b.grant.issuance()
+                || account.scope() != b.account.scope()
+                || account.claim() != b.account.claim()
+                || account.url() != b.account.url()
+            {
+                return Err(PolicyDenied);
+            }
+        }
+        if let Some(download) = plan.download()
+            && (download.budget() != &b.grant
+                || download.formats() != Formats::PemChain
+                || download.certificate().url() != &b.certificate
+                || download
+                    .certificate()
+                    .order()
+                    .reference()
+                    .intent()
+                    .creation()
+                    != b.original.intent().creation())
+        {
+            return Err(PolicyDenied);
+        }
+        let target = plan.target();
+        if plan.method() == Method::Post
+            && (plan.claim() != Some(b.account.claim())
+                || plan.account_url() != Some(b.account.url()))
+        {
+            return Err(PolicyDenied);
+        }
+        match (plan.purpose(), plan.method()) {
+            (Purpose::Directory, Method::Get)
+                if target == b.routes.scope().directory().target() =>
+            {
+                Ok("directory")
+            }
+            (Purpose::NewNonce, Method::Head | Method::Get) if target == &b.nonce => Ok("nonce"),
+            (Purpose::ReadAccount, Method::Post) if !self.retired && target == b.account.url() => {
+                Ok("account")
+            }
+            (Purpose::ReadAccountForRevocation, Method::Post)
+                if plan.revocation().is_some() && target == b.account.url() =>
+            {
+                Ok("retired")
+            }
+            (Purpose::RevokeCert, Method::Post)
+                if plan.revocation().is_some() && target == &b.revoke =>
+            {
+                Ok("revoke")
+            }
+            (Purpose::ReadOrder, Method::Post)
+                if !self.retired
+                    && target == b.original.url()
+                    && matches!(plan.issuance(), Some(Issuance::ReadOrder(order)) if order.intent().creation() == b.original.intent().creation()) =>
+            {
+                Ok("order")
+            }
+            (Purpose::Download, Method::Post)
+                if !self.retired
+                    && target == &b.certificate
+                    && plan.download().is_some_and(|d| d.path().is_none()) =>
+            {
+                Ok("primary")
+            }
+            _ => Err(PolicyDenied),
+        }
+    }
+
+    pub(super) fn collection_open(&self) -> AdapterResult<bool> {
+        let log = self.log.lock().map_err(|_| Failed)?;
+        let grant = &self.binding.grant;
+        let (attempts, bytes) = self.remaining(&log)?;
+        let expires = grant
+            .expires()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Failed)?;
+        Ok(self.at < expires.as_secs() && attempts > 0 && bytes > 0)
+    }
+
+    fn allowance(&self, plan: &Plan) -> AdapterResult<usize> {
+        self.permitted(plan)?;
+        let log = self.log.lock().map_err(|_| Failed)?;
+        let operation = sequence(plan.operation().as_bytes())?;
+        let mut used = 0;
+        for row in &*log {
+            if row.get("blocked") == Some(&Value::Bool(true))
+                || row
+                    .get("until_hold")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|end| end > self.at)
+            {
+                return Err(PolicyDenied);
+            }
+            if text(row, "event")? != "dispatch" {
+                continue;
+            }
+            if number(row, "op")? == operation {
+                used = u32::checked_add(used, 1).ok_or(Failed)?;
+            }
+        }
+        if used >= EXCHANGES {
+            return Err(BudgetExhausted);
+        }
+        if plan.download().is_none() {
+            return Ok(plan.body_limit());
+        }
+        let (attempts, available) = self.remaining(&log)?;
+        if attempts == 0 || available == 0 {
+            return Err(BudgetExhausted);
+        }
+        Ok(plan.body_limit().min(available))
+    }
+
+    pub(super) fn remaining(&self, log: &[Value]) -> AdapterResult<(u32, usize)> {
+        let mut attempts = self.binding.grant.attempt_limit();
+        let mut available = self.binding.grant.byte_limit();
+        for row in log {
+            if text(row, "event")? != "dispatch"
+                || row.get("collection") != Some(&Value::Bool(true))
+            {
+                continue;
+            }
+            attempts = attempts.checked_sub(1).ok_or(Failed)?;
+            let id = number(row, "id")?;
+            let spent = match find(log, id, "settle") {
+                Some(done) => number(done, "spent")?,
+                None => number(row, "grant")?,
+            };
+            available = available
+                .checked_sub(usize::try_from(spent).map_err(|_| Failed)?)
+                .ok_or(Failed)?;
+        }
+        Ok((attempts, available))
+    }
+}
+
+impl Observer for Journal<'_> {
+    fn namespace(&self) -> JournalId {
+        self.0.binding.journal
+    }
+    fn durability(&self) -> Durability {
+        Durability::Durable
+    }
+    fn supports_issuance(&self) -> bool {
+        true
+    }
+    fn supports_revocation(&self) -> bool {
+        self.0.approved.is_some()
+    }
+
+    fn check_revocation(&self, plan: &Plan) -> impl Future<Output = AdapterResult<bool>> + Send {
+        ready(Ok(
+            plan.revocation().is_some() && self.0.permitted(plan).is_ok()
+        ))
+    }
+
+    fn check_budget(
+        &self,
+        plan: &Plan,
+    ) -> impl Future<Output = AdapterResult<BudgetStatus>> + Send {
+        ready(match self.0.allowance(plan) {
+            Ok(_) => Ok(BudgetStatus::Available),
+            Err(BudgetExhausted) => Ok(BudgetStatus::Exhausted),
+            Err(PolicyDenied) => Ok(BudgetStatus::Denied),
+            Err(e) => Err(e),
+        })
+    }
+
+    fn allocate(
+        &self,
+        req: AllocationRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Allocation>> + Send {
+        ready(self.allocate_one(req))
+    }
+
+    fn admit<'a>(
+        &self,
+        req: AdmissionRequest<'a>,
+    ) -> impl Future<Output = AdapterResult<Admission<'a>>> + Send {
+        ready(self.admit_one(req))
+    }
+
+    fn dispatch(
+        &self,
+        req: DispatchRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Dispatch>> + Send {
+        ready(self.debit(req))
+    }
+
+    fn close_unsent(
+        &self,
+        req: CloseRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<UnsentProof>> + Send {
+        ready(self.closed(req.plan()).map(|()| req.closed()))
+    }
+
+    fn observe(
+        &self,
+        observation: Observation<'_>,
+    ) -> impl Future<Output = AdapterResult<()>> + Send {
+        ready(self.observe_one(&observation))
+    }
+
+    fn settle(&self, settlement: Settlement<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
+        ready(self.settle_one(&settlement))
+    }
+}
+
+impl Journal<'_> {
+    fn allocate_one(&self, req: AllocationRequest<'_>) -> AdapterResult<Allocation> {
+        let id = self.0.next()?;
+        if id > u64::from(MAX_ATTEMPTS) {
+            return Err(BudgetExhausted);
+        }
+        if req.pin_intent().is_some()
+            || req.journal() != self.namespace()
+            || req.scope() != self.0.binding.routes.scope()
+            || req.attempt_limit() != EXCHANGES
+        {
+            return Err(PolicyDenied);
+        }
+        let op = sequence(req.operation().as_bytes())?;
+        let parent = match req.origin() {
+            AttemptOrigin::Initial if op == id => None,
+            AttemptOrigin::NonceFor(parent) if sequence(parent.as_bytes())? == op => Some(op),
+            _ => return Err(PolicyDenied),
+        };
+        let row = req.allocated(attempt(id).map_err(|_| Failed)?);
+        self.0
+            .append(json!({"event":"allocate","id":id,"op":op,"parent":parent}))?;
+        Ok(row)
+    }
+
+    fn admit_one<'a>(&self, req: AdmissionRequest<'a>) -> AdapterResult<Admission<'a>> {
+        let p = req.plan();
+        match self.0.allowance(p) {
+            Ok(_) => {}
+            Err(PolicyDenied) => return Ok(Admission::Deny),
+            Err(BudgetExhausted) => return Ok(Admission::BudgetExhausted),
+            Err(e) => return Err(e),
+        }
+        let id = sequence(p.attempt().as_bytes())?;
+        let call = self.0.permitted(p)?;
+        let op = sequence(p.operation().as_bytes())?;
+        {
+            let log = self.0.log.lock().map_err(|_| Failed)?;
+            let allocation = find(&log, id, "allocate").ok_or(Failed)?;
+            if number(allocation, "op")? != op
+                || find(&log, id, "admit").is_some()
+                || (call == "nonce"
+                    && (find(&log, op, "admit").is_none() || find(&log, op, "dispatch").is_some()))
+            {
+                return Err(Failed);
+            }
+        }
+        self.0.append(
+            json!({"event":"admit","id":id,"op":op,"call":call,"url":p.target().as_str(),
+            "method":p.method().as_str(),"revision":p.endpoint_revision(),
+            "at":self.0.at,"collection":p.download().is_some(),
+            "approval":p.revocation().map(|intent| json!({"retired": self.0.retired,
+                "issuance":intent.record().issuance().as_bytes(), "leaf":intent.record().digest().as_bytes(),
+                "superseded":intent.reason()==Some(RevocationReason::Superseded)}))}),
+        )?;
+        Ok(req.grant())
+    }
+
+    fn closed(&self, plan: &Plan) -> AdapterResult<()> {
+        self.0
+            .append(json!({"event":"close","id":sequence(plan.attempt().as_bytes())?}))
+    }
+
+    fn debit(&self, req: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
+        let p = req.plan();
+        let allowance = self.0.allowance(p);
+        if let Err(denial) = allowance {
+            self.closed(p)?;
+            return match denial {
+                BudgetExhausted => Ok(req.exhausted()),
+                PolicyDenied => Ok(req.deny()),
+                _ => Err(denial),
+            };
+        }
+        let id = sequence(p.attempt().as_bytes())?;
+        let mut dispatch = {
+            let log = self.0.log.lock().map_err(|_| Failed)?;
+            let row = find(&log, id, "admit").ok_or(Failed)?;
+            if find(&log, id, "dispatch").is_some()
+                || find(&log, id, "close").is_some()
+                || text(row, "url")? != p.target().as_str()
+                || text(row, "method")? != p.method().as_str()
+            {
+                return Err(Failed);
+            }
+            row.clone()
+        };
+        let digest = AwsLcCrypto.sha256(p.target().as_str().as_bytes())?;
+        let revision = p
+            .download()
+            .map(|d| sequence(d.certificate().order().observed_by().attempt().as_bytes()))
+            .transpose()?;
+        let decision = req.record(allowance?);
+        if let Dispatch::Recorded(receipt) = &decision {
+            let fields = dispatch.as_object_mut().ok_or(Failed)?;
+            fields.insert("event".to_owned(), json!("dispatch"));
+            fields.insert("digest".to_owned(), json!(digest.as_bytes()));
+            fields.insert("grant".to_owned(), json!(receipt.body_limit()));
+            fields.insert("certificate".to_owned(), json!(revision));
+            self.0.append(dispatch)?;
+        } else {
+            self.0.append(json!({"event":"close","id":id}))?;
+        }
+        Ok(decision)
+    }
+
+    fn observe_one(&self, event: &Observation<'_>) -> AdapterResult<()> {
+        let receipt = event.receipt();
+        let id = sequence(event.plan().attempt().as_bytes())?;
+        let at = receipt
+            .observed_at()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| Failed)?
+            .as_secs();
+        let hold =
+            matches!(receipt.status(), 429 | 503) || event.kind() == ObservationKind::BodyLimit;
+        let until = hold.then(|| {
+            receipt
+                .advice()
+                .delay()
+                .and_then(|d| at.checked_add(d.as_secs().max(1)))
+                .unwrap_or(u64::MAX)
+        });
+        let blocked = event.conflicting_order_location().is_some()
+            || matches!(
+                event.kind(),
+                ObservationKind::Quarantine(_)
+                    | ObservationKind::Rejected(Rejection::UserActionRequired)
+            );
+        let action = match event.kind() {
+            ObservationKind::Headers | ObservationKind::FramingRefused => "headers",
+            ObservationKind::BodyLimit => "body_limit",
+            ObservationKind::Quarantine(_) => "quarantine",
+            ObservationKind::Rejected(Rejection::AlreadyRevoked) => "already_revoked",
+            ObservationKind::Rejected(_) => "rejection",
+            _ => return Err(Failed),
+        };
+        let (pem, links) = if let Receipt::Headers(head) = receipt {
+            (
+                head.info().accepts_pem_chain(),
+                head.info()
+                    .links()
+                    .iter()
+                    .map(certwright::Link::target)
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            (false, Vec::new())
+        };
+        self.0.append(
+            json!({"event":action,"id":id,"call":self.0.permitted(event.plan())?,"at":at,"status":receipt.status(),"pem":pem,
+            "links":links, "until_hold":until,"blocked":blocked}),
+        )
+    }
+
+    fn settle_one(&self, settlement: &Settlement<'_>) -> AdapterResult<()> {
+        let row = settlement.attempt();
+        let id = sequence(row.id.as_bytes())?;
+        let result = if !row.handed_off() {
+            "unsent"
+        } else if row.purpose == Purpose::RevokeCert
+            && (row.effect == Certainty::Confirmed
+                || row
+                    .rejection
+                    .is_some_and(|r| r.acknowledged && r.reason == Rejection::AlreadyRevoked))
+        {
+            "revoked"
+        } else if row.rejection.is_some_and(|r| r.acknowledged) {
+            "rejected"
+        } else if row.stage == Stage::Validated {
+            "validated"
+        } else {
+            "unknown"
+        };
+        self.0.append(
+            json!({"event":"settle","id":id,"call":self.0.permitted(settlement.plan())?,"result":result,"spent":settlement.body_charge(),
+            "handed_off":row.handed_off(),"lost_hold":settlement.may_have_lost_hold(),
+            "blocked":row.issuance.binding_conflict().is_some()}),
+        )
+    }
+}
