@@ -24,11 +24,14 @@
 //! A lookup miss cannot justify replay. Before using a stored [`AccountRecord`], check its
 //! authenticity and freshness, then use [`Client::resume_account`] and [`Client::read_account`].
 //!
-//! Start an explicit order with [`Client::new_order`]. Use [`Client::read_authorization`]
-//! to obtain each required DNS-01 challenge and [`Client::dns01`] to compute its TXT value.
+//! Start an explicit order with [`Client::new_order`]. For a pending order, use
+//! [`Client::read_authorization`] to obtain each required DNS-01 challenge and
+//! [`Client::dns01`] to compute its TXT value.
 //! The caller publishes and observes the value before [`Dns01Material::approve`] and
 //! [`Client::acknowledge`]. Preserve both values for an apex and wildcard at the same owner.
-//! Check [`Client::read_order`] before submitting a caller-signed CSR with [`Client::finalize_csr`].
+//! Use [`Client::read_order`] to check progress after validation. If creation already returned
+//! a current [ready order](OrderSnapshot::ready), no extra read is required. Submit the caller's
+//! signed CSR with [`Client::finalize_csr`] only while the order remains eligible.
 //! [`Client::download`] returns one unverified [`Primary`]. Verify identity and trust separately.
 //!
 //! Use [`Failure::creation_action`] after a failed creation. A listed [`CandidateEvidence`]

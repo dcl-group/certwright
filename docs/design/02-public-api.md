@@ -129,12 +129,14 @@ generation.
 A decoded resume record has no authority until [restoration](10-recovery.md) succeeds. Listed
 candidates never grant mutation rights. Listing and candidate inspection share the search's
 `ListingBudget`. Its page, candidate and HTTP limits survive each call and
-[restart](10-recovery.md#restoring-budgets). Both path operations receive a shared
-`CollectionBudget` reference with collection ID, scope, issuance, limits and expiry. It identifies
-one [authoritative ledger](08-certificates.md#83-collection-budget). Copying a reference never
-copies spending rights. Recheck that ledger with `Observer::check_budget` before a nonce child or
-signature. A [collection that outlives a refresh](10-recovery.md#current-issuance-projections)
-retains the original binding of each operation.
+[restart](10-recovery.md#restoring-budgets). A primary download uses a shared `CollectionBudget`
+with collection ID, issuance ID, limits and expiry. The proposed alternate operation shares that
+grant. The observer checks the provider, generation and directory through `Plan::scope()` and binds
+each operation to the same [authoritative ledger](08-certificates.md#83-collection-budget). Copying
+the grant never copies spending rights. Recheck that ledger with `Observer::check_budget` before a
+nonce child or signature. A
+[collection that outlives a refresh](10-recovery.md#current-issuance-projections) retains the
+original binding of each operation.
 
 ## 2.3 Consumer walkthroughs
 
