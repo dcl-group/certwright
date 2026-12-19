@@ -9,8 +9,9 @@ use std::{
 };
 
 use crate::{
-    AdapterError, AdapterResult, AttemptId, Deadline, Deferral, FailureKind, JournalId, Method,
-    OperationId, Purpose, Rejection, Scope, Stage,
+    AccountClaim, AdapterError, AdapterResult, AttemptId, AttemptOrigin, Deadline, Deferral,
+    FailureKind, JournalId, Method, OperationId, PinBinding, PinPurpose, Purpose, Rejection, Scope,
+    Stage,
 };
 
 use super::{
@@ -18,12 +19,12 @@ use super::{
     DispatchRequest, Observation, ObservationKind, Observer, Plan, Settlement, UnsentProof,
 };
 
-const MAX_OPERATIONS: usize = 1_024;
+const MAX_ATTEMPTS: usize = 1_024;
 
-/// One-shot, in-memory authorization for unsigned directory reads in one client.
+/// In-memory authorization for one client, optionally bound to one account claim.
 ///
 /// Assign a new journal ID at construction and a fresh operation ID for each intent. It accepts
-/// up to 1,024 operations. It never evicts a debit to make room. It allows overlapping reads,
+/// up to 1,024 attempts including nonce children. It never evicts a debit to make room. It allows overlapping reads,
 /// remembers each attempt and fences an abandoned dispatch before another attempt can proceed.
 ///
 /// Valid holds use the client's monotonic clock. Missing or unusable advice, unresolved
@@ -47,6 +48,7 @@ const MAX_OPERATIONS: usize = 1_024;
 pub struct VolatileObserver {
     journal: JournalId,
     scope: Scope,
+    claim: Option<AccountClaim>,
     domain: OnceLock<Deadline>,
     state: Mutex<Ledger>,
 }
@@ -59,15 +61,82 @@ impl fmt::Debug for VolatileObserver {
 
 #[derive(Default)]
 struct Ledger {
-    attempts: BTreeMap<OperationId, Entry>,
+    operations: BTreeMap<OperationId, Operation>,
+    allocated: usize,
     hold: Hold,
 }
 
-// Distinct operation IDs are required for directory reads. No row or debit can be recycled.
+struct Operation {
+    first: Entry,
+    children: Vec<Entry>,
+    limit: u32,
+}
+
+impl Operation {
+    fn rows(&self) -> impl Iterator<Item = &Entry> {
+        std::iter::once(&self.first).chain(&self.children)
+    }
+
+    fn next_child(&self, parent: AttemptId, limit: u32) -> AdapterResult<Method> {
+        if self.first.id != parent
+            || self.first.phase != Phase::Admitted
+            || self.first.key.strong_count() == 0
+            || self.first.method != Some(Method::Post)
+            || self.limit != limit
+        {
+            return Err(AdapterError::PolicyDenied);
+        }
+        // RFC 8555 §7.2 and design §5.2. The operation wrapper additionally checks
+        // the nonce field before allowing fallback from a successful HEAD.
+        match self.children.as_slice() {
+            [] => Ok(Method::Head),
+            [head]
+                if head.method == Some(Method::Head)
+                    && matches!(
+                        head.head,
+                        Some((ObservationKind::Headers, 200 | 204 | 405 | 501))
+                    )
+                    && matches!(head.phase, Phase::Settled { failure: None, .. }) =>
+            {
+                Ok(Method::Get)
+            }
+            _ => Err(AdapterError::PolicyDenied),
+        }
+    }
+
+    fn has_credit(&self) -> bool {
+        self.rows().filter(|row| row.grant.is_some()).count()
+            < usize::try_from(self.limit).unwrap_or(usize::MAX)
+    }
+
+    fn matches(&self, plan: &Plan) -> bool {
+        if plan.attempt_limit() != self.limit {
+            return false;
+        }
+        match plan.origin() {
+            AttemptOrigin::Initial => self.first.id == plan.attempt(),
+            AttemptOrigin::NonceFor(parent) => {
+                self.first.id == parent
+                    && self.first.phase == Phase::Admitted
+                    && self.first.key.strong_count() != 0
+                    && self.first.revision == plan.endpoint_revision()
+                    && self.children.iter().any(|child| {
+                        child.id == plan.attempt() && child.method == Some(plan.method())
+                    })
+            }
+            AttemptOrigin::RetryOf(_) => false,
+        }
+    }
+}
+
+// No row or debit can be recycled.
 // The wrapper is the sole strong owner. Receipts and journal rows cannot keep a plan alive.
 struct Entry {
     id: AttemptId,
     key: Weak<()>,
+    method: Option<Method>,
+    revision: Option<u64>,
+    binding: Option<PinBinding>,
     live: Weak<()>,
     phase: Phase,
     grant: Option<usize>,
@@ -124,8 +193,9 @@ impl Hold {
 impl Ledger {
     fn check(&self, now: Duration) -> Result<(), FailureKind> {
         if self
-            .attempts
+            .operations
             .values()
+            .flat_map(Operation::rows)
             .any(|entry| entry.phase == Phase::Recorded && entry.live.strong_count() == 0)
         {
             return Err(FailureKind::PolicyDenied);
@@ -142,9 +212,17 @@ impl Ledger {
     }
 
     fn entry(&mut self, plan: &Plan) -> AdapterResult<&mut Entry> {
-        self.attempts
+        let operation = self
+            .operations
             .get_mut(&plan.operation())
-            .filter(|entry| entry.id == plan.attempt() && plan.matches(&entry.key))
+            .ok_or(AdapterError::PolicyDenied)?;
+        std::iter::once(&mut operation.first)
+            .chain(&mut operation.children)
+            .find(|entry| {
+                entry.id == plan.attempt()
+                    && plan.matches(&entry.key)
+                    && entry.binding.as_ref() == plan.binding()
+            })
             .ok_or(AdapterError::PolicyDenied)
     }
 }
@@ -156,9 +234,35 @@ impl VolatileObserver {
         Self {
             journal,
             scope,
+            claim: None,
             domain: OnceLock::new(),
             state: Mutex::default(),
         }
+    }
+
+    /// Allow the approved account claim and its nonce requests in addition to discovery.
+    ///
+    /// The caller still supplies a registry and explicit authorization for each operation.
+    /// This process-local journal cannot authorize automatic retries or survive a restart.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a foreign provider or directory and a reused journal and registry ID.
+    pub fn for_account(
+        journal: JournalId,
+        scope: Scope,
+        claim: AccountClaim,
+    ) -> AdapterResult<Self> {
+        if scope.provider() != claim.provider()
+            || scope.directory() != claim.directory()
+            || journal.as_bytes() == claim.registry().as_bytes()
+        {
+            return Err(AdapterError::PolicyDenied);
+        }
+        Ok(Self {
+            claim: Some(claim),
+            ..Self::new(journal, scope)
+        })
     }
 
     fn ledger(&self) -> AdapterResult<MutexGuard<'_, Ledger>> {
@@ -170,40 +274,96 @@ impl VolatileObserver {
             return Err(AdapterError::PolicyDenied);
         }
         let mut ledger = self.ledger()?;
-        if ledger.attempts.contains_key(&request.operation()) {
-            return Err(AdapterError::PolicyDenied);
-        }
+        let operation = request.operation();
+        let limit = request.attempt_limit();
+        let method = match request.origin() {
+            AttemptOrigin::Initial if !ledger.operations.contains_key(&operation) => None,
+            AttemptOrigin::NonceFor(parent) if request.pin_intent().is_none() => Some(
+                ledger
+                    .operations
+                    .get(&operation)
+                    .ok_or(AdapterError::PolicyDenied)?
+                    .next_child(parent, limit)?,
+            ),
+            _ => return Err(AdapterError::PolicyDenied),
+        };
         let next = ledger
-            .attempts
-            .len()
+            .allocated
             .checked_add(1)
-            .filter(|n| *n <= MAX_OPERATIONS)
-            .and_then(|n| u128::try_from(n).ok())
+            .filter(|n| *n <= MAX_ATTEMPTS)
             .ok_or(AdapterError::BudgetExhausted)?;
-        let id = AttemptId::new(next.to_be_bytes()).map_err(|_| AdapterError::Failed)?;
-        ledger.attempts.insert(
-            request.operation(),
-            Entry {
-                id,
-                key: Arc::downgrade(request.key),
-                live: Weak::new(),
-                phase: Phase::Allocated,
-                grant: None,
-                head: None,
-                body_hold: false,
-                rejection: None,
-            },
-        );
-        Ok(request.allocated(id))
+        let number = u128::try_from(next).map_err(|_| AdapterError::BudgetExhausted)?;
+        let id = AttemptId::new(number.to_be_bytes()).map_err(|_| AdapterError::Failed)?;
+        let key = Arc::downgrade(request.key);
+        let allocation = request.allocated(id);
+        let row = Entry {
+            id,
+            key,
+            method,
+            revision: None,
+            binding: allocation.binding().cloned(),
+            live: Weak::new(),
+            phase: Phase::Allocated,
+            grant: None,
+            head: None,
+            body_hold: false,
+            rejection: None,
+        };
+        if method.is_some() {
+            let item = ledger
+                .operations
+                .get_mut(&operation)
+                .ok_or(AdapterError::PolicyDenied)?;
+            item.children
+                .try_reserve(1)
+                .map_err(|_| AdapterError::BudgetExhausted)?;
+            item.children.push(row);
+        } else {
+            ledger.operations.insert(
+                operation,
+                Operation {
+                    first: row,
+                    limit,
+                    children: Vec::new(),
+                },
+            );
+        }
+        ledger.allocated = next;
+        Ok(allocation)
     }
 
     fn allows(&self, plan: &Plan) -> bool {
-        plan.journal() == self.journal
-            && plan.scope() == &self.scope
-            && plan.purpose() == Purpose::Directory
-            && plan.method() == Method::Get
-            && plan.target() == self.scope.directory().target()
-            && plan.attempt_limit() > 0
+        if plan.journal() != self.journal
+            || plan.scope() != &self.scope
+            || plan.attempt_limit() == 0
+        {
+            return false;
+        }
+        match (plan.purpose(), plan.method(), plan.origin()) {
+            (Purpose::Directory, Method::Get, AttemptOrigin::Initial) => {
+                plan.target() == self.scope.directory().target()
+                    && plan.claim().is_none()
+                    && plan.binding().is_none()
+            }
+            (Purpose::NewNonce, Method::Head | Method::Get, AttemptOrigin::NonceFor(_)) => {
+                self.claim.is_some()
+                    && plan.claim().is_none()
+                    && plan.binding().is_none()
+                    && plan.endpoint_revision().is_some()
+            }
+            (Purpose::NewAccount, Method::Post, AttemptOrigin::Initial) => {
+                self.claim.is_some()
+                    && plan.claim() == self.claim.as_ref()
+                    && plan.endpoint_revision().is_some()
+                    && plan.account_url().is_none()
+                    && plan.binding().is_none_or(|binding| {
+                        Some(binding.intent().claim()) == self.claim.as_ref()
+                            && matches!(binding.intent().purpose(), PinPurpose::Register(target)
+                                if target == plan.target())
+                    })
+            }
+            _ => false,
+        }
     }
 
     fn authorize<'a>(&self, request: AdmissionRequest<'a>) -> AdapterResult<Admission<'a>> {
@@ -217,9 +377,19 @@ impl VolatileObserver {
         if ledger.entry(plan)?.phase != Phase::Allocated {
             return Err(AdapterError::PolicyDenied);
         }
+        if !ledger
+            .operations
+            .get(&plan.operation())
+            .is_some_and(|op| op.matches(plan))
+        {
+            return Ok(Admission::Deny);
+        }
         match ledger.check(now) {
             Ok(()) => {
-                ledger.entry(plan)?.phase = Phase::Admitted;
+                let row = ledger.entry(plan)?;
+                row.phase = Phase::Admitted;
+                row.method = Some(plan.method());
+                row.revision = plan.endpoint_revision();
                 Ok(request.grant())
             }
             Err(FailureKind::Deferred(delay)) => Ok(Admission::Defer(delay)),
@@ -236,8 +406,15 @@ impl VolatileObserver {
         let live = Arc::downgrade(request.live);
         let candidate = request.record(plan.body_limit());
         let mut ledger = self.ledger()?;
-        let decision = if self.allows(plan) {
+        let operation = ledger
+            .operations
+            .get(&plan.operation())
+            .ok_or(AdapterError::PolicyDenied)?;
+        let decision = if self.allows(plan) && operation.matches(plan) {
             match ledger.check(now) {
+                Ok(()) if !operation.has_credit() => {
+                    Dispatch::unsent(plan, FailureKind::BudgetExhausted)
+                }
                 Ok(()) => candidate,
                 Err(reason) => Dispatch::unsent(plan, reason),
             }

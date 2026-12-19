@@ -27,6 +27,7 @@ use super::{
     execute,
 };
 
+mod auxiliary;
 mod cuts;
 mod reservations;
 mod responses;

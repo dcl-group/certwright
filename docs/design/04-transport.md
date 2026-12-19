@@ -88,6 +88,12 @@ fails or nonce acquisition ends without a usable nonce, stop, discard any checko
 unsent parent separately under [section 5.5](05-crypto-jose.md#pin-state-transitions). Preserve the
 child's charge if its outcome is uncertain. A badNonce retry uses the replacement directly.
 
+The in-process journal can be bound to a single account claim at construction. It stores a primary
+record and up to two independently charged nonce children per operation. Require an admitted, live
+parent and the same endpoint revision. A GET can follow only a settled eligible HEAD. The journal
+and wrapper each check the operation's credit ceiling. This isolated observer retains at most 1,024
+attempts in total. It never accepts a signed retry.
+
 ### Cancellation and commits
 
 Check cancellation and deadline at admission, after signing, after resolution and TLS, before the

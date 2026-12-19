@@ -12,7 +12,7 @@ use super::{
     Event, Fixture, OPAQUE, Policy, Reply, Script, Transaction, delay, drive, responses::REJECTED,
 };
 
-fn claim(scope: &Scope) -> AccountClaim {
+pub(super) fn claim(scope: &Scope) -> AccountClaim {
     AccountClaim::new(
         RegistryId::new([7; 16]).unwrap(),
         scope,

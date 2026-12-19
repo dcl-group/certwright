@@ -7,10 +7,10 @@ use std::{
 };
 
 use crate::{
-    AdapterError, AdapterResult, AttemptSummary, BodyLimits, Certainty, Client, Clock, Deadline,
-    DirectoryData, Evidence, ExclusionWitness, FailureKind, Method, Observed, OperationContext,
-    Outcome, PinBinding, Problem, Purpose, Receipt, Rejection, RejectionEvidence, ReleaseProof,
-    Stage, Transport, protocol,
+    AdapterError, AdapterResult, AttemptSummary, BodyLimits, Certainty, Client, Clock,
+    ContentCoding, Deadline, DirectoryData, Evidence, ExclusionWitness, FailureKind, Method,
+    Observed, OperationContext, Outcome, PinBinding, Problem, Purpose, Receipt, ReceiptMetadata,
+    Rejection, RejectionEvidence, ReleaseProof, Stage, Transport, protocol,
     transport::{self, Opened, RequestSpec},
 };
 
@@ -349,7 +349,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             Ok(permit) => permit,
             Err(reason) => return Err(self.close(attempt, reason).await),
         };
-        self.send(permit, attempt, payload, decode).await
+        self.send(permit, attempt, payload, |_, bytes| decode(bytes))
+            .await
     }
 
     async fn send<R: Send>(
@@ -357,7 +358,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         permit: Permit<'_>,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         let _slot = match self.slot(&permit).await {
             Ok(slot) => slot,
@@ -387,7 +388,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         self.check()?;
         let client = self.client;
@@ -412,7 +413,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         let client = self.client;
         let spec = RequestSpec {
@@ -471,13 +472,58 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         self.observe(kind, receipt, at).await?;
         attempt.summary.headers_recorded = true;
         client.time.check(deadline, self.op.cancellation)?;
-        let Receipt::Headers(head) = receipt else {
+        self.decode_response(deadline, attempt, stream, at, decode)
+            .await
+    }
+
+    async fn decode_response<R>(
+        &self,
+        deadline: &Deadline,
+        attempt: &mut Attempt,
+        stream: Option<(T::Body, Option<BodyLimits>)>,
+        at: Duration,
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
+    ) -> Result<R, FailureKind> {
+        let Some(Receipt::Headers(head)) = attempt.summary.metadata.as_ref() else {
             return Err(FailureKind::InvalidResponse);
         };
-        // RFC 8555 §§6.7 and 7.1.1, RFC 9110 §§15.3.1, 15.5 and 15.6. A redirect,
-        // disallowed representation or bodyless response can never grant a directory.
+        let status = head.status();
+        if matches!(self.plan.origin(), AttemptOrigin::NonceFor(_)) {
+            // RFC 8555 §7.2. A HEAD refusal can allow a separately admitted GET. No
+            // nonce success has a body. The accepted driver stayed alive through observation.
+            let method = self.plan.method();
+            if matches!(
+                (method, status),
+                (Method::Head, 200 | 204 | 405 | 501) | (Method::Get, 204)
+            ) {
+                if !matches!(
+                    head.info().content_coding(),
+                    ContentCoding::Identity | ContentCoding::Missing
+                ) {
+                    return Err(FailureKind::InvalidResponse);
+                }
+                let value = decode(head, &[])?;
+                attempt.summary.body_bytes = Some(0);
+                attempt.summary.stage = Stage::Validated;
+                return Ok(value);
+            }
+            if method == Method::Head || status < 400 {
+                return Err(match status {
+                    429 => FailureKind::RateLimited,
+                    503 => FailureKind::Unavailable,
+                    _ => FailureKind::InvalidResponse,
+                });
+            }
+        }
+        // RFC 8555 §§6.7 and 7.1.1. Body-bearing success requires an accepted
+        // representation plus the operation's own status and resource checks.
         let permitted = match status {
             200 => head.info().accepts_json(),
+            201 if self.plan.method() == Method::Post
+                && matches!(self.plan.purpose(), Purpose::NewAccount | Purpose::NewOrder) =>
+            {
+                head.info().accepts_json()
+            }
             400..=599 => head.info().accepts_problem(),
             _ => false,
         };
@@ -490,8 +536,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         let bytes = self.read(deadline, body, limits).await?;
         attempt.summary.stage = Stage::BodyComplete;
         attempt.summary.body_bytes = Some(bytes.len());
-        if status == 200 {
-            let value = decode(&bytes)?;
+        if status < 400 {
+            let value = decode(head, &bytes)?;
             attempt.summary.stage = Stage::Validated;
             if attempt.summary.effect == Certainty::Unknown {
                 attempt.summary.effect = Certainty::Confirmed;

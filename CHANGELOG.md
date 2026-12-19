@@ -119,3 +119,5 @@
 - Introduced a typed account and leaf key inventory, an isolated single-account implementation and
   attempt-specific pin, witness and release evidence. Linked nonce acquisitions and rejection
   retries to their original attempts.
+- Shared volatile operation credit across an admitted parent and its separately observed nonce HEAD
+  and GET. Refused unsigned children without a live, matching parent.
