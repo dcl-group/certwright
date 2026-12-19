@@ -20,6 +20,8 @@ use super::{
     DispatchRequest, Observation, ObservationKind, Observer, Plan, Settlement, UnsentProof,
 };
 
+mod orders;
+
 const MAX_ATTEMPTS: usize = 1_024;
 
 /// In-memory authorization for one client, optionally bound to one account claim.
@@ -30,6 +32,10 @@ const MAX_ATTEMPTS: usize = 1_024;
 /// Registration stays blocked from debit through local confirmation, even with a fresh operation
 /// ID. A lookup hit also blocks registration. A miss cannot resolve an uncertain creation.
 /// An acknowledged definitive refusal permits a separate, explicitly authorized operation.
+///
+/// This observer accepts orders created under this journal only. It serializes submission
+/// by the bound order, including across distinct operation IDs, and retains an uncertain
+/// finalization until the end of its lifetime. Reuse never extends outside this isolated process.
 ///
 /// Valid holds use the client's monotonic clock. Missing or unusable advice, unresolved
 /// dispatches and stops that can hide a body-only hold block the scope until operator review.
@@ -71,6 +77,7 @@ struct Ledger {
     // A one-account journal may never forget an enrollment just because its pin was released.
     // The attempt ID prevents a later rejection from clearing a racing lookup hit.
     enrollment: Option<AttemptId>,
+    orders: orders::Orders,
 }
 
 struct Operation {
@@ -401,6 +408,14 @@ impl VolatileObserver {
                                 if target == plan.target())
                     })
             }
+            (_, Method::Post, AttemptOrigin::Initial) => {
+                claim.is_some()
+                    && plan.claim() == claim
+                    && plan.endpoint_revision().is_some()
+                    && plan
+                        .issuance()
+                        .is_some_and(|action| orders::allowed(plan, action))
+            }
             _ => false,
         }
     }
@@ -411,6 +426,12 @@ impl VolatileObserver {
             return Ok(Admission::Deny);
         }
         let domain = self.domain.get_or_init(|| plan.deadline().clone());
+        if plan
+            .expires_at()
+            .is_some_and(|end| request.time.utc() >= end)
+        {
+            return Err(AdapterError::Deadline);
+        }
         let now = request.time.now_in(domain)?;
         let mut ledger = self.ledger()?;
         if ledger.entry(plan)?.phase != Phase::Allocated {
@@ -423,7 +444,7 @@ impl VolatileObserver {
         {
             return Ok(Admission::Deny);
         }
-        match ledger.check(now) {
+        match ledger.check(now).and_then(|()| ledger.orders.admit(plan)) {
             Ok(()) => {
                 let row = ledger.entry(plan)?;
                 row.phase = Phase::Admitted;
@@ -487,7 +508,10 @@ impl VolatileObserver {
             && operation.matches(plan)
             && (!registration || ledger.enrollment.is_none())
         {
-            match ledger.check(sample.now) {
+            match ledger
+                .check(sample.now)
+                .and_then(|()| ledger.orders.check(plan))
+            {
                 Ok(()) if !operation.has_credit() => {
                     Dispatch::unsent(plan, FailureKind::BudgetExhausted)
                 }
@@ -508,11 +532,13 @@ impl VolatileObserver {
             row.phase = Phase::Recorded;
             row.grant = Some(receipt.body_limit());
             row.live = live;
+            ledger.orders.record(plan);
             if registration && matches!(plan.origin(), AttemptOrigin::Initial) {
                 ledger.enrollment = Some(plan.attempt());
             }
         } else {
             row.phase = Phase::Closed;
+            ledger.orders.fence(plan);
         }
         drop(role);
         Ok(Some(decision))
@@ -525,6 +551,7 @@ impl VolatileObserver {
             return Err(AdapterError::PolicyDenied);
         }
         row.phase = Phase::Closed;
+        ledger.orders.fence(request.plan());
         Ok(request.closed())
     }
 
@@ -546,6 +573,8 @@ impl VolatileObserver {
             {
                 row.rejection = Some(reason);
             }
+            ObservationKind::Quarantine(_)
+                if row.head == Some((ObservationKind::Headers, status)) => {}
             kind @ (ObservationKind::Headers | ObservationKind::FramingRefused)
                 if row.head.is_none() =>
             {
@@ -561,6 +590,7 @@ impl VolatileObserver {
         {
             ledger.enrollment = Some(event.plan().attempt());
         }
+        ledger.orders.observe(event)?;
         ledger.hold.merge(event);
         Ok(())
     }
@@ -600,11 +630,17 @@ impl VolatileObserver {
             // never returns a retry permit and never infers rejection from a lookup miss.
             ledger.enrollment = None;
         }
+        let allocated = ledger.allocated;
+        ledger.orders.finish(settlement, allocated);
         Ok(())
     }
 }
 
 impl Observer for VolatileObserver {
+    fn supports_issuance(&self) -> bool {
+        self.registry.is_some()
+    }
+
     fn namespace(&self) -> JournalId {
         self.journal
     }
