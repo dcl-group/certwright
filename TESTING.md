@@ -264,6 +264,14 @@ minimized synthetic regression is available. The
 [full gate](docs/design/15-testing.md#152-failure-injection) requires additional targets as their
 parsers land and longer campaigns before release.
 
+The [CSR target](dev/fuzz/src/csr.rs) compares original request and public key bytes, exact DNS sets
+and external digest inputs. Its generated requests exercise syntax only. Run the independent
+[OpenSSL checks](dev/scripts/test_csr_interop.py) to verify fresh signed requests. For the open
+identifier boundary, `openssl asn1parse -genstr OID:2.40.1 -noout -out oid.der` in a temporary
+directory must produce `06 02 78 01`. The
+[open value profile](docs/design/07-orders-dns01.md#open-values-in-a-request) explains why this
+encoding is supported.
+
 ## Private reporting check
 
 The [security policy](SECURITY.md) covers both packages. Defer these checks while the repository is

@@ -157,7 +157,28 @@ of SET OF members before a decoder can sort them. The Common Name limit is 64 ch
 SAN. Support UTF8String, PrintableString, the ASCII subset of TeletexString, BMPString and
 UniversalString for common names. After decoding, the same strict ASCII checks still apply. Other
 attributes and extensions receive structural checks. Unrecognized schemas cannot establish a name or
-a permission. Open values have a local nesting limit of 32 constructed elements.
+a permission.
+
+#### Open values in a request
+
+Apply a local nesting limit of 32 constructed elements to
+[open values](../../dev/certwright/src/csr/syntax/open.rs). Each extension OCTET STRING contains one
+complete DER value. Walk constructed values recursively, enforce encoded SET OF ordering and reject
+unsupported tags. Treat primitive application, context-specific and private fields as opaque. For
+universal primitive tags the structural reader supports BOOLEAN, INTEGER, ENUMERATED, BIT STRING,
+OCTET STRING, NULL, OBJECT IDENTIFIER, RELATIVE-OID, UTCTime, GeneralizedTime and the UTF8, IA5,
+Printable, Teletex, BMP, Numeric and Visible string types. The dedicated subject DirectoryString
+reader also accepts UniversalString. An open value with that tag is unsupported. These checks cover
+a subset of DER. The caller must enforce the field's own schema and semantics.
+
+For an object identifier inside an open value, check minimal, complete base-128 subidentifiers.
+Under [X.690 §8.19.4](https://www.itu.int/rec/T-REC-X.690-202102-I/en), the first number encodes two
+arcs. Numbers 0–39 start at arc 0, 40–79 at arc 1 and all larger numbers at arc 2. For example, the
+octets `06 02 78 01` encode `2.40.1`. Identifiers used as attribute types and extension IDs follow
+the narrower [typed profile](16-decisions.md#165-reading-a-caller-signed-request). See the
+[request checks](../../dev/fuzz/src/csr.rs).
+
+#### Signature syntax
 
 Require a parameter-free [ECDSA with SHA-2](https://www.rfc-editor.org/rfc/rfc5758#section-3.2)
 identifier and two minimal positive integers fitting the curve width, or the matching

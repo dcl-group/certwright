@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn first_subidentifier_is_not_an_unrestricted_quotient_by_forty() {
-        // X.690 (2021) §§8.19.3–8.19.6. 2.40.1 was independently encoded with
+        // X.690 (2021) §§8.19.3–8.19.5. 2.40.1 was independently encoded with
         // OpenSSL asn1parse -genstr OID:2.40.1. The standard's example is 2.999.3.
         let policy = limits();
         let names = DnsNames::parse(["example.org", "*.example.org"], &policy).unwrap();

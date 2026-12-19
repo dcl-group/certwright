@@ -179,6 +179,22 @@ members on import. Relying on its decoded form would lose evidence of incorrect 
 object model would also add an additional SPKI interpretation. The narrower reader requires explicit
 schema checks for the subject, attributes, extensions and signature.
 
+For schema identifiers such as subject attribute types and extension IDs, use the typed
+`ObjectIdentifier` from the pinned reader. The pinned
+[storage](https://github.com/RustCrypto/formats/blob/3c35e972cd4bbaf72c947364fdb964f8f95c3e9a/const-oid/src/lib.rs#L48-L68)
+uses up to 39 content octets. Its
+[arc representation](https://github.com/RustCrypto/formats/blob/3c35e972cd4bbaf72c947364fdb964f8f95c3e9a/const-oid/src/arcs.rs#L114-L168)
+limits the second arc to 39 even under root 2. This can exclude a valid custom extension ID. For a
+value inside an unrelated extension, the client only needs
+[structural checks](07-orders-dns01.md#open-values-in-a-request). Checking minimal encodings there
+avoids imposing the typed representation's size and arc limits on opaque data.
+
+A general schema registry would need a separate policy and tests for each accepted extension.
+Preserving structural values keeps the caller responsible for unknown semantics. Before extending
+the typed profile, recheck duplicate detection and all identifier comparisons on the original
+octets. An unsupported request needs an explicit caller decision. Never remove an extension or
+reencode a signed request to make it fit.
+
 Resolve `idna` with compiled Unicode data and process the complete base name before an exact ASCII
 round trip. A simple LDH check would accept false A-labels. The data adds Unicode-3.0 notices and
 version-specific checks in both Cargo workspaces. Requalify the name corpus after data changes.

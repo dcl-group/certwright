@@ -228,3 +228,5 @@
   resume. A live runtime is needed only for network operations.
 - Compare a restored provisional account location with a confirmed inventory URL before asking the
   signer for its public key. An inconsistency quarantines the claim locally.
+- Added isolated PKCS #10 syntax and identifier checks alongside the account representation harness.
+  Documented the supported open ASN.1 tags and the limits of typed object identifiers.
