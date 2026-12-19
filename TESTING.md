@@ -124,12 +124,15 @@ including the code where available. A dependency build failure cannot count as a
 diagnostic changes when upgrading Rust. The check uses the archive's lockfile and accepts a clean
 checkout or an exported source tree.
 
-The [provider consumer](dev/scripts/test_provider_consumer.py) builds a third application with both
-freshly extracted crates and a direct AWS-LC dependency. It checks the registry versions and
-checksums against the archives, and the client's standalone provider feature independently of the
-mock's transport. The [application](dev/scripts/provider_consumer.rs) provisions ephemeral keys,
-signs and verifies a local input, checks the credential binding and constructs a signed mock step.
-The signed peer runner separately verifies wire behavior.
+The [provider consumer](dev/scripts/test_provider_consumer.py) builds another application with both
+freshly extracted crates and a direct AWS-LC dependency. It checks the archive inventories and
+dependency edges, registry versions and checksums, and the client's standalone provider feature
+independently of the mock's transport. The [application](dev/scripts/provider_consumer.rs)
+provisions ephemeral keys, verifies a local signature, checks the credential binding and builds a
+signed mock step. Its [account workflow](dev/scripts/provider_consumer/account.rs) expects seven
+in-memory exchanges. It covers registration, original-key lookup, inventory activation, local
+restoration, authenticated refresh, contact replacement and a refusal after retirement. The signed
+peer runner separately verifies wire behavior.
 
 For uncommitted local changes only, append `--allow-dirty` to each `verify.py` invocation. This mode
 is a preview. Require a clean checkout for release evidence. The metadata check runs locally.

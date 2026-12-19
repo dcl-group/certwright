@@ -21,11 +21,22 @@ use certwright::{
 };
 use certwright_mock::Step;
 
+#[path = "provider_consumer/account.rs"]
+mod account;
+
 // RFC 7518 §3.2. Key::generate provisions a digest-length key, 32 bytes for SHA-256.
 const DECODED_BYTES: usize = 32;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // RFC 7515 §5.1 and RFC 7518 §3.4. The local signer completes in one poll.
+    // All adapters are local. A suspended operation would need an executor.
+    let Poll::Ready(result) = pin!(exercise()).poll(&mut Context::from_waker(Waker::noop())) else {
+        return Err("offline provider consumer suspended".into());
+    };
+    result
+}
+
+async fn exercise() -> Result<(), Box<dyn Error>> {
+    // RFC 7515 §5.1 and RFC 7518 §3.4.
     let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING)
         .map_err(|_| "P-256 key generation failed")?;
     let point = key.public_key().as_ref().to_vec();
@@ -33,12 +44,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let account = signer.public()?;
     assert!(account.public_key().key_bytes() == point);
     let input = b"eyJhbGciOiJFUzI1NiJ9.e30";
-    let Poll::Ready(signature) =
-        pin!(signer.sign(input)).poll(&mut Context::from_waker(Waker::noop()))
-    else {
-        return Err("local signer suspended".into());
-    };
-    AwsLcCrypto.verify_es256(account, input, &signature?)?;
+    let signature = signer.sign(input).await?;
+    AwsLcCrypto.verify_es256(account, input, &signature)?;
 
     // RFC 8555 §7.3.4. Bind the provisioned handle to this account and registration.
     let limits = Limits::new(Duration::from_secs(1), Duration::from_secs(2))?;
@@ -64,5 +71,5 @@ fn main() -> Result<(), Box<dyn Error>> {
     let _step = Step::new("POST", target.authority(), target.origin_form(), b"", b"")?
         .expect_jwk(target.as_str(), &point, "AQ", b"{}")?
         .expect_eab(credential.external_id(), mac, DECODED_BYTES)?;
-    Ok(())
+    account::exercise(&scope, fingerprint, &signer, &credential, limits).await
 }
