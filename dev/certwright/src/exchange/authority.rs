@@ -35,6 +35,16 @@ pub enum Durability {
     Durable,
 }
 
+/// Coordination decision at settlement of one finalization attempt (design §10.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum FinalizeRetry {
+    /// Do not reserve a successor. Keep an unresolved submission fenced.
+    NoReservation,
+    /// Reserve exactly one successor of the same definitively rejected submission.
+    Reserve,
+}
+
 /// Caller-owned authorization, accounting and recovery journal for a single client.
 ///
 /// Every callback must return promptly and every future must be safe to drop. The client gives
@@ -57,6 +67,31 @@ pub trait Observer: Send + Sync {
     /// from cost settlement. An uncertain callback never authorizes an automatic retry.
     fn durability(&self) -> Durability {
         Durability::Volatile
+    }
+
+    /// Opt in only when the observer enforces resource bindings, order-wide finalization
+    /// and challenge ownership, cumulative search and collection budgets and quarantine.
+    /// Each worker must use the same authoritative records. See design §§7, 8 and 10.
+    /// Existing account-only adapters refuse issuance by default.
+    fn supports_issuance(&self) -> bool {
+        false
+    }
+
+    /// Close only the unconsumed reservation of this exact rejected predecessor.
+    ///
+    /// Serialize with successor allocation and admission. Recover any successor by the
+    /// journal binding. An admitted successor owns its own fence. Repeating closure must
+    /// not clear that fence or permit another allocation (design §10.1).
+    ///
+    /// # Errors
+    ///
+    /// A durable issuance adapter must implement this transaction. Refuse on uncertain
+    /// successor dispatch or unproven pin cleanup and block the order until reconciliation.
+    fn close_finalization_retry(
+        &self,
+        _predecessor: &PinBinding,
+    ) -> impl Future<Output = AdapterResult<()>> + Send {
+        std::future::ready(Err(AdapterError::PolicyDenied))
     }
 
     /// Reserve a fresh, never reused attempt ID in this namespace without spending HTTP credit.
@@ -118,6 +153,8 @@ pub trait Observer: Send + Sync {
 
     /// Settle one recorded dispatch, preserving its debit and any outstanding uncertainty.
     /// Only a committed settlement can prove no transport handoff after dispatch.
+    /// Apply [the retry decision](Settlement::finalize_retry) atomically. Never reopen
+    /// a consumed reservation on a repeated settlement.
     ///
     /// # Errors
     ///
@@ -770,6 +807,12 @@ pub struct Settlement<'a> {
 redacted!(Settlement<'_>);
 
 impl Settlement<'_> {
+    /// Reserve one successor only when explicitly requested after a definitive rejection.
+    #[must_use]
+    pub const fn finalize_retry(&self) -> FinalizeRetry {
+        self.attempt.finalize_retry
+    }
+
     /// The same binding the observer recorded at admission and dispatch.
     #[must_use]
     pub fn plan(&self) -> &Plan {

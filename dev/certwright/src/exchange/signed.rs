@@ -4,8 +4,9 @@ use zeroize::Zeroizing;
 
 use crate::{
     AccountClaim, AccountKey, AttemptOrigin, Certainty, Client, Clock, Crypto, DirectorySnapshot,
-    Durability, EabHandle, FailureKind, JournalId, Method, Observer, OperationContext, Outcome,
-    Purpose, ReceiptMetadata, Registry, Signer, Stage, Target, TermsConsent, Transport,
+    Durability, EabHandle, FailureKind, FinalizeRetry, JournalId, Method, Observer,
+    OperationContext, Outcome, PinBinding, Purpose, ReceiptMetadata, Registry, RetryHandoff,
+    Signer, Stage, Target, TermsConsent, Transport,
     account::AccountGuard,
     nonce::{Partition, Session},
     transport::RequestSpec,
@@ -115,7 +116,12 @@ pub(crate) async fn execute<
         journal: client.observer.namespace(),
         durability: client.observer.durability(),
     };
-    let result = flow.run(&mut history, &decode).await;
+    let mut result = flow.run(&mut history, &decode).await;
+    if let Some(binding) = history.reserved.take()
+        && flow.close_retry(&binding, &mut history).await.is_err()
+    {
+        result = Err(FailureKind::Observer);
+    }
     if result.is_err() && flow.request.purpose == Purpose::NewAccount {
         history.retain_account_location(flow.request.claim);
     }
@@ -125,6 +131,38 @@ pub(crate) async fn execute<
 impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
     Flow<'_, T, O, C, K, S, G>
 {
+    // A cooperative stop still closes an unconsumed reservation under a fresh commit timer.
+    // After a hard drop the caller must recover by predecessor identity (design §10.1).
+    async fn close_retry(
+        &self,
+        binding: &PinBinding,
+        history: &mut History,
+    ) -> Result<(), FailureKind> {
+        let observer = &self.client.observer;
+        if observer.namespace() != binding.journal() {
+            return Err(FailureKind::Observer);
+        }
+        self.client
+            .time
+            .commit(self.op.commit_timeout, async {
+                observer.close_finalization_retry(binding).await
+            })
+            .await
+            .map_err(|_| FailureKind::Observer)?
+            .map_err(|_| FailureKind::Observer)?;
+        if observer.namespace() != binding.journal() {
+            return Err(FailureKind::Observer);
+        }
+        history
+            .evidence
+            .attempts
+            .iter_mut()
+            .find(|row| row.id == binding.attempt())
+            .ok_or(FailureKind::Observer)?
+            .retry_handoff = Some(RetryHandoff::Closed);
+        Ok(())
+    }
+
     async fn run<R: Send>(
         &self,
         history: &mut History,
@@ -160,6 +198,15 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             let release = self.release(&exchange, &mut attempt).await;
             // A failed parent fence or decisive registry release needs recovery by the
             // parent ID. A settled nonce child retains its own independent HTTP facts.
+            // The predecessor pin must have closed before any transfer. An uncertain
+            // successor fence or release requires caller recovery before closing it.
+            if attempt.fence_failed || release.is_err() {
+                history.reserved = None;
+            } else if attempt.summary.settled
+                && attempt.summary.finalize_retry == FinalizeRetry::Reserve
+            {
+                history.reserved = exchange.plan.binding().cloned();
+            }
             let cleanup_failed = attempt.fence_failed
                 || (release.is_err() && !matches!(result, Err(FailureKind::Observer)));
             let result = match (result, release) {
@@ -226,8 +273,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 return Err(exchange.close(attempt, reason).await);
             }
         }
-        let retry = (self.durability == Durability::Durable && ordinal < MAX_POSTS)
-            .then_some(&mut state.session);
+        let retry = (self.durability == Durability::Durable
+            && ordinal < MAX_POSTS
+            && (self.request.purpose != Purpose::Finalize || history.can_retry()))
+        .then_some(&mut state.session);
         exchange
             .emit(
                 slot,
@@ -260,6 +309,16 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         self.reserve(exchange, attempt).await?;
         self.authorize(state, &self.op.deadline).await?;
         let permit = exchange.admit(&mut attempt.summary).await?;
+        // Admission transfers any predecessor reservation to the new attempt.
+        if let Some(binding) = history.reserved.take() {
+            let row = history
+                .evidence
+                .attempts
+                .iter_mut()
+                .find(|row| row.id == binding.attempt())
+                .ok_or(FailureKind::Observer)?;
+            row.retry_handoff = Some(RetryHandoff::Admitted(exchange.plan.attempt()));
+        }
         self.recheck(exchange, attempt, state, &permit).await?;
         self.prepare_registration(state, &permit)
             .await

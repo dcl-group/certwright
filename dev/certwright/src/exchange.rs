@@ -470,6 +470,9 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         {
             result = Err(kind);
         }
+        if self.plan.purpose() == Purpose::Finalize && attempt.replacement_reserved {
+            attempt.summary.finalize_retry = FinalizeRetry::Reserve;
+        }
         let settlement = Settlement {
             plan: &self.plan,
             attempt: &attempt.summary,
@@ -697,14 +700,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         let rate_limited = problem.is_rate_limited(status);
         // RFC 8555 sections 6.2 and 6.5. Every POST in this client is signed. A problem in an
         // unsigned exchange, subproblem or conflicting body cannot prove rejection.
-        let rejected = self.plan.method() == Method::Post
-            && status == 400
-            && problem.status_matches(status)
-            && problem.problem_type() == "urn:ietf:params:acme:error:badNonce";
         // RFC 8555 §7.3.3. Even an incomplete operator challenge withdraws consent.
         // No other attempt's head or problem can supply either display reference.
-        let reason = if rejected {
-            Some(Rejection::BadNonce)
+        let reason = if self.plan.method() == Method::Post
+            && let Some(reason) = Rejection::for_problem(self.plan.purpose(), status, &problem)
+        {
+            Some(reason)
         } else if let Receipt::Headers(head) = receipt
             && self.plan.method() == Method::Post
             && let Some(action) = OperatorAction::from_problem(head, &problem)

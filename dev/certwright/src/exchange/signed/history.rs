@@ -2,7 +2,7 @@
 
 use crate::{
     AccountClaim, AttemptOrigin, Certainty, Evidence, FailureKind, JournalId, Observed,
-    OperationContext, Outcome, Plan, ProvisionalAccountLocation,
+    OperationContext, Outcome, PinBinding, Plan, ProvisionalAccountLocation,
 };
 
 use super::super::Attempt;
@@ -11,6 +11,7 @@ pub(super) struct History {
     pub(super) evidence: Evidence,
     effect: Certainty,
     limit: u32,
+    pub(super) reserved: Option<PinBinding>,
 }
 
 impl History {
@@ -19,17 +20,27 @@ impl History {
             evidence: Evidence::local(op),
             effect,
             limit: op.attempt_limit,
+            reserved: None,
         }
     }
 
     pub(super) fn credit(&self) -> Result<(), FailureKind> {
+        self.available(1)
+    }
+
+    // Before emit, the current POST has no debit in the history yet.
+    pub(super) fn can_retry(&self) -> bool {
+        self.available(2).is_ok()
+    }
+
+    fn available(&self, needed: u32) -> Result<(), FailureKind> {
         let spent = self
             .evidence
             .attempts
             .iter()
             .filter(|a| a.dispatched())
             .count();
-        if u32::try_from(spent).is_ok_and(|spent| spent < self.limit) {
+        if u32::try_from(spent).is_ok_and(|spent| self.limit.saturating_sub(spent) >= needed) {
             Ok(())
         } else {
             Err(FailureKind::BudgetExhausted)

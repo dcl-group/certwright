@@ -4,7 +4,7 @@ use std::{error::Error, fmt, sync::Arc, time::Duration};
 
 use crate::{
     AttemptId, AttemptOrigin, CancelSignal, Certainty, CorrelationToken, Deadline, FailureKind,
-    JournalId, Method, OperationId, OperatorAction, PinId, Plan, Problem,
+    FinalizeRetry, JournalId, Method, OperationId, OperatorAction, PinId, Plan, Problem,
     ProvisionalAccountLocation, Purpose, Receipt, RegistryId, ReleaseKind, Scope, Stage, Target,
 };
 
@@ -51,6 +51,38 @@ pub enum Rejection {
     BadNonce,
     /// HTTP 403 with a matching top-level userActionRequired problem (RFC 8555 §7.3.3).
     UserActionRequired,
+    /// HTTP 403 with a matching orderNotReady on finalize (RFC 8555 §7.4).
+    OrderNotReady,
+    /// HTTP 400 with a matching badCSR on finalize (RFC 8555 §7.4, design §7.4).
+    BadCsr,
+}
+
+impl Rejection {
+    // RFC 8555 §§6.5 and 7.4. A nested type, different status or different operation
+    // must not close an uncertain submission or release its reservation.
+    pub(crate) fn for_problem(purpose: Purpose, status: u16, problem: &Problem) -> Option<Self> {
+        if !problem.status_matches(status) {
+            return None;
+        }
+        match (purpose, status, problem.problem_type()) {
+            (_, 400, "urn:ietf:params:acme:error:badNonce") => Some(Self::BadNonce),
+            (Purpose::Finalize, 403, "urn:ietf:params:acme:error:orderNotReady") => {
+                Some(Self::OrderNotReady)
+            }
+            (Purpose::Finalize, 400, "urn:ietf:params:acme:error:badCSR") => Some(Self::BadCsr),
+            _ => None,
+        }
+    }
+}
+
+/// Proven disposition of a reserved finalization successor (design §10.1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RetryHandoff {
+    /// The named successor now has its own admission and independent fence.
+    Admitted(AttemptId),
+    /// The observer explicitly canceled the unused reservation.
+    Closed,
 }
 
 /// A refusal validated by this process and the status of the observer transaction.
@@ -108,6 +140,11 @@ pub struct AttemptSummary {
     pub effect: Certainty,
     /// A definitive refusal, including on loss of its journal acknowledgment.
     pub rejection: Option<RejectionEvidence>,
+    /// Requested successor reservation at settlement. A missing acknowledgment still
+    /// requires the caller to reconcile the predecessor and any assigned successor.
+    pub finalize_retry: FinalizeRetry,
+    /// An acknowledged transfer or closure. Absence after Reserve requires reconciliation.
+    pub retry_handoff: Option<RetryHandoff>,
     /// Verified operator request from this signed attempt, including an incomplete challenge.
     pub operator_action: Option<OperatorAction>,
     /// The observer acknowledged the accepted or refused head.
@@ -197,6 +234,8 @@ impl AttemptSummary {
             problem: None,
             effect,
             rejection: None,
+            finalize_retry: FinalizeRetry::NoReservation,
+            retry_handoff: None,
             operator_action: None,
             headers_recorded: false,
             body_limit_recorded: false,
