@@ -222,18 +222,36 @@ fn a_nonce_requires_an_explicit_fully_flushed_grant_on_this_worker() -> TestResu
     issue(&other, READ.nonce)?;
     let peer = MockServer::start()?;
     let raw = head(READ.nonce);
-    let make = || Step::new("HEAD", HOST, "/nonce", raw.as_bytes(), b"");
-    let (id, tls) = acquire(&peer, make()?)?;
+    let unmarked = Step::new("HEAD", HOST, "/nonce", raw.as_bytes(), b"")?;
+    let (id, tls) = acquire(&peer, unmarked)?;
     delivered(tls, raw.as_bytes(), b"")?;
     assert_eq!(peer.wait_done(id, WAIT)?.outcome, Outcome::Complete);
     reject(&peer, read_step(READ)?, TARGET, MEDIA, &envelope(READ))?;
 
-    let cut = make()?
-        .issue_nonce(READ.nonce)?
-        .disconnect_at(Barrier::AfterHeadBytes(raw.len().saturating_sub(1)))?;
+    // Use a different value so the preceding refusal cannot mask early issuance.
+    let partial = head(ACK.nonce);
+    let end = partial.len().saturating_sub(1);
+    let cut = Step::new("HEAD", HOST, "/nonce", partial.as_bytes(), b"")?
+        .issue_nonce(ACK.nonce)?
+        .disconnect_at(Barrier::AfterHeadBytes(end))?;
     let (id, _tls) = acquire(&peer, cut)?;
-    assert_eq!(peer.wait_done(id, WAIT)?.outcome, Outcome::Abrupt);
-    reject(&peer, read_step(READ)?, TARGET, MEDIA, &envelope(READ))?;
+    let event = peer.wait_done(id, WAIT)?;
+    assert_eq!(
+        (event.outcome, event.response_bytes),
+        (Outcome::Abrupt, end)
+    );
+    let ack = step()?.expect_kid(URL, &POINT, KID, ACK.nonce, b"{}")?;
+    reject(&peer, ack, TARGET, MEDIA, &envelope(ACK))?;
+
+    // A mismatched signed request also cannot issue the response grant.
+    issue(&peer, FIRST.nonce)?;
+    let response = head(RETRY.nonce);
+    let wrong = Step::new("POST", HOST, TARGET, response.as_bytes(), b"")?
+        .issue_nonce(RETRY.nonce)?
+        .expect_jwk(URL, &POINT, FIRST.nonce, b"")?;
+    reject(&peer, wrong, TARGET, MEDIA, &envelope(FIRST))?;
+    let retry = step()?.expect_jwk(URL, &POINT, RETRY.nonce, b"{}")?;
+    reject(&peer, retry, TARGET, MEDIA, &envelope(RETRY))?;
     assert_eq!(peer.shutdown()?.effects, 0);
 
     let id = other.enqueue(read_step(READ)?.effect())?;
@@ -343,6 +361,7 @@ fn envelope_and_content_type_must_be_unambiguous() -> TestResult {
         let mut body = envelope(READ);
         body.splice(1..1, format!("{extra},").bytes());
         reject(&peer, read_step(READ)?, TARGET, MEDIA, &body)?;
+        reject(&peer, read_step(READ)?, TARGET, MEDIA, &envelope(READ))?;
         assert_eq!(peer.shutdown()?.effects, 0);
     }
     for fields in [
@@ -355,6 +374,7 @@ fn envelope_and_content_type_must_be_unambiguous() -> TestResult {
         let peer = MockServer::start()?;
         issue(&peer, READ.nonce)?;
         reject(&peer, read_step(READ)?, TARGET, fields, &envelope(READ))?;
+        reject(&peer, read_step(READ)?, TARGET, MEDIA, &envelope(READ))?;
         assert_eq!(peer.shutdown()?.effects, 0);
     }
     Ok(())
