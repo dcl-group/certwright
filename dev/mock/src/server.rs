@@ -404,7 +404,7 @@ async fn exchange(
     mut socket: TcpStream,
     acceptor: &TlsAcceptor,
     control: &Control,
-    step: Option<&mut Step>,
+    mut step: Option<&mut Step>,
     nonces: &mut Nonces,
 ) -> Result<(), Outcome> {
     if let Some(step) = step.as_deref() {
@@ -433,7 +433,7 @@ async fn exchange(
         }
         control.checkpoint(step, Barrier::BeforeRequest).await?;
     }
-    let matched = request::read(&mut tls, control, step.as_deref(), nonces).await?;
+    let matched = request::read(&mut tls, control, step.as_deref_mut(), nonces).await?;
     control.update(|e| e.request = true);
     let step = step.ok_or(Outcome::Exhausted)?;
     if !matched {

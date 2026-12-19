@@ -136,3 +136,5 @@
   ES256 signature, bound key, URL, payload and optional HS256 EAB are checked before an effect.
 - Exercised the private signed exchange over TLS 1.2 and 1.3 with a separate local verifier. Tested
   EAB, rejection, account partitioning, connection loss and the 64 KiB nonce error limit.
+- Made signed mock expectations single-use. The verifier drops its key before any effect barrier.
+  Covered ledger capacity, script budget, protected fields and EAB binding.

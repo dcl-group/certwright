@@ -417,3 +417,78 @@ fn an_envelope_seen_before_issuance_cannot_be_authorized_retroactively() -> Test
     assert_eq!(peer.shutdown()?.effects, 0);
     Ok(())
 }
+
+#[test]
+fn signed_scripts_pin_the_method_absolute_target_and_public_point() -> TestResult {
+    // RFC 8555 §6.4 and RFC 9112 §3.2.1. An absent path gains a slash
+    // only in origin-form, including when the query marker is empty.
+    for (url, target) in [
+        ("HTTPS://localhost", "/"),
+        ("https://localhost?", "/?"),
+        ("https://localhost?x=%2f&x=", "/?x=%2f&x="),
+    ] {
+        let _ = Step::new("POST", "localhost", target, OK, b"")?.expect_jwk(
+            url,
+            &POINT,
+            FIRST.nonce,
+            b"{}",
+        )?;
+    }
+    for url in [
+        "http://localhost:443/c%43?x=%2f&x=&",
+        "https://localhost/c%43?x=%2f&x=&",
+        "https://LOCALHOST:443/c%43?x=%2f&x=&",
+        "https://localhost:443/cC?x=%2f&x=&",
+        "https://localhost:443/c%43?x=%2F&x=&",
+        "https://localhost:443/c%43?x=%2f&x=&#",
+    ] {
+        assert!(step()?.expect_jwk(url, &POINT, FIRST.nonce, b"{}").is_err());
+    }
+    let get = Step::new("GET", HOST, TARGET, OK, b"")?;
+    assert!(get.expect_jwk(URL, &POINT, FIRST.nonce, b"{}").is_err());
+    let mut invalid = [0; 65];
+    invalid[0] = 4;
+    for point in [&invalid[..], &POINT[..64], &POINT[..33], &[2; 65], &[4; 66]] {
+        assert!(step()?.expect_jwk(URL, point, FIRST.nonce, b"{}").is_err());
+    }
+    let signed = read_step(READ)?;
+    assert!(signed.expect_jwk(URL, &POINT, READ.nonce, b"{}").is_err());
+    for id in [
+        "",
+        "http://a",
+        "https:///empty",
+        "https://u@a/",
+        "https://a/#",
+    ] {
+        assert!(
+            step()?
+                .expect_kid(URL, &POINT, id, READ.nonce, b"")
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_signed_expectation_is_charged_to_the_existing_script_budget() -> TestResult {
+    // Local script cap. Include the already parsed public point, expected
+    // URL, account, nonce and payload in addition to the raw HTTP fields.
+    let peer = MockServer::start()?;
+    let full = vec![0; 4_194_304];
+    let make = |reply: &[u8]| Step::new("POST", HOST, TARGET, b"", reply);
+    for _ in 0..3 {
+        peer.enqueue(make(&full)?)?;
+    }
+    let overhead = 4 * (4 + HOST.len() + TARGET.len())
+        + URL.len()
+        + POINT.len()
+        + KID.len()
+        + ACK.nonce.len()
+        + 2;
+    let remaining = full.len() - overhead;
+    let signed = |size| make(&full[..size])?.expect_kid(URL, &POINT, KID, ACK.nonce, b"{}");
+    assert_eq!(peer.enqueue(signed(remaining + 1)?), Err(MockError::Limit));
+    assert_eq!(peer.enqueue(signed(remaining)?), Ok(4));
+    assert_eq!(peer.shutdown()?.connections, 0);
+    Ok(())
+}

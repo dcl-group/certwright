@@ -128,7 +128,7 @@ impl Signed {
                 .any(|h| h.name.eq_ignore_ascii_case("content-encoding"))
     }
 
-    pub(super) fn verify(&self, raw: &[u8], nonces: &mut Nonces) -> Result<(), Outcome> {
+    pub(super) fn verify(self, raw: &[u8], nonces: &mut Nonces) -> Result<(), Outcome> {
         let parsed = parse::<Envelope>(raw).and_then(|envelope| {
             let header = envelope.header()?;
             Ok((envelope, header))
@@ -154,18 +154,20 @@ impl Signed {
         // RFC 7518 §3.4. Two 32-byte integers in order, never DER.
         envelope.authenticate::<64>(|input, signature| self.key.verify_sig(input, signature))?;
         let payload = envelope.decoded_payload()?;
+        // Authenticate a nested tag through the provider before the ordinary
+        // byte comparison of a payload that includes it.
+        if let Some(binding) = self.eab {
+            binding.verify(&payload, &self.url, self.key.as_ref())?;
+        }
         if payload != self.payload {
             return Err(Outcome::Mismatch);
-        }
-        if let Some(binding) = &self.eab {
-            binding.verify(&payload, &self.url, self.key.as_ref())?;
         }
         Ok(())
     }
 }
 
 impl Binding {
-    fn verify(&self, payload: &[u8], url: &[u8], point: &[u8]) -> Result<(), Outcome> {
+    fn verify(self, payload: &[u8], url: &[u8], point: &[u8]) -> Result<(), Outcome> {
         // RFC 8555 §7.3.4. An inner MAC covers this registration URL and
         // the same public key, with the external identifier and no nonce.
         let Object(envelope) = parse::<Registration>(payload)?
@@ -180,9 +182,9 @@ impl Binding {
         {
             return Err(Outcome::Mismatch);
         }
+        parse::<Jwk>(&envelope.decoded_payload()?)?.check(point)?;
         // RFC 7518 §3.2. Delegate the constant-time comparison to the provider.
-        envelope.authenticate::<32>(|input, tag| hmac::verify(&self.key, input, tag))?;
-        parse::<Jwk>(&envelope.decoded_payload()?)?.check(point)
+        envelope.authenticate::<32>(|input, tag| hmac::verify(&self.key, input, tag))
     }
 }
 
@@ -284,3 +286,6 @@ fn https_parts(url: &[u8]) -> Option<(&[u8], &[u8])> {
     let (authority, path) = rest.split_at_checked(split)?;
     (!authority.is_empty() && !authority.contains(&b'@')).then_some((authority, path))
 }
+
+#[cfg(test)]
+mod tests;

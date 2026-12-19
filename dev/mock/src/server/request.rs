@@ -16,7 +16,7 @@ const DELIMITER: &[u8] = b"\r\n\r\n";
 pub(super) async fn read(
     tls: &mut (impl AsyncRead + Unpin),
     control: &Control,
-    step: Option<&Step>,
+    step: Option<&mut Step>,
     nonces: &mut Nonces,
 ) -> Result<bool, Outcome> {
     let mut scratch = Zeroizing::new(Vec::new());
@@ -25,17 +25,19 @@ pub(super) async fn read(
         .map_err(|_| Outcome::ResourceLimit)?;
     scratch.resize(MAX_HEAD, 0);
     let (end, filled) = read_head(tls, control, &mut scratch).await?;
-    let (length, mut matched) = parse(scratch.get(..end).ok_or(Outcome::InvalidRequest)?, step)?;
+    let (length, mut matched) = parse(
+        scratch.get(..end).ok_or(Outcome::InvalidRequest)?,
+        step.as_deref(),
+    )?;
     let prefix = scratch.get(end..filled).ok_or(Outcome::InvalidRequest)?;
     if prefix.len() > length {
         // Never interpret buffered surplus as a second request.
         return Err(Outcome::InvalidRequest);
     }
 
-    let expected = step.and_then(|s| s.body.as_ref());
-    // Keep streaming raw comparisons. Only a signed expectation needs the
-    // complete, bounded body to verify the two original encoded segments.
-    let signed = step.and_then(|s| s.signed.as_ref());
+    // Take the single-use verifier after matching the head. Even a canceled
+    // read drops its key. Raw comparisons keep their streaming behavior.
+    let (signed, expected) = step.map_or((None, None), |s| (s.signed.take(), s.body.as_ref()));
     let mut envelope = Zeroizing::new(Vec::new());
     if signed.is_some() {
         envelope
@@ -68,6 +70,9 @@ pub(super) async fn read(
             Err(Outcome::Mismatch) => matched = false,
             Err(other) => return Err(other),
         }
+        // Hand control back to the worker after bounded synchronous crypto.
+        // A pending stop or timeout must win before crossing the effect gate.
+        tokio::task::yield_now().await;
     }
     // RFC 9112 §§6.3 and 9.3.2. The declared length ends the request. This single-use
     // mock also refuses pipelined plaintext that is ready in another buffer. Never wait
@@ -251,7 +256,8 @@ mod tests {
     async fn exact_request_head_and_field_limits_include_the_terminator_and_host() {
         // RFC 9112 §2.1. Independent lengths for local 64 KiB and 256-field caps.
         let control = Control::new().unwrap();
-        let step = Step::new("GET", "a", "/", b"", b"").unwrap();
+        let mut nonces = Nonces::default();
+        let mut step = Step::new("GET", "a", "/", b"", b"").unwrap();
         for (size, expected) in [
             (65_535, Ok(true)),
             (65_536, Ok(true)),
@@ -261,13 +267,7 @@ mod tests {
             raw.resize(size - 4, b'a');
             raw.extend_from_slice(b"\r\n\r\n");
             assert_eq!(
-                read(
-                    &mut raw.as_slice(),
-                    &control,
-                    Some(&step),
-                    &mut Nonces::default()
-                )
-                .await,
+                read(&mut raw.as_slice(), &control, Some(&mut step), &mut nonces).await,
                 expected
             );
         }
@@ -281,13 +281,7 @@ mod tests {
                 "X: a\r\n".repeat(extra)
             );
             assert_eq!(
-                read(
-                    &mut raw.as_bytes(),
-                    &control,
-                    Some(&step),
-                    &mut Nonces::default()
-                )
-                .await,
+                read(&mut raw.as_bytes(), &control, Some(&mut step), &mut nonces).await,
                 expected
             );
         }
@@ -299,8 +293,9 @@ mod tests {
 
         // RFC 9112 §6.3 and design §14.3. Check every split of the final byte pair.
         let control = Control::new().unwrap();
+        let mut nonces = Nonces::default();
         let head = b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\n";
-        let step = Step::new("POST", "a", "/", b"", b"")
+        let mut step = Step::new("POST", "a", "/", b"", b"")
             .unwrap()
             .expect_body(b"x")
             .unwrap();
@@ -308,13 +303,13 @@ mod tests {
             let (first, last) = b"xy".split_at(split);
             let mut input = head.as_slice().chain(first).chain(last);
             assert_eq!(
-                read(&mut input, &control, Some(&step), &mut Nonces::default()).await,
+                read(&mut input, &control, Some(&mut step), &mut nonces).await,
                 Err(Outcome::InvalidRequest)
             );
         }
         let mut exact = head.as_slice().chain(b"x".as_slice());
         assert_eq!(
-            read(&mut exact, &control, Some(&step), &mut Nonces::default()).await,
+            read(&mut exact, &control, Some(&mut step), &mut nonces).await,
             Ok(true)
         );
     }
@@ -324,9 +319,10 @@ mod tests {
         // RFC 9112 §6.3. The 1 MiB cap is local. Compare across scratch
         // buffer reuse and distinguish a mismatched last byte from truncation.
         let control = Control::new().unwrap();
+        let mut nonces = Nonces::default();
         for length in [1_048_575, 1_048_576] {
             let body = vec![b'X'; length];
-            let step = Step::new("POST", "a", "/", b"", b"")
+            let mut step = Step::new("POST", "a", "/", b"", b"")
                 .unwrap()
                 .expect_body(&body)
                 .unwrap();
@@ -334,35 +330,17 @@ mod tests {
                 .into_bytes();
             raw.extend_from_slice(&body);
             assert_eq!(
-                read(
-                    &mut raw.as_slice(),
-                    &control,
-                    Some(&step),
-                    &mut Nonces::default()
-                )
-                .await,
+                read(&mut raw.as_slice(), &control, Some(&mut step), &mut nonces).await,
                 Ok(true)
             );
             *raw.last_mut().unwrap() = b'Y';
             assert_eq!(
-                read(
-                    &mut raw.as_slice(),
-                    &control,
-                    Some(&step),
-                    &mut Nonces::default()
-                )
-                .await,
+                read(&mut raw.as_slice(), &control, Some(&mut step), &mut nonces).await,
                 Ok(false)
             );
             raw.pop();
             assert_eq!(
-                read(
-                    &mut raw.as_slice(),
-                    &control,
-                    Some(&step),
-                    &mut Nonces::default()
-                )
-                .await,
+                read(&mut raw.as_slice(), &control, Some(&mut step), &mut nonces).await,
                 Err(Outcome::Disconnected)
             );
         }
@@ -371,7 +349,7 @@ mod tests {
             b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\nsurplus",
         ] {
             assert_eq!(
-                read(&mut &*raw, &control, None, &mut Nonces::default()).await,
+                read(&mut &*raw, &control, None, &mut nonces).await,
                 Err(Outcome::InvalidRequest)
             );
         }

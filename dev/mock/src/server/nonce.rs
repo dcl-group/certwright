@@ -115,3 +115,63 @@ impl Nonces {
         Err(Outcome::Mismatch)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::{MockError, Step};
+
+    use super::{Nonces, checked};
+
+    #[test]
+    fn only_a_single_final_field_can_grant_a_canonical_nonce() {
+        // RFC 8555 §6.5.1, RFC 4648 §3.5 and RFC 9110 §§5.5 and 15.2.
+        let make = |head: &str| Step::new("HEAD", "localhost", "/", head.as_bytes(), b"").unwrap();
+        let info = "HTTP/1.1 103 Early Hints\r\nLink: </>\r\n\r\n";
+        let good = "HTTP/1.1 204 No Content\r\nrEPlay-NoNCE:\t TQ \t\r\n\r\n";
+        let step = make(&format!("{}{good}", info.repeat(4)))
+            .issue_nonce("TQ")
+            .unwrap();
+        assert_eq!(step.issue_nonce("TQ").unwrap_err(), MockError::Invalid);
+        assert!(
+            make(&format!("{}{good}", info.repeat(5)))
+                .issue_nonce("TQ")
+                .is_err()
+        );
+        for head in [
+            "",
+            "HTTP/1.1 204 No Content\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nReplay-Nonce: TQ\r\n",
+            "HTTP/1.1 204 No Content\r\nReplay-Nonce: AA\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nReplay-Nonce: TQ, TQ\r\n\r\n",
+            "HTTP/1.1 204 No Content\r\nReplay-Nonce: TQ\r\nreplay-nonce:TQ\r\n\r\n",
+            &format!("HTTP/1.1 103 Early Hints\r\nReplay-Nonce: TQ\r\n\r\n{good}"),
+            &format!("{good}suffix"),
+        ] {
+            // The raw response remains scriptable without a grant.
+            assert_eq!(
+                make(head).issue_nonce("TQ").unwrap_err(),
+                MockError::Invalid
+            );
+        }
+        for value in ["", "A", "A+", "TR", "TQ=", "TQ==", "TQ ", "é"] {
+            assert!(checked(value).is_err());
+        }
+        for len in [511, 512, 513] {
+            assert_eq!(checked(&"A".repeat(len)).is_ok(), len <= 512);
+        }
+    }
+
+    #[test]
+    fn spent_entries_survive_until_the_worker_lifetime_bound() {
+        let mut ledger = Nonces::default();
+        for index in 0..128 {
+            let value = format!("{index:04}");
+            ledger.issue(checked(&value).unwrap()).unwrap();
+            assert!(ledger.consume(value.as_bytes()).is_ok());
+            ledger.issue(checked(&value).unwrap()).unwrap();
+            assert!(ledger.consume(value.as_bytes()).is_err());
+        }
+        assert!(ledger.issue(checked("AAAA").unwrap()).is_err());
+        assert!(ledger.consume(b"0000").is_err());
+    }
+}

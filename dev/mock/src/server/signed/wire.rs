@@ -23,7 +23,15 @@ pub(super) fn parse<T: Fields>(raw: &[u8]) -> Result<T, Outcome> {
 
 // The input has already passed the HTTP body limit. Hold decoded strings
 // under the same wiping ownership, including those with JSON escapes.
-pub(super) struct Text(pub(super) Bytes);
+pub(super) struct Text(Bytes);
+
+impl std::ops::Deref for Text {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
 
 impl<'de> Deserialize<'de> for Text {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -194,13 +202,5 @@ impl<'de> Visitor<'de> for Contacts {
             }
         }
         Err(S::Error::custom("contact limit"))
-    }
-}
-
-impl std::ops::Deref for Text {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
     }
 }
