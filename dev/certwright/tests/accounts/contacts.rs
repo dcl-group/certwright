@@ -1,0 +1,375 @@
+//! RFC 8555 §§7.1.2 and 7.3.2, design §6.2. Observe the actual list before confirming a write.
+
+use certwright::{
+    Account, AccountOrigin, Certainty, ContactDiscrepancy, ContactError, ContactUpdate, Contacts,
+    FailureKind, ListingCapability, PendingAccount, Purpose, Registration, Scope, Stage,
+};
+
+use super::peer::{ACCOUNT, Reply, VALID, both, configured, limits, local, masked, post};
+
+// RFC 6068 §2. Preserve percent-escape spelling and duplicate occurrences.
+const FIRST: &str = "mailto:private-owner%3Fops@unit.example";
+const SECOND: &str = "mailto:private-backup@unit.example";
+const REPLACE: &str = r#"{"contact":["mailto:private-owner%3Fops@unit.example","mailto:private-backup@unit.example","mailto:private-owner%3Fops@unit.example"]}"#;
+const CLEAR: &str = r#"{"contact":[]}"#;
+
+#[test]
+fn reordered_duplicates_confirm_the_replace_and_an_explicit_clear_is_a_distinct_write() {
+    both(6, &[3, 5, 6], |p| {
+        let directory = p.discover("");
+        let created = p.create(&directory);
+        let identity = p.identity(&directory);
+        let account = Account::new(&identity, created.usable().unwrap());
+        let entries = [FIRST, SECOND, FIRST];
+        let update =
+            ContactUpdate::replace(Contacts::new(&entries, p.client.limits()).unwrap()).unwrap();
+        masked(&update);
+        let body = format!(r#"{{"contact":["{SECOND}","{FIRST}","{FIRST}"],"status":"valid"}}"#);
+        p.nonce("Ag");
+        p.queue(
+            p.kid("Ag", REPLACE, &Reply::account(200, &body).nonce("Aw"))
+                .effect(),
+        );
+        let replaced = p
+            .run(p.client.update_contacts(&p.op(), &account, update))
+            .unwrap();
+        post(
+            &replaced.evidence,
+            Purpose::UpdateContacts,
+            200,
+            Certainty::Confirmed,
+        );
+        assert!(matches!(replaced.value.origin(), AccountOrigin::Updated));
+        let observed = replaced.value.contacts().unwrap();
+        masked(observed);
+        assert!(observed.as_slice().eq(&[SECOND, FIRST, FIRST]));
+
+        let empty = Contacts::new(&[], p.client.limits()).unwrap();
+        assert_eq!(
+            ContactUpdate::replace(empty).unwrap_err(),
+            ContactError::EmptyReplacement
+        );
+        let scope = p.client.scope();
+        let other = Scope::new(scope.provider(), 2, scope.directory().clone());
+        let account = Account::new(&identity, replaced.value.usable().unwrap());
+        let wrong = p
+            .run(
+                p.client
+                    .update_contacts(&p.op(), &account, ContactUpdate::clear(&other)),
+            )
+            .unwrap_err();
+        local(&wrong, FailureKind::BindingMismatch, Certainty::Unsent);
+
+        // The rejected clear could not consume the cached nonce. No registration fields may leak.
+        let empty_echo = r#"{"status":"valid","contact":[]}"#;
+        p.queue(p.kid("Aw", CLEAR, &Reply::json(200, empty_echo)).effect());
+        let cleared = p
+            .run(
+                p.client
+                    .update_contacts(&p.op(), &account, ContactUpdate::clear(scope)),
+            )
+            .unwrap();
+        post(
+            &cleared.evidence,
+            Purpose::UpdateContacts,
+            200,
+            Certainty::Confirmed,
+        );
+        assert_eq!(cleared.evidence.attempts.len(), 1);
+        assert!(matches!(cleared.value.origin(), AccountOrigin::Updated));
+        assert_eq!(cleared.value.contacts().unwrap().as_slice().len(), 0);
+        assert!(observed.as_slice().eq(&[SECOND, FIRST, FIRST]));
+    });
+}
+
+#[test]
+fn omitted_empty_changed_and_different_multiplicities_need_an_independent_read() {
+    for echo in [
+        None,
+        Some(&[][..]),
+        Some(&[FIRST, SECOND, SECOND]),
+        Some(&["mailto:private-owner%3fops@unit.example", SECOND, FIRST]),
+    ] {
+        both(6, &[3, 5], |p| {
+            let directory = p.discover("");
+            let created = p.create(&directory);
+            let identity = p.identity(&directory);
+            let account = Account::new(&identity, created.usable().unwrap());
+            let update = ContactUpdate::replace(
+                Contacts::new(&[FIRST, SECOND, FIRST], p.client.limits()).unwrap(),
+            )
+            .unwrap();
+            let body = echo.map_or_else(
+                || VALID.to_owned(),
+                |observed| serde_json::json!({"status":"valid","contact":observed}).to_string(),
+            );
+            p.nonce("Ag");
+            p.queue(
+                p.kid("Ag", REPLACE, &Reply::json(200, &body).nonce("Aw"))
+                    .effect(),
+            );
+            let changed = p
+                .run(p.client.update_contacts(&p.op(), &account, update))
+                .unwrap();
+            let row = post(
+                &changed.evidence,
+                Purpose::UpdateContacts,
+                200,
+                Certainty::Unknown,
+            );
+            assert_eq!(row.stage, Stage::Validated);
+            assert!(changed.value.usable().is_some());
+            match echo {
+                None => {
+                    assert!(matches!(
+                        changed.value.origin(),
+                        AccountOrigin::UpdateUnconfirmed(ContactDiscrepancy::Missing)
+                    ));
+                    assert!(changed.value.contacts().is_none());
+                }
+                Some(expected) => {
+                    assert!(matches!(
+                        changed.value.origin(),
+                        AccountOrigin::UpdateUnconfirmed(ContactDiscrepancy::Different)
+                    ));
+                    assert!(changed.value.contacts().unwrap().as_slice().eq(expected));
+                }
+            }
+            assert_eq!(p.server.journal().requests, 5);
+
+            // RFC 8555 §6.3. This is a separate POST-as-GET, never another update.
+            let actual =
+                format!(r#"{{"status":"valid","contact":["{FIRST}","{SECOND}","{FIRST}"]}}"#);
+            p.queue(p.kid("Aw", "", &Reply::json(200, &actual)));
+            let view = Account::new(&identity, changed.value.reference());
+            let read = p.run(p.client.read_account(&p.op(), &view)).unwrap();
+            post(
+                &read.evidence,
+                Purpose::ReadAccount,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert_ne!(changed.evidence.operation, read.evidence.operation);
+            assert!(matches!(read.value.origin(), AccountOrigin::Read));
+            assert!(
+                read.value
+                    .contacts()
+                    .unwrap()
+                    .as_slice()
+                    .eq(&[FIRST, SECOND, FIRST])
+            );
+            assert_eq!(row.effect, Certainty::Unknown);
+        });
+    }
+}
+
+#[test]
+fn an_omitted_clear_echo_is_not_an_empty_array_and_bad_contact_data_is_a_failure() {
+    for (body, malformed) in [
+        (VALID, false),
+        (r#"{"status":"valid","contact":null}"#, true),
+        (
+            r#"{"status":"valid","contact":["mailto:private-owner@unit.example?bcc=other"]}"#,
+            true,
+        ),
+    ] {
+        both(5, &[3, 5], |p| {
+            let directory = p.discover("");
+            let created = p.create(&directory);
+            let identity = p.identity(&directory);
+            let account = Account::new(&identity, created.usable().unwrap());
+            p.nonce("Ag");
+            p.queue(p.kid("Ag", CLEAR, &Reply::json(200, body)).effect());
+            let result = p.run(p.client.update_contacts(
+                &p.op(),
+                &account,
+                ContactUpdate::clear(p.client.scope()),
+            ));
+            if malformed {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    (error.kind, error.effect),
+                    (FailureKind::InvalidResponse, Certainty::Unknown)
+                );
+                post(
+                    &error.evidence,
+                    Purpose::UpdateContacts,
+                    200,
+                    Certainty::Unknown,
+                );
+            } else {
+                let observed = result.unwrap();
+                post(
+                    &observed.evidence,
+                    Purpose::UpdateContacts,
+                    200,
+                    Certainty::Unknown,
+                );
+                assert!(matches!(
+                    observed.value.origin(),
+                    AccountOrigin::UpdateUnconfirmed(ContactDiscrepancy::Missing)
+                ));
+                assert!(observed.value.contacts().is_none());
+            }
+        });
+    }
+}
+
+#[test]
+fn the_active_contact_limits_apply_before_the_nonce_and_again_on_receipt() {
+    // Design §4.3. The caller can construct a list under wider limits than the live client's.
+    let active = limits()
+        .with_contacts(2)
+        .unwrap()
+        .with_contact_bytes(FIRST.len())
+        .unwrap();
+    configured(&active, None, 5, &[3, 5], |p| {
+        let directory = p.discover("");
+        let identity = p.identity(&directory);
+        let pending = PendingAccount::new(&identity);
+        let longer = FIRST.replace("owner", "owners");
+        for list in [&[FIRST, FIRST, FIRST][..], &[longer.as_str()]] {
+            let input = Registration::new().with_contacts(Contacts::new(list, &limits()).unwrap());
+            let failure = p
+                .run(p.client.register_account(&p.op(), &pending, input))
+                .unwrap_err();
+            assert_eq!(failure.kind, FailureKind::InvalidInput);
+            assert_eq!(failure.effect, Certainty::Unsent);
+            assert!(
+                failure
+                    .evidence
+                    .attempts
+                    .iter()
+                    .all(|row| !row.dispatched())
+            );
+        }
+        let contacts = Contacts::new(&[FIRST, FIRST], &limits()).unwrap();
+        let payload = format!(r#"{{"contact":["{FIRST}","{FIRST}"]}}"#);
+        let exact = format!(r#"{{"status":"valid","contact":["{FIRST}","{FIRST}"]}}"#);
+        p.nonce("AQ");
+        p.queue(p.jwk("AQ", &payload, &Reply::account(201, &exact)).effect());
+        let created = p
+            .run(p.client.register_account(
+                &p.op(),
+                &pending,
+                Registration::new().with_contacts(contacts),
+            ))
+            .unwrap();
+        post(
+            &created.evidence,
+            Purpose::NewAccount,
+            201,
+            Certainty::Confirmed,
+        );
+        assert!(
+            created
+                .value
+                .contacts()
+                .unwrap()
+                .as_slice()
+                .eq(&[FIRST, FIRST])
+        );
+        p.commit(&created.value);
+
+        let account = Account::new(&identity, created.value.usable().unwrap());
+        let update =
+            ContactUpdate::replace(Contacts::new(&[FIRST, FIRST], &limits()).unwrap()).unwrap();
+        let excess = format!(r#"{{"status":"valid","contact":["{FIRST}","{FIRST}","{FIRST}"]}}"#);
+        p.nonce("Ag");
+        p.queue(p.kid("Ag", &payload, &Reply::json(200, &excess)).effect());
+        let failure = p
+            .run(p.client.update_contacts(&p.op(), &account, update))
+            .unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.effect),
+            (FailureKind::InvalidResponse, Certainty::Unknown)
+        );
+        post(
+            &failure.evidence,
+            Purpose::UpdateContacts,
+            200,
+            Certainty::Unknown,
+        );
+    });
+}
+
+#[test]
+fn the_read_pin_cannot_substitute_for_update_or_listing_permission() {
+    configured(&limits(), Some(Purpose::UpdateContacts), 3, &[3], |p| {
+        let directory = p.discover("");
+        let created = p.create(&directory);
+        let identity = p.identity(&directory);
+        let account = Account::new(&identity, created.usable().unwrap());
+        let before = p.identities();
+        let denied = p
+            .run(p.client.update_contacts(
+                &p.op(),
+                &account,
+                ContactUpdate::clear(p.client.scope()),
+            ))
+            .unwrap_err();
+        local(&denied, FailureKind::PolicyDenied, Certainty::Unsent);
+        assert_eq!(p.identities(), before);
+    });
+    configured(&limits(), Some(Purpose::ListOrders), 3, &[3], |p| {
+        let directory = p.discover("");
+        let identity = p.identity(&directory);
+        let body = format!(
+            r#"{{"status":"valid","orders":"{}"}}"#,
+            p.url("/private-list")
+        );
+        p.nonce("AQ");
+        p.queue(p.jwk("AQ", "{}", &Reply::account(201, &body)).effect());
+        let created = p
+            .run(p.client.register_account(
+                &p.op(),
+                &PendingAccount::new(&identity),
+                Registration::new(),
+            ))
+            .unwrap();
+        assert!(created.value.usable().is_some());
+        assert!(matches!(
+            created.value.listing(),
+            ListingCapability::Malformed
+        ));
+    });
+}
+
+#[test]
+fn a_new_location_cannot_redirect_a_contact_update_to_another_account() {
+    both(5, &[3, 5], |p| {
+        let directory = p.discover("");
+        let created = p.create(&directory);
+        let identity = p.identity(&directory);
+        let account = Account::new(&identity, created.usable().unwrap());
+        let reply = Reply::json(200, r#"{"status":"valid","contact":[]}"#)
+            .field("Location", "/account/other");
+        p.nonce("Ag");
+        p.queue(p.kid("Ag", CLEAR, &reply).effect());
+        let conflict = p
+            .run(p.client.update_contacts(
+                &p.op(),
+                &account,
+                ContactUpdate::clear(p.client.scope()),
+            ))
+            .unwrap_err();
+        assert_eq!(
+            (conflict.kind, conflict.effect),
+            (FailureKind::BindingMismatch, Certainty::Unknown)
+        );
+        post(
+            &conflict.evidence,
+            Purpose::UpdateContacts,
+            200,
+            Certainty::Unknown,
+        );
+        assert!(conflict.evidence.provisional_account.is_none());
+        assert!(
+            p.role()
+                .active_target()
+                .unwrap()
+                .as_str()
+                .eq(&p.url(ACCOUNT))
+        );
+    });
+}

@@ -16,6 +16,8 @@ use certwright::{
 mod binding;
 #[path = "accounts/consent.rs"]
 mod consent;
+#[path = "accounts/contacts.rs"]
+mod contacts;
 #[path = "accounts/journal.rs"]
 mod journal;
 #[path = "accounts/lookup.rs"]
