@@ -137,6 +137,25 @@ fresh intent for 60 seconds from restart. This fixture value is separate from th
 120-second advice. Deployments need their own recovery policy and an authenticated, fenced and
 nonblocking store.
 
+Use the public account and worker suites with the independent verifier on both TLS versions.
+
+```sh
+cargo test --locked -p certwright --features https --test accounts --test account_recovery
+```
+
+The [account suite](dev/certwright/tests/accounts.rs) checks real ES256 signatures, external
+binding, current terms and contact effects. The
+[supervisor](dev/certwright/tests/account_recovery.rs) retains the synthetic key, journal and
+independent peer while workers exit. The cases cover a lost response, an acknowledged 201 before
+body delivery, truncation, loss before application commitment, a location conflict, acceptance after
+an intervening miss and a contact update with no echo. The delayed fixture models a queue that
+accepts one submission and exposes the account later. A miss never authorizes another registration.
+Reconcile contacts with one admitted read.
+
+The supervisor's memory survives the worker. These checks cover no supervisor crash, power loss,
+storage authentication or concurrent production writers. Synchronous pipe acknowledgments belong
+only to this test. Never log the pipe contents.
+
 For real ES256 and EAB checks on loopback, use the
 [signed peer runner](dev/scripts/test_signed_peer.py) above. The executor is private until typed
 operations expose signing. The runner copies both crates to a temporary workspace, adds the
