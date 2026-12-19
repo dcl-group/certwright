@@ -9,6 +9,7 @@ use std::{
     task::Poll,
 };
 
+use hyper::header;
 use rustls::{
     ClientConfig, RootCertStore,
     client::Resumption,
@@ -217,13 +218,18 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
         }
         self.preflight()?;
         let target = request.target().clone();
-        let wire = driver::request(
+        let mut wire = driver::request(
             request.method(),
             &target,
             request.user_agent(),
             request.payload(),
             request.limits(),
         )?;
+        if let Some(accept) = request.accept() {
+            // RFC 9110 §12.5.1. Bind the only supported representation to this POST.
+            wire.headers_mut()
+                .insert(header::ACCEPT, header::HeaderValue::from_static(accept));
+        }
         let input = Input::new(request.limits(), request.body_limit())?;
         let deadline = Instant::now()
             .checked_add(request.limits().connect_timeout())

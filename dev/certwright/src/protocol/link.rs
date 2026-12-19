@@ -176,7 +176,19 @@ impl List {
     }
 
     fn record(&mut self, raw: &[u8], rels: Relations, context: &Context<'_>) {
+        let challenge_parent = matches!(
+            context.purpose,
+            Purpose::Acknowledge | Purpose::ReadChallenge
+        ) && rels.resources.contains(&Relation::Up);
         if rels.index {
+            // RFC 8555 §§7.1 and 7.1.2.1. A mixed index cannot silently hide an
+            // applicable parent or turn paginated discovery into a final page.
+            if challenge_parent
+                || (context.purpose == Purpose::ListOrders
+                    && rels.resources.contains(&Relation::Next))
+            {
+                self.result.status = LinkStatus::Invalid;
+            }
             let target = context.resolve(raw);
             // An unresolvable index must stay out of public evidence. Keep only the
             // fact that a competing terms relation exists (RFC 8288 §3.3).
@@ -212,7 +224,17 @@ impl List {
             }
             return;
         }
-        let Some(target) = context.resolve(raw).filter(|url| context.allowed(url)) else {
+        let Some(target) = context.resolve(raw).filter(|url| {
+            if challenge_parent {
+                // RFC 8555 §7.5.1. Compare up with the authorization, never sign it as an answer.
+                context
+                    .routing
+                    .authorize(Purpose::ReadAuthorization, url, context.limits)
+                    .is_ok()
+            } else {
+                context.allowed(url)
+            }
+        }) else {
             self.result.status = LinkStatus::Invalid;
             return;
         };

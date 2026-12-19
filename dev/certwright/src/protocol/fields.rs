@@ -24,6 +24,8 @@ pub enum MediaType {
     Json,
     /// An application/problem+json representation with an allowed charset declaration.
     ProblemJson,
+    /// A parameter-free PEM certificate chain (RFC 8555 §9.1).
+    PemChain,
 }
 
 /// Observation of Content-Encoding (RFC 9110 §8.4).
@@ -82,6 +84,12 @@ impl ResponseInfo {
     #[must_use]
     pub fn accepts_problem(&self) -> bool {
         self.media == MediaType::ProblemJson && self.accepts_coding()
+    }
+
+    /// Whether the response fields permit an ordinary PEM chain (RFC 8555 §7.4.2).
+    #[must_use]
+    pub fn accepts_pem_chain(&self) -> bool {
+        self.media == MediaType::PemChain && self.accepts_coding()
     }
 
     fn accepts_coding(&self) -> bool {
@@ -231,13 +239,13 @@ impl Context<'_> {
     fn permits_location(&self, url: &Target) -> bool {
         // RFC 8555 §§7.3–7.3.2. The account URL is a future read target, never a
         // replacement registration endpoint or proof of permission to change contacts.
-        if matches!(self.purpose, Purpose::NewAccount | Purpose::UpdateContacts) {
-            self.routing
-                .authorize(Purpose::ReadAccount, url, self.limits)
-                .is_ok()
-        } else {
-            self.allowed(url)
-        }
+        let purpose = match self.purpose {
+            Purpose::NewAccount | Purpose::UpdateContacts => Purpose::ReadAccount,
+            // RFC 8555 §7.4. The created resource is read at the order URL.
+            Purpose::NewOrder | Purpose::Finalize => Purpose::ReadOrder,
+            _ => return self.allowed(url),
+        };
+        self.routing.authorize(purpose, url, self.limits).is_ok()
     }
 
     pub fn allowed(&self, url: &Target) -> bool {
@@ -278,6 +286,9 @@ fn media_type(raw: &[u8]) -> Option<MediaType> {
         MediaType::Json
     } else if subtype.eq_ignore_ascii_case(b"problem+json") {
         MediaType::ProblemJson
+    } else if subtype.eq_ignore_ascii_case(b"pem-certificate-chain") {
+        // RFC 8555 §9.1 and design §3.2. A charset is not a chain parameter.
+        MediaType::PemChain
     } else {
         MediaType::Unsupported
     };
@@ -289,7 +300,8 @@ fn media_type(raw: &[u8]) -> Option<MediaType> {
         if field.0.is_empty() || field.0.starts_with(b";") {
             continue;
         }
-        if charset
+        if media == MediaType::PemChain
+            || charset
             || !field.token()?.eq_ignore_ascii_case(b"charset")
             || !field.eat(b'=')
             || !field.value()?.eq_ignore_ascii_case(b"utf-8")

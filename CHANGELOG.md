@@ -233,3 +233,6 @@
 - Verified local Pebble account registration with and without EAB. The clear request's missing
   contact echo leaves the outcome unconfirmed. Added recovery tests on both sides of a contact
   change with two denied restarts, one separate read and no replay.
+- Added separate read, acknowledgment, finalization and download permissions. Bound order records,
+  listing and certificate resources independently. Require a parameter-free PEM chain for the
+  download response and expose its exact Accept field to transport adapters.

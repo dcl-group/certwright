@@ -22,7 +22,8 @@ pub use receipt::{Receipt, ReceiptMetadata, RefusalReceipt};
 /// One trusted, non-replaying HTTP adapter. Each dispatch permits at most one exchange.
 ///
 /// Enforce the supplied route, explicit trust, exact request target, original Host, User-Agent
-/// and `Accept-Encoding: identity`. Reject redirects, proxies, upgrades and automatic decoding.
+/// and `Accept-Encoding: identity`. Send [`Dispatched::accept`] when supplied. Reject
+/// redirects, proxies, upgrades and automatic decoding.
 /// Limit all wire reads, including informational heads, read-ahead and TLS handshakes. Never
 /// forward a response. Do not retain a running driver, socket or task when a future is dropped.
 pub trait Transport: Send + Sync {
@@ -150,6 +151,13 @@ impl Dispatched<'_> {
     #[must_use]
     pub fn purpose(&self) -> Purpose {
         self.binding.purpose
+    }
+
+    /// Exact Accept field for a certificate download (RFC 8555 §7.4.2).
+    /// Omit this field on other requests, including any associated nonce request.
+    #[must_use]
+    pub fn accept(&self) -> Option<&'static str> {
+        (self.purpose() == Purpose::Download).then_some(protocol::PEM_CHAIN)
     }
 
     /// Borrows the exact approved destination, including wire authority and origin-form.

@@ -208,8 +208,12 @@ registration 200/201 or lookup 200 it supplies provisional account evidence for 
 only. Never sign a request to an unconfirmed account Location. A complete matching account response
 can establish a binding. A pagination next link is actionable only on a successful orders page.
 Certificate alternate relations are actionable only on a successful matching certificate resource. A
-challenge up link validates the existing parent. Other links, redirects and error locations never
-confer signing authority. Display-only references follow [section 6](06-directory-accounts.md).
+challenge up link validates the existing parent. The client checks order Locations under
+`Purpose::ReadOrder` and a challenge's up link under `Purpose::ReadAuthorization`, even when the
+submitter has a different origin. An index mixed with an applicable up or next relation is
+ambiguous. Reject that link list before confirming a challenge or consuming the page. Other links,
+redirects and error locations never confer signing authority. Display-only references follow
+[section 6](06-directory-accounts.md).
 
 ### Directory index links
 

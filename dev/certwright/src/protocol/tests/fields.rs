@@ -460,3 +460,90 @@ fn an_unusable_index_does_not_hide_competing_terms_or_block_unrelated_links() {
     assert!(links(&[safe, other]).unique_terms_of_service().is_some());
     assert!(links(&[safe, safe]).unique_terms_of_service().is_none());
 }
+
+#[test]
+fn chain_media_needs_a_single_unparameterized_type_and_identity_coding() {
+    // RFC 8555 §§7.4.2 and 9.1. RFC 9110 §5.6.6 ignores empty parameter slots.
+    let caps = limits();
+    for raw in [
+        "application/pem-certificate-chain",
+        "Application/PEM-Certificate-Chain; ;",
+    ] {
+        let field = ("Content-Type", raw.as_bytes());
+        let reply = info(&[field], &caps);
+        assert!(reply.accepts_pem_chain());
+        assert_eq!(reply.media_type(), MediaType::PemChain);
+        assert!(!reply.accepts_json() && !reply.accepts_problem());
+        assert!(!info(&[field, field], &caps).accepts_pem_chain());
+        assert!(!info(&[field, ("Content-Encoding", b"gzip")], &caps).accepts_pem_chain());
+    }
+    for raw in [
+        "application/pem-certificate-chain;charset=utf-8",
+        "application/pem-certificate-chain;other=1",
+        "application/pem-certificate-chain,application/json",
+        "application/problem+json",
+        "application/json",
+    ] {
+        assert!(!info(&[("Content-Type", raw.as_bytes())], &caps).accepts_pem_chain());
+    }
+}
+
+#[test]
+fn a_link_to_an_authorization_or_order_uses_the_read_policy() {
+    // RFC 8555 §§7.4 and 7.5.1. The target's origin need not serve the original POST.
+    let caps = limits();
+    let endpoint = Target::parse(BASE, &caps).unwrap();
+    let target = Target::parse("https://ident.example/other?x=%2F", &caps).unwrap();
+    let up = format!("<{}>; rel=up", target.as_str());
+    let (fields, _) = ResponseFields::project(
+        [
+            ("Location", target.as_str().as_bytes()),
+            ("Link", up.as_bytes()),
+        ],
+        &caps,
+    )
+    .unwrap();
+    for allowed in [
+        Purpose::NewOrder,
+        Purpose::Finalize,
+        Purpose::ReadOrder,
+        Purpose::ReadAuthorization,
+        Purpose::ReadChallenge,
+        Purpose::Acknowledge,
+    ] {
+        let policy = routing(&caps).with_origin(allowed, &target).unwrap();
+        for purpose in [Purpose::NewOrder, Purpose::Finalize] {
+            let info = inspect(&fields, &endpoint, &policy, &caps, purpose);
+            assert_eq!(
+                info.location(),
+                (allowed == Purpose::ReadOrder).then_some(target.as_str())
+            );
+        }
+        for purpose in [Purpose::ReadChallenge, Purpose::Acknowledge] {
+            let info = inspect(&fields, &endpoint, &policy, &caps, purpose);
+            assert_eq!(
+                info.link_status() == LinkStatus::Valid,
+                allowed == Purpose::ReadAuthorization
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_index_cannot_hide_a_parent_or_next_page() {
+    // RFC 8288 §3.3 and design §4.2. Keep the independent index diagnostic.
+    let caps = limits();
+    let endpoint = Target::parse(BASE, &caps).unwrap();
+    for (purpose, relation) in [
+        (Purpose::Acknowledge, "up"),
+        (Purpose::ReadChallenge, "up"),
+        (Purpose::ListOrders, "next"),
+    ] {
+        let link = format!(r#"</other>; rel="INDEX {relation}""#);
+        let (fields, _) = ResponseFields::project([("Link", link.as_bytes())], &caps).unwrap();
+        let info = inspect(&fields, &endpoint, &routing(&caps), &caps, purpose);
+        assert_eq!(info.index(), IndexStatus::Ambiguous);
+        assert_eq!(info.link_status(), LinkStatus::Invalid);
+        assert!(info.links().is_empty());
+    }
+}

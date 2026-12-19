@@ -5,7 +5,11 @@
 Download only from a validated valid-order certificate URL by authenticated POST-as-GET. Declare the
 accepted media types. Parse the actual response type and parameters before decoding. Ordinary
 issuance uses `application/pem-certificate-chain` under
-[RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.4.2).
+[RFC 8555 §7.4.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.4.2). For `Purpose::Download` the
+adapter sends the single Accept field from `Dispatched::accept`. It omits that field on auxiliary
+nonce requests. A parameter on a successful chain media type prevents decoding. Empty parameter
+slots follow [the general field rule](03-semantics.md#32-result-contract).
+
 [Verified erratum 5983](https://www.rfc-editor.org/errata/eid5983) places the next BEGIN boundary
 immediately after the previous block's terminating line ending. There is no blank line. The final
 line ending is part of each
