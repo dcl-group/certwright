@@ -27,6 +27,8 @@ mod exchange;
 #[cfg(feature = "https")]
 mod https;
 mod identity;
+#[cfg(test)]
+mod jose;
 mod names;
 mod protocol;
 mod registry;
