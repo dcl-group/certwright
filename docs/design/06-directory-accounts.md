@@ -206,6 +206,12 @@ investigation. An uncertain lookup permits only more lookup. Even a verified
 [400 accountDoesNotExist](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.1) describes the
 instant of lookup. Delayed registration can still succeed.
 
+The single-account in-memory journal blocks a second registration from the first debit. Settlement
+can lift this block only after confirmed no handoff or acknowledged definitive rejection of that
+same attempt. A separate 200 lookup head blocks registration even if its body is lost. A stale
+settlement cannot clear that newer evidence. Releasing a key pin alone cannot prove that a new
+enrollment is safe. This journal offers no operator override for an unresolved dispatch.
+
 A miss cannot authorize another registration. Require an audited operator decision, fresh admission,
 current consent, the same pending key and documented provider assurance that a new submission is
 safe despite the earlier attempt, including safe reuse of any pending credential. Keep the prior

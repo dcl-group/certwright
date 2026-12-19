@@ -27,6 +27,9 @@ const MAX_ATTEMPTS: usize = 1_024;
 /// Assign a new journal ID at construction and a fresh operation ID for each intent. It accepts
 /// up to 1,024 attempts including nonce children. It never evicts a debit to make room. It allows overlapping reads,
 /// remembers each attempt and fences an abandoned dispatch before another attempt can proceed.
+/// Registration stays blocked from debit through local confirmation, even with a fresh operation
+/// ID. A lookup hit also blocks registration. A miss cannot resolve an uncertain creation.
+/// An acknowledged definitive refusal permits a separate, explicitly authorized operation.
 ///
 /// Valid holds use the client's monotonic clock. Missing or unusable advice, unresolved
 /// dispatches and stops that can hide a body-only hold block the scope until operator review.
@@ -65,6 +68,9 @@ struct Ledger {
     operations: BTreeMap<OperationId, Operation>,
     allocated: usize,
     hold: Hold,
+    // A one-account journal may never forget an enrollment just because its pin was released.
+    // The attempt ID prevents a later rejection from clearing a racing lookup hit.
+    enrollment: Option<AttemptId>,
 }
 
 struct Operation {
@@ -103,6 +109,13 @@ impl Operation {
             }
             _ => Err(AdapterError::PolicyDenied),
         }
+    }
+
+    fn registers(&self) -> bool {
+        self.first
+            .binding
+            .as_ref()
+            .is_some_and(|binding| matches!(binding.intent().purpose(), PinPurpose::Register(_)))
     }
 
     fn has_credit(&self) -> bool {
@@ -279,6 +292,13 @@ impl VolatileObserver {
             return Err(AdapterError::PolicyDenied);
         }
         let mut ledger = self.ledger()?;
+        if ledger.enrollment.is_some()
+            && request
+                .pin_intent()
+                .is_some_and(|intent| matches!(intent.purpose(), PinPurpose::Register(_)))
+        {
+            return Err(AdapterError::PolicyDenied);
+        }
         let operation = request.operation();
         let limit = request.attempt_limit();
         let method = match request.origin() {
@@ -386,7 +406,7 @@ impl VolatileObserver {
         if !ledger
             .operations
             .get(&plan.operation())
-            .is_some_and(|op| op.matches(plan))
+            .is_some_and(|op| op.matches(plan) && (!op.registers() || ledger.enrollment.is_none()))
         {
             return Ok(Admission::Deny);
         }
@@ -447,7 +467,11 @@ impl VolatileObserver {
         };
         let request = pending.take().ok_or(AdapterError::PolicyDenied)?;
         let live = Arc::downgrade(request.live);
-        let decision = if self.allows(plan) && operation.matches(plan) {
+        let registration = operation.registers();
+        let decision = if self.allows(plan)
+            && operation.matches(plan)
+            && (!registration || ledger.enrollment.is_none())
+        {
             match ledger.check(sample.now) {
                 Ok(()) if !operation.has_credit() => {
                     Dispatch::unsent(plan, FailureKind::BudgetExhausted)
@@ -469,6 +493,9 @@ impl VolatileObserver {
             row.phase = Phase::Recorded;
             row.grant = Some(receipt.body_limit());
             row.live = live;
+            if registration && matches!(plan.origin(), AttemptOrigin::Initial) {
+                ledger.enrollment = Some(plan.attempt());
+            }
         } else {
             row.phase = Phase::Closed;
         }
@@ -511,6 +538,14 @@ impl VolatileObserver {
             }
             _ => return Err(AdapterError::PolicyDenied),
         }
+        // A 200 on onlyReturnExisting may locate the pending key, even if its body is
+        // later lost. Keep the claim blocked for comparison and original-key recovery.
+        if event.plan().purpose() == Purpose::NewAccount
+            && event.plan().binding().is_none()
+            && status == 200
+        {
+            ledger.enrollment = Some(event.plan().attempt());
+        }
         ledger.hold.merge(event);
         Ok(())
     }
@@ -542,6 +577,13 @@ impl VolatileObserver {
             || attempt.rejection.map(|r| r.reason) != row.rejection
         {
             ledger.hold = Hold::Blocked;
+        } else if ledger.enrollment == Some(attempt.id)
+            && settlement.plan().binding().is_some()
+            && (!attempt.handed_off() || attempt.rejection.is_some_and(|r| r.acknowledged))
+        {
+            // A fresh user decision after definite refusal is a new intent. The observer
+            // never returns a retry permit and never infers rejection from a lookup miss.
+            ledger.enrollment = None;
         }
         Ok(())
     }

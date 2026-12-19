@@ -290,3 +290,110 @@ fn contention_discards_the_sample_before_debit() {
         }
     }
 }
+
+#[test]
+fn the_first_registration_blocks_reenrollment_before_confirmation() {
+    // Design §6.2. The caller has not recorded the URL in the registry yet.
+    let h = paused(
+        Gate::Post(9),
+        vec![
+            Reply::head(200, Some("AA")),
+            Reply::success("AA", Some("AQ")),
+            Reply::success("AQ", None),
+        ],
+    );
+    let created = h.register(1, 2).unwrap();
+    assert_eq!(
+        created.evidence.decisive_attempt().unwrap().effect,
+        Certainty::Confirmed
+    );
+    let stopped = h.register(2, 2).unwrap_err();
+    assert_eq!(stopped.kind, FailureKind::PolicyDenied);
+    assert_eq!(stopped.effect, Certainty::Unsent);
+    assert!(stopped.evidence.attempts.is_empty());
+    assert_eq!(h.log.count(Mark::Reserve), 1);
+    assert_eq!(h.log.count(Mark::Sign), 1);
+    assert_eq!(h.log.count(Mark::Write), 1);
+    assert_eq!(h.log.count(Mark::Debit), 2);
+}
+
+#[test]
+fn a_new_operation_after_an_acknowledged_bad_nonce_is_an_explicit_call() {
+    let h = paused(
+        Gate::Post(9),
+        vec![
+            Reply::head(200, Some("AA")),
+            Reply::rejection("AA", Some("AQ")),
+            Reply::head(200, Some("Ag")),
+            Reply::success("Ag", None),
+        ],
+    );
+    let rejected = h.register(1, 3).unwrap_err();
+    assert_eq!(rejected.effect, Certainty::Rejected);
+    assert_eq!(h.log.count(Mark::Write), 1);
+    assert_eq!(h.log.count(Mark::Debit), 2);
+    h.register(2, 2).unwrap();
+    assert_eq!(h.log.count(Mark::Reserve), 2);
+    assert_eq!(h.log.count(Mark::Write), 2);
+    assert_eq!(h.log.count(Mark::Debit), 4);
+}
+
+#[test]
+fn original_key_reconciliation_never_reopens_a_possible_enrollment() {
+    // RFC 8555 §7.3.1 and design §6.3. A miss can overtake delayed acceptance.
+    for located in [true, false] {
+        let registration = if located {
+            Reply::rejection("AA", None)
+        } else {
+            Reply {
+                bytes: b"{",
+                ..Reply::success("AA", None)
+            }
+        };
+        let lookup = if located {
+            Reply::success("AQ", Some("Ag"))
+        } else {
+            Reply {
+                status: 400,
+                bytes: br#"{"type":"urn:ietf:params:acme:error:accountDoesNotExist"}"#,
+                ..Reply::success("AQ", None)
+            }
+        };
+        let h = paused(
+            Gate::Post(9),
+            vec![
+                Reply::head(200, Some("AA")),
+                registration,
+                Reply::head(200, Some("AQ")),
+                lookup,
+                Reply::success("Ag", None),
+            ],
+        );
+        let original = h.register(1, 2).unwrap_err();
+        let expected = if located {
+            Certainty::Rejected
+        } else {
+            Certainty::Unknown
+        };
+        assert_eq!(original.effect, expected);
+        let hit = drive(h.submit(
+            2,
+            2,
+            Access::Lookup {
+                payload: br#"{"onlyReturnExisting":true}"#,
+            },
+        ));
+        if located {
+            hit.unwrap();
+        } else {
+            assert_eq!(hit.unwrap_err().kind, FailureKind::Acme);
+        }
+        let stopped = h.register(3, 2).unwrap_err();
+        assert_eq!(stopped.kind, FailureKind::PolicyDenied);
+        assert!(stopped.evidence.attempts.is_empty());
+        assert_eq!(h.log.count(Mark::Reserve), 1);
+        assert_eq!(h.log.count(Mark::Sign), 2);
+        assert_eq!(h.log.count(Mark::Write), 2);
+        assert_eq!(h.log.count(Mark::Debit), 4);
+    }
+}

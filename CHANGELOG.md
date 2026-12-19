@@ -191,3 +191,6 @@
   directory binding after local callbacks in the wrapper and transport.
 - Added lowerable account contact limits. Account reads, contact updates and order listing now have
   separate routing purposes.
+- The one-account volatile observer blocks another registration across an uncertain reply, an
+  observed lookup hit and the caller's confirmation step. A lookup miss cannot reopen a possible
+  creation.
