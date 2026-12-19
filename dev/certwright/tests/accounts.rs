@@ -12,6 +12,10 @@ use certwright::{
     PendingAccount, Purpose, Registration, ReleaseKind, Scope, Stage, Target,
 };
 
+#[path = "accounts/binding.rs"]
+mod binding;
+#[path = "accounts/consent.rs"]
+mod consent;
 #[path = "accounts/journal.rs"]
 mod journal;
 #[path = "accounts/lookup.rs"]

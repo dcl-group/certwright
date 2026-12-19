@@ -1,0 +1,329 @@
+//! RFC 8555 §§7.3.1 and 7.3.4. Access to an account and proof of its association are distinct.
+
+use std::sync::Arc;
+
+use aws_lc_rs::{
+    hmac::{self, HMAC_SHA256},
+    rand::SystemRandom,
+};
+use base64ct::{Base64UrlUnpadded, Encoding};
+use certwright::{
+    Account, AccountLookup, AccountOrigin, AccountSnapshot, Certainty, ContactUpdate, Contacts,
+    DirectorySnapshot, EabHandle, ExternalAssociation, FailureKind, KeyFingerprint, Outcome,
+    PendingAccount, Purpose, RecordId, RecordVersion, Registration, Scope, Target, TermsConsent,
+};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+use super::peer::{ACCOUNT, LOOKUP, Peer, REGISTER, Reply, VALID, both, local, masked, post};
+
+// RFC 8555 §7.3.4 and design §5.1. Preserve spaces, quotes, case and backslash.
+const EXTERNAL: &str = r#" private-tenant "WEST"\01 "#;
+const CONTACT: &str = "mailto:private-owner%3Fops@unit.example";
+const REQUIRED: &str = r#""externalAccountRequired":true"#;
+
+// RFC 7515 §2, RFC 4648 §5.
+fn encoded(bytes: &[u8]) -> String {
+    let mut buffer = vec![0; Base64UrlUnpadded::encoded_len(bytes)];
+    Base64UrlUnpadded::encode(bytes, &mut buffer)
+        .unwrap()
+        .to_owned()
+}
+
+fn directory(p: &Peer) -> DirectorySnapshot {
+    let terms = p.url("/private-terms");
+    p.discover(&format!(r#"{REQUIRED},"termsOfService":"{terms}""#))
+}
+
+#[derive(Clone, Copy)]
+enum Echo {
+    Exact,
+    Missing,
+    Changed,
+    Extra,
+}
+
+fn submit(
+    p: &Peer,
+    directory: &DirectorySnapshot,
+    status: u16,
+    echo: Echo,
+) -> Outcome<AccountSnapshot> {
+    // RFC 7518 §§3.2 and 6.2.1, RFC 7638 §3. Form the oracle from the provisioner's
+    // uncompressed point, independently of the client's JWK and registration encoders.
+    let key = hmac::Key::generate(HMAC_SHA256, &SystemRandom::new()).unwrap();
+    let jwk = json!({
+        "crv": "P-256", "kty": "EC",
+        "x": encoded(&p.point[1..33]), "y": encoded(&p.point[33..]),
+    });
+    let header = json!({"alg": "HS256", "kid": EXTERNAL, "url": p.url(REGISTER)});
+    let protected = encoded(header.to_string().as_bytes());
+    let payload = encoded(jwk.to_string().as_bytes());
+    let mac = hmac::sign(&key, format!("{protected}.{payload}").as_bytes());
+    let signature = Zeroizing::new(encoded(mac.as_ref()));
+    let tag = signature.as_str();
+    // RFC 7515 §7.2.2. Compare the exact outbound serialization. Reorder the response,
+    // preserving the strings and introducing whitespace outside the authenticated bytes.
+    let request = Zeroizing::new(format!(
+        r#"{{"contact":["{CONTACT}"],"termsOfServiceAgreed":true,"externalAccountBinding":{{"payload":"{payload}","protected":"{protected}","signature":"{tag}"}}}}"#
+    ));
+    let mut changed = signature.clone();
+    changed.replace_range(..1, if tag.starts_with('A') { "B" } else { "A" });
+    let reflected = if matches!(echo, Echo::Changed) {
+        changed.as_str()
+    } else {
+        tag
+    };
+    let extra = if matches!(echo, Echo::Extra) {
+        r#","header":{}"#
+    } else {
+        ""
+    };
+    let body = Zeroizing::new(if matches!(echo, Echo::Missing) {
+        VALID.to_owned()
+    } else {
+        format!(
+            r#"{{"status":"valid","externalAccountBinding":{{ "signature":"{reflected}", "protected":"{protected}", "payload":"{payload}"{extra} }} }}"#
+        )
+    });
+    let handle = EabHandle::new(
+        p.client.scope().clone(),
+        directory.data().new_account().clone(),
+        p.claim.fingerprint(),
+        EXTERNAL,
+        Arc::new(key.clone()),
+        32,
+        p.client.limits(),
+    )
+    .unwrap();
+    masked(&handle);
+    p.nonce("AQ");
+    let step = p
+        .jwk("AQ", &request, &Reply::account(status, &body).nonce("Ag"))
+        .expect_eab(EXTERNAL, key, 32)
+        .unwrap();
+    p.queue(if status == 201 { step.effect() } else { step });
+
+    let identity = p.identity(directory).require_external_association();
+    let pending = PendingAccount::new(&identity).with_eab(&handle);
+    let registration = Registration::new()
+        .with_contacts(Contacts::new(&[CONTACT], p.client.limits()).unwrap())
+        .with_consent(
+            TermsConsent::approve(
+                directory,
+                &p.url("/private-terms"),
+                Some("private-revision"),
+            )
+            .unwrap(),
+        );
+    masked(&registration);
+    let result = p.run(p.client.register_account(&p.op(), &pending, registration));
+    let diagnostics = match &result {
+        Ok(ok) => {
+            // Design §10.1. A stored observation carries no binding segments, credentials,
+            // contacts or consent. The caller authenticates its inventory independently.
+            let version = RecordVersion::new(RecordId::new([7; 16]).unwrap(), 1);
+            let record = ok
+                .value
+                .record(version, &p.routes, p.client.limits())
+                .unwrap();
+            masked(&record);
+            let bytes = record.encode().unwrap();
+            let text = str::from_utf8(&bytes).unwrap();
+            for value in [
+                tag,
+                &payload,
+                &protected,
+                "externalAccountBinding",
+                "private-",
+                r#""contact""#,
+            ] {
+                assert!(!text.contains(value), "sensitive value in saved account");
+            }
+            format!("{:#?} {:#?}", ok.value, ok.evidence)
+        }
+        Err(err) => format!("{err:#?} {:#?}", err.evidence),
+    };
+    for secret in [tag, reflected, &payload, &protected] {
+        assert!(
+            !diagnostics.contains(secret),
+            "signed binding leaked into diagnostics"
+        );
+    }
+    result
+}
+
+#[test]
+fn exact_creation_reflection_survives_member_reordering_but_a_lookup_proves_only_login() {
+    both(4, &[3], |p| {
+        let directory = directory(p);
+        let created = submit(p, &directory, 201, Echo::Exact).unwrap();
+        post(
+            &created.evidence,
+            Purpose::NewAccount,
+            201,
+            Certainty::Confirmed,
+        );
+        assert!(matches!(created.value.origin(), AccountOrigin::Created));
+        assert_eq!(
+            created.value.reference().reference().association(),
+            ExternalAssociation::Reflected
+        );
+        assert!(created.value.usable().is_some() && created.value.contacts().is_none());
+        p.commit(&created.value);
+
+        // A warm JWK lookup sends neither agreement nor a second binding.
+        p.queue(p.jwk("Ag", LOOKUP, &Reply::account(200, VALID)));
+        let identity = p.identity(&directory).require_external_association();
+        let recovered = p.run(p.client.lookup_account(&p.op(), &identity)).unwrap();
+        post(
+            &recovered.evidence,
+            Purpose::NewAccount,
+            200,
+            Certainty::NotApplicable,
+        );
+        let AccountLookup::Found(hit) = recovered.value else {
+            panic!("missing existing account")
+        };
+        assert_eq!(
+            hit.reference().reference().association(),
+            ExternalAssociation::Unproven
+        );
+        assert!(hit.usable().is_none());
+    });
+}
+
+#[test]
+fn existing_account_ignores_submitted_values_even_if_the_response_repeats_the_binding() {
+    both(6, &[6], |p| {
+        let directory = directory(p);
+        let existing = submit(p, &directory, 200, Echo::Exact).unwrap();
+        post(
+            &existing.evidence,
+            Purpose::NewAccount,
+            200,
+            Certainty::Confirmed,
+        );
+        assert!(matches!(existing.value.origin(), AccountOrigin::Existing));
+        let reference = existing.value.reference().reference();
+        assert_eq!(reference.association(), ExternalAssociation::Unproven);
+        assert!(existing.value.usable().is_none() && existing.value.contacts().is_none());
+        p.commit(&existing.value);
+
+        // Only a separate, trusted caller decision and a new signed read can lift this gate.
+        let saved = reference.with_verified_external_association();
+        let restored = p.client.resume_account(&p.op(), &p.signer, &saved).unwrap();
+        let identity = p.identity(&directory).require_external_association();
+        p.nonce("Aw");
+        p.queue(p.kid("Aw", "", &Reply::json(200, VALID).nonce("BA")));
+        let refreshed = p
+            .run(
+                p.client
+                    .read_account(&p.op(), &Account::new(&identity, &restored.value)),
+            )
+            .unwrap();
+        post(
+            &refreshed.evidence,
+            Purpose::ReadAccount,
+            200,
+            Certainty::NotApplicable,
+        );
+        assert_eq!(
+            refreshed.value.reference().reference().association(),
+            ExternalAssociation::Attested
+        );
+        // RFC 8555 §7.3.2. The directory still has terms and requires EAB for registration.
+        // Neither the approval nor any part of the credential belongs in this update.
+        let account = Account::new(&identity, refreshed.value.usable().unwrap());
+        let reply = Reply::json(200, r#"{"status":"valid","contact":[]}"#);
+        p.queue(p.kid("BA", r#"{"contact":[]}"#, &reply).effect());
+        let update = p
+            .run(p.client.update_contacts(
+                &p.op(),
+                &account,
+                ContactUpdate::clear(p.client.scope()),
+            ))
+            .unwrap();
+        post(
+            &update.evidence,
+            Purpose::UpdateContacts,
+            200,
+            Certainty::Confirmed,
+        );
+        assert_eq!(
+            update.value.reference().reference().association(),
+            ExternalAssociation::Attested
+        );
+        assert_eq!(reference.association(), ExternalAssociation::Unproven);
+    });
+}
+
+#[test]
+fn missing_changed_or_unprotected_reflection_cannot_confirm_association() {
+    for echo in [Echo::Missing, Echo::Changed, Echo::Extra] {
+        both(3, &[3], |p| {
+            let directory = directory(p);
+            let failure = submit(p, &directory, 201, echo).unwrap_err();
+            assert_eq!(failure.kind, FailureKind::InvalidResponse);
+            assert_eq!(failure.effect, Certainty::Unknown);
+            let row = post(
+                &failure.evidence,
+                Purpose::NewAccount,
+                201,
+                Certainty::Unknown,
+            );
+            assert!(row.pin.as_ref().unwrap().released.is_none());
+            let location = failure.evidence.provisional_account.as_ref().unwrap();
+            assert!(location.as_str().eq(&p.url(ACCOUNT)));
+        });
+    }
+}
+
+#[test]
+fn required_eab_and_exact_credential_scope_are_checked_before_key_access() {
+    both(1, &[], |p| {
+        let directory = p.discover(REQUIRED);
+        let identity = p.identity(&directory);
+        let missing = p
+            .run(p.client.register_account(
+                &p.op(),
+                &PendingAccount::new(&identity),
+                Registration::new(),
+            ))
+            .unwrap_err();
+        local(&missing, FailureKind::InvalidInput, Certainty::Unsent);
+
+        let scope = p.client.scope();
+        let url = directory.data().new_account();
+        let changed =
+            Target::parse(&p.url("/register?tag=%2F&tag=%2F"), p.client.limits()).unwrap();
+        let future = Scope::new(scope.provider(), 2, scope.directory().clone());
+        let fingerprint = p.claim.fingerprint();
+        for (binding, target, key) in [
+            (&future, url, fingerprint),
+            (scope, &changed, fingerprint),
+            (scope, url, KeyFingerprint::from_v1([9; 32])),
+        ] {
+            let mac = hmac::Key::generate(HMAC_SHA256, &SystemRandom::new()).unwrap();
+            let handle = EabHandle::new(
+                binding.clone(),
+                target.clone(),
+                key,
+                EXTERNAL,
+                Arc::new(mac),
+                32,
+                p.client.limits(),
+            )
+            .unwrap();
+            let denied = p
+                .run(p.client.register_account(
+                    &p.op(),
+                    &PendingAccount::new(&identity).with_eab(&handle),
+                    Registration::new(),
+                ))
+                .unwrap_err();
+            local(&denied, FailureKind::BindingMismatch, Certainty::Unsent);
+        }
+        assert_eq!(p.identities(), 0);
+    });
+}
