@@ -45,6 +45,23 @@ pub enum FinalizeRetry {
     Reserve,
 }
 
+/// Read-only status of a shared search or collection grant (design §§4.1 and 8.3).
+/// No result creates a permit, changes a reservation or spends any credit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum BudgetStatus {
+    /// The admitted parent still has credit. Dispatch must check again atomically.
+    Available,
+    /// The applicable HTTP, path, candidate, page or byte ceiling has been reached.
+    Exhausted,
+    /// Concurrent work temporarily holds the required credit or resource.
+    Deferred(Deferral),
+    /// The admitted resource or cursor is no longer current.
+    Stale,
+    /// The plan does not qualify for the grant.
+    Denied,
+}
+
 /// Caller-owned authorization, accounting and recovery journal for a single client.
 ///
 /// Every callback must return promptly and every future must be safe to drop. The client gives
@@ -75,6 +92,25 @@ pub trait Observer: Send + Sync {
     /// Existing account-only adapters refuse issuance by default.
     fn supports_issuance(&self) -> bool {
         false
+    }
+
+    /// Recheck the shared budget of an admitted signed parent without mutating it.
+    ///
+    /// The client calls this for a page, candidate or download before nonce child
+    /// allocation and before each signature, including a retry. Check the original
+    /// plan and all earlier debits and reservations in the same journal. This
+    /// cancellable read can be dropped on a stop or permit expiry. It cannot replace
+    /// the atomic checks in [dispatch](Self::dispatch).
+    ///
+    /// # Errors
+    ///
+    /// Report unavailable or uncertain state as an error. Return a specific
+    /// [status](BudgetStatus) for a conclusive decision. The default denies shared work.
+    fn check_budget(
+        &self,
+        _plan: &Plan,
+    ) -> impl Future<Output = AdapterResult<BudgetStatus>> + Send {
+        std::future::ready(Ok(BudgetStatus::Denied))
     }
 
     /// Close only the unconsumed reservation of this exact rejected predecessor.

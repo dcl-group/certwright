@@ -392,6 +392,13 @@ accounting in [the journal](10-recovery.md#101-durable-records). A durable adapt
 [successor transfer and closure](10-recovery.md#closing-a-finalization-retry). Test interruption at
 each commit. The opt-in is the adapter's assertion. It cannot certify independent storage.
 
+For shared grants implement the [cancellable budget read](04-transport.md#nonce-exchanges). Its
+default denies these operations. The cost is one journal read before each auxiliary allocation and
+signature. Checking only at dispatch could waste a remote signing call after nonce acquisition
+exhausted the grant. Returning a balance only at settlement would miss other workers' debits.
+Issuing a second permit would undermine single-use admission. Keep the final check and debit in the
+original dispatch transaction. Account-only observers need no new method.
+
 Requiring a second observer trait would put a second set of bounds on every issuance call and would
 still require shared transactions. Silently extending account grants to orders would allow a legacy
 adapter to spend credit without comparing resources. A capability check preserves the existing

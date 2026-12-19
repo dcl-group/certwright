@@ -360,6 +360,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 .await?;
         }
         history.credit()?;
+        self.check_budget(exchange, &permit).await?;
         self.recheck(exchange, attempt, state, &permit).await?;
         let input = self.input(state)?;
         let payload = self

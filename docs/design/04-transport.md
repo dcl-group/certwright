@@ -19,11 +19,11 @@
    unavailable for signing until fresh admission. Each auxiliary
    [newNonce request](#nonce-exchanges) has its own ID and permit. A single available exchange slot
    must suffice.
-3. **Sign.** Skip signing and nonce checkout for unsigned requests. Otherwise sign at most once per
-   attempt. On expiry before dispatch, close that attempt as unsent and discard checked-out nonce
-   and signature. Return PermitExpired. Any later admission uses a new ID and fresh signature. Never
-   re-admit a denied, deferred or expired permit. A changed generation also invalidates the snapshot
-   and cached nonces.
+3. **Sign.** Skip signing and nonce checkout for unsigned requests. Before each signature, including
+   a retry, recheck any [shared budget](#nonce-exchanges). Sign at most once per attempt. On expiry
+   before dispatch, close that attempt as unsent and discard checked-out nonce and signature. Return
+   PermitExpired. Any later admission uses a new ID and fresh signature. Never re-admit a denied,
+   deferred or expired permit. A changed generation also invalidates the snapshot and cached nonces.
 4. **Dispatch.** Acquire one exchange slot under the deadline. The wrapper calls
    `Observer::dispatch`. Atomically recheck generation, holds, expiry, attempt budget, target,
    method and the attempt's own witness when required. For finalize, compare the current order
@@ -82,6 +82,14 @@ A HEAD and a permitted fallback GET are separate unsigned exchanges under
 Obtain a separate permit for each child and dispatch it with `witness = None`. Apply the same
 observation, deadline and settlement rules. Each committed dispatch spends one HTTP credit,
 including any applicable collection credit. Neither request acquires a nonce for itself.
+
+For a list page, candidate inspection or download, use `Observer::check_budget` on the admitted
+parent before allocating each nonce child and before signing. Compare its original grant against all
+dispatches and outstanding reservations. A child can spend the last shared HTTP credit even when
+this operation has attempts remaining. In that case fence the unsent parent and return
+`BudgetExhausted` before any fallback or signature. For temporary contention report the deferral
+separately. The inquiry uses the permit deadline and is safe to cancel. It cannot grant a second
+permit or spend credit. Dispatch still checks and debits atomically.
 
 Keep the parent's existing pin throughout nonce acquisition. A child never creates, replaces or
 releases a registry pin. Its settlement or unsent proof cannot close the parent. Release the child

@@ -5,8 +5,8 @@ use super::{
     Access, Flow, Partition, State,
 };
 use crate::{
-    AttemptOrigin, Clock, Crypto, Deadline, FailureKind, Observer, Purpose, Registry, Signer,
-    Transport, jose,
+    AttemptOrigin, BudgetStatus, Clock, Crypto, Deadline, FailureKind, Observer, Purpose, Registry,
+    Signer, Transport, jose,
 };
 
 impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
@@ -214,6 +214,38 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             approval.check(current, self.client.crypto(), &self.client.limits)?;
         }
         self.client.time.check(deadline, self.op.cancellation)
+    }
+
+    // Design §4.1. A settled nonce can spend the final shared credit even though
+    // this operation has more. This read never reserves credit or consumes the permit.
+    pub(super) async fn check_budget(
+        &self,
+        exchange: &Exchange<'_, T, O, C, K>,
+        permit: &Permit<'_>,
+    ) -> Result<(), FailureKind> {
+        let plan = &exchange.plan;
+        if plan.listing().is_none() && plan.download().is_none() {
+            return Ok(());
+        }
+        let client = self.client;
+        let status = client
+            .time
+            .wait(&permit.expiry, self.op.cancellation, async {
+                client.observer.check_budget(plan).await
+            })
+            .await
+            .map_err(|kind| exchange.permit_error(kind))?
+            .map_err(|_| FailureKind::Observer)?;
+        if client.observer.namespace() != self.journal {
+            return Err(FailureKind::Observer);
+        }
+        match status {
+            BudgetStatus::Available => Ok(()),
+            BudgetStatus::Exhausted => Err(FailureKind::BudgetExhausted),
+            BudgetStatus::Deferred(delay) => Err(FailureKind::Deferred(delay)),
+            BudgetStatus::Stale => Err(FailureKind::BindingMismatch),
+            BudgetStatus::Denied => Err(FailureKind::PolicyDenied),
+        }
     }
 
     pub(super) async fn recheck(

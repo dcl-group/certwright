@@ -24,6 +24,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         // RFC 8555 §7.2 and design §5.2. Only a cold initial checkout reaches this loop.
         for method in [Method::Head, Method::Get] {
             history.credit()?;
+            self.check_budget(parent, permit).await?;
             self.recheck(parent, attempt, state, permit).await?;
             let result = match self.child(parent, state, history, permit, method).await {
                 Err(FailureKind::Deadline) => {

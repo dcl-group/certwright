@@ -52,6 +52,7 @@ type HeadAction = Box<dyn FnOnce() -> AdapterResult<()> + Send>;
 pub(super) struct Log {
     facts: Vec<Fact>,
     pub(super) collection: Option<CollectionBudget>,
+    pub(super) budget: Option<AdapterResult<certwright::BudgetStatus>>,
     pub(super) before_dispatch: Option<(Purpose, Box<dyn FnOnce() + Send>)>,
     pub(super) after_head: Option<(Method, HeadAction)>,
 }
@@ -60,7 +61,7 @@ impl Log {
     // The parent is admitted first, then its nonce children complete before its own dispatch.
     // These scripts use no durable retries or concurrent operations.
     pub(super) fn check(&self, evidence: &Evidence) {
-        assert!(self.after_head.is_none());
+        assert!(self.after_head.is_none() && self.budget.is_none());
         let mut expected = Vec::new();
         let rows = &evidence.attempts;
         for row in rows {
@@ -289,6 +290,20 @@ impl Observer for Journal {
 
     fn supports_issuance(&self) -> bool {
         self.inner.supports_issuance()
+    }
+
+    async fn check_budget(
+        &self,
+        plan: &certwright::Plan,
+    ) -> AdapterResult<certwright::BudgetStatus> {
+        // The inquiry must neither allocate a second parent nor spend a child permit.
+        assert_eq!(plan.method(), Method::Post);
+        assert!(plan.listing().is_some() ^ plan.download().is_some());
+        let reply = self.log.lock().unwrap().budget.take();
+        if let Some(result) = reply {
+            return result;
+        }
+        self.inner.check_budget(plan).await
     }
 
     async fn allocate(&self, request: AllocationRequest<'_>) -> AdapterResult<Allocation> {

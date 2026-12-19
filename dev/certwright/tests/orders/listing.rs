@@ -255,3 +255,89 @@ fn invalid_next_relations_and_candidate_locations_leave_no_authorizing_evidence(
 
 #[path = "listing/settled.rs"]
 mod settled;
+
+// Design §§4.1 and 10.4. The operation has credit but the cold nonce consumes the
+// last search debit after a page and a separate inspection. Do not ask for a signature.
+#[test]
+fn the_last_search_credit_stops_both_parent_kinds_before_signing() {
+    for inspect in [false, true] {
+        both(7, &[3], |p, account| {
+            let budget = grant(p, 4);
+            let page = first(p, account, &budget);
+            let hit = &page.candidates()[0];
+            p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &p.order("ready", ""))));
+            p.run(p.client.inspect_order(&p.op(), account, hit, &budget))
+                .unwrap();
+            let before = p.disable_signing();
+            p.nonce("BQ");
+            let failed = if inspect {
+                p.run(p.client.inspect_order(&p.op(), account, hit, &budget))
+                    .unwrap_err()
+            } else {
+                p.run(
+                    p.client
+                        .list_orders(&p.op(), account, Some(page.cursor()), &budget),
+                )
+                .unwrap_err()
+            };
+            assert_eq!(p.signatures(), before);
+            assert_eq!(failed.kind, FailureKind::BudgetExhausted);
+            cold(&failed.evidence);
+            let parent = &failed.evidence.attempts[0];
+            assert_eq!(parent.stage, Stage::Admitted);
+            assert!(!parent.dispatched() && parent.body_grant.is_none());
+            assert_eq!(
+                parent.purpose,
+                if inspect {
+                    Purpose::ReadOrder
+                } else {
+                    Purpose::ListOrders
+                }
+            );
+            let closed = p
+                .run(p.client.inspect_order(&p.op(), account, hit, &budget))
+                .unwrap_err();
+            assert_eq!(
+                (closed.kind, closed.stage),
+                (FailureKind::BudgetExhausted, Stage::Allocated)
+            );
+            assert_eq!(p.signatures(), before);
+        });
+    }
+}
+
+// A read of the shared grant must not convert a denial or missing reply into permission.
+// Reuse the same cursor and warm nonce source under separate operations (design §4.1).
+#[test]
+fn shared_budget_decisions_are_distinct_and_fence_the_admitted_parent() {
+    use certwright::{AdapterError, BudgetStatus, Deferral};
+    both(5, &[3], |p, account| {
+        let budget = grant(p, 8);
+        let page = first(p, account, &budget);
+        let before = p.disable_signing();
+        let wait = Deferral::new(Duration::from_secs(3)).unwrap();
+        for (result, expected) in [
+            (
+                Ok(BudgetStatus::Deferred(wait)),
+                FailureKind::Deferred(wait),
+            ),
+            (Ok(BudgetStatus::Stale), FailureKind::BindingMismatch),
+            (Ok(BudgetStatus::Denied), FailureKind::PolicyDenied),
+            (Err(AdapterError::Failed), FailureKind::Observer),
+        ] {
+            p.budget_result(result);
+            let failure = p
+                .run(
+                    p.client
+                        .list_orders(&p.op(), account, Some(page.cursor()), &budget),
+                )
+                .unwrap_err();
+            assert_eq!((failure.kind, failure.stage), (expected, Stage::Admitted));
+            let [row] = failure.evidence.attempts.as_slice() else {
+                panic!("expected only the admitted parent")
+            };
+            assert!(!row.dispatched() && row.body_grant.is_none());
+            assert_eq!(before, p.signatures());
+        }
+    });
+}

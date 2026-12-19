@@ -80,6 +80,13 @@ impl Observer for Journal {
         self.inner.supports_issuance()
     }
 
+    async fn check_budget(
+        &self,
+        plan: &certwright::Plan,
+    ) -> AdapterResult<certwright::BudgetStatus> {
+        self.inner.check_budget(plan).await
+    }
+
     fn allocate(
         &self,
         request: AllocationRequest<'_>,

@@ -636,6 +636,16 @@ pub enum Admission<'a> {
     Defer(Deferral),
 }
 
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum BudgetStatus {
+    Available,
+    Exhausted,
+    Deferred(Deferral),
+    Stale,
+    Denied,
+}
+
 #[non_exhaustive]
 pub enum Dispatch {
     Recorded(DispatchReceipt),
@@ -683,6 +693,13 @@ pub trait Observer: Send + Sync {
     /// Opt in only with authoritative resource fences, quarantine and cumulative counters.
     fn supports_issuance(&self) -> bool {
         false
+    }
+    /// Cancellable inquiry for an admitted shared grant. Dispatch alone can spend credit.
+    fn check_budget(
+        &self,
+        _plan: &Plan,
+    ) -> impl Future<Output = AdapterResult<BudgetStatus>> + Send {
+        std::future::ready(Ok(BudgetStatus::Denied))
     }
     /// Close an unconsumed reservation. Never fence its admitted successor.
     fn close_finalization_retry(

@@ -349,6 +349,7 @@ fn the_nonce_can_spend_the_last_collection_attempt_without_a_path_request() {
         let valid = issued(p, account, &key);
         let certificate = valid.certificate().unwrap();
         let budget = grant(p, 4096, 1);
+        let before = p.disable_signing();
         p.nonce("BQ");
         let refused = fetch(p, account, certificate, &budget).unwrap_err();
         cold(&refused.evidence);
@@ -358,7 +359,11 @@ fn the_nonce_can_spend_the_last_collection_attempt_without_a_path_request() {
         );
         let parent = &refused.evidence.attempts[0];
         let child = &refused.evidence.attempts[1];
-        assert_eq!(parent.purpose, Purpose::Download);
+        assert_eq!(p.signatures(), before);
+        assert_eq!(
+            (parent.purpose, parent.stage),
+            (Purpose::Download, Stage::Admitted)
+        );
         assert!(!parent.dispatched() && parent.body_grant.is_none());
         assert_eq!((child.body_grant, child.body_bytes), (Some(0), Some(0)));
         for (next, kind) in [

@@ -9,7 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -102,6 +102,7 @@ pub(super) struct AccountSigner {
     inner: AwsLcSigner,
     identities: AtomicUsize,
     signatures: AtomicUsize,
+    refuse: AtomicBool,
 }
 
 impl Signer for AccountSigner {
@@ -110,9 +111,12 @@ impl Signer for AccountSigner {
         self.inner.public()
     }
 
-    fn sign(&self, input: &[u8]) -> impl Future<Output = AdapterResult<Signature>> + Send {
+    async fn sign(&self, input: &[u8]) -> AdapterResult<Signature> {
         self.signatures.fetch_add(1, Relaxed);
-        self.inner.sign(input)
+        if self.refuse.load(Relaxed) {
+            return Err(certwright::AdapterError::Failed);
+        }
+        self.inner.sign(input).await
     }
 }
 
@@ -299,6 +303,7 @@ impl Peer {
                 inner,
                 identities: AtomicUsize::default(),
                 signatures: AtomicUsize::default(),
+                refuse: AtomicBool::default(),
             },
             tag: CorrelationToken::new("private-correlation").unwrap(),
             runtime: Builder::new_current_thread().enable_all().build().unwrap(),
@@ -341,6 +346,19 @@ impl Peer {
 
     pub(super) fn identities(&self) -> usize {
         self.signer.identities.load(Relaxed)
+    }
+
+    pub(super) fn budget_result(&self, result: AdapterResult<certwright::BudgetStatus>) {
+        self.log.lock().unwrap().budget = Some(result);
+    }
+
+    pub(super) fn disable_signing(&self) -> usize {
+        self.signer.refuse.store(true, Relaxed);
+        self.signatures()
+    }
+
+    pub(super) fn signatures(&self) -> usize {
+        self.signer.signatures.load(Relaxed)
     }
 
     pub(super) fn account_key(&self) -> &AccountKey {

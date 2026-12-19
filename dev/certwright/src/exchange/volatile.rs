@@ -16,8 +16,9 @@ use crate::{
 };
 
 use super::{
-    Admission, AdmissionRequest, Allocation, AllocationRequest, CloseRequest, Dispatch,
-    DispatchRequest, Observation, ObservationKind, Observer, Plan, Settlement, UnsentProof,
+    Admission, AdmissionRequest, Allocation, AllocationRequest, BudgetStatus, CloseRequest,
+    Dispatch, DispatchRequest, Observation, ObservationKind, Observer, Plan, Settlement,
+    UnsentProof,
 };
 
 mod collection;
@@ -470,6 +471,29 @@ impl VolatileObserver {
         }
     }
 
+    fn shared_budget(&self, plan: &Plan) -> AdapterResult<BudgetStatus> {
+        if plan.method() != Method::Post || (plan.listing().is_none() && plan.download().is_none())
+        {
+            return Ok(BudgetStatus::Denied);
+        }
+        let mut ledger = self.ledger()?;
+        if ledger.entry(plan)?.phase != Phase::Admitted {
+            return Ok(BudgetStatus::Denied);
+        }
+        let result = ledger
+            .searches
+            .check(plan)
+            .and_then(|()| ledger.collections.allowance(plan));
+        Ok(match result {
+            Ok(0) | Err(FailureKind::BudgetExhausted) => BudgetStatus::Exhausted,
+            Ok(_) => BudgetStatus::Available,
+            Err(FailureKind::Deferred(delay)) => BudgetStatus::Deferred(delay),
+            Err(FailureKind::BindingMismatch) => BudgetStatus::Stale,
+            Err(FailureKind::PolicyDenied) => BudgetStatus::Denied,
+            Err(_) => return Err(AdapterError::Failed),
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn hold_ledger_for_test(&self, work: impl FnOnce()) {
         let _guard = self.ledger().unwrap();
@@ -677,6 +701,13 @@ impl Observer for VolatileObserver {
         request: AdmissionRequest<'a>,
     ) -> impl Future<Output = AdapterResult<Admission<'a>>> + Send {
         ready(self.authorize(request))
+    }
+
+    fn check_budget(
+        &self,
+        plan: &Plan,
+    ) -> impl Future<Output = AdapterResult<BudgetStatus>> + Send {
+        ready(self.shared_budget(plan))
     }
 
     fn dispatch(

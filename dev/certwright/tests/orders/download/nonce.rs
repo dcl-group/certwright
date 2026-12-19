@@ -221,3 +221,30 @@ fn a_truncated_nonce_problem_retains_the_get_grant_after_its_hold() {
         assert_eq!(read().kind, FailureKind::BudgetExhausted);
     });
 }
+
+// RFC 8555 §7.2 and design §4.1. A fallback is optional and needs its own credit.
+#[test]
+fn an_exhausted_collection_cannot_allocate_the_nonce_fallback() {
+    timed(8, &[3, 5, 7], |p, account, _| {
+        let key = leaf();
+        let order = issued(p, account, &key);
+        let budget = grant(p, 4096, 1);
+        let before = p.disable_signing();
+        p.queue(
+            p.step("HEAD", NONCE, &Reply::json(405, ""))
+                .expect_body(&[])
+                .unwrap(),
+        );
+        let failed = super::fetch(p, account, order.certificate().unwrap(), &budget).unwrap_err();
+        assert_eq!(failed.kind, FailureKind::BudgetExhausted);
+        assert_eq!(before, p.signatures());
+        let [parent, head] = failed.evidence.attempts.as_slice() else {
+            panic!("expected only one child")
+        };
+        assert!(!parent.dispatched() && parent.stage == Stage::Admitted);
+        assert_eq!(
+            (head.method, head.status, head.settled),
+            (Method::Head, Some(405), true)
+        );
+    });
+}

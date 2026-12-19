@@ -258,6 +258,8 @@
 - Preserve checked order fields when another read wins publication. A terminal result blocks
   submission even if it loses the race. An earlier processing reply cannot withdraw a certificate
   first seen on a concurrent valid order.
+- Recheck shared search and download credit before nonce acquisition and each signature. An
+  exhausted grant now stops the admitted parent before fallback or signing.
 - Charge zero bytes on an acknowledged bodyless nonce GET even if nonce validation stops. Retain
   HTTP debits and holds while releasing completed page and candidate reads on settled HTTP errors.
 - Allow an explicit finalization after a definitive terms refusal, complete operator confirmation
