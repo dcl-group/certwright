@@ -150,3 +150,5 @@
   credential.
 - Separated nonce request timeouts from expired parent permits. Identified the parent in failure
   evidence when fencing or pin release needs recovery.
+- Allowed overlapping nonce checkouts to select a newer concurrent insertion without extending its
+  original lifetime or accepting a regressing clock.

@@ -44,7 +44,6 @@ struct Cached {
     partition: Partition,
     value: Arc<Nonce>,
     received: Duration,
-    available: Duration,
 }
 
 struct Reservation {
@@ -178,7 +177,7 @@ impl Session<'_> {
         let mut state = self.pool.lock()?;
         state.check(self.revision)?;
         state.observe(now, self.pool);
-        let Some((index, newest)) = state
+        let Some((index, _)) = state
             .cached
             .iter()
             .enumerate()
@@ -188,11 +187,12 @@ impl Session<'_> {
             self.phase = Phase::Miss(now);
             return Ok(false);
         };
-        if now < newest.available {
-            return Err(FailureKind::InvalidInput);
-        }
+        // A later sample can reach this lock first and publish a newer grant. Select
+        // and age at the pool's latest observed tick without resetting the receipt time.
+        // The operation's own lower bound above still rejects a regressing clock.
+        let checkout = state.latest;
         let entry = state.cached.remove(index).ok_or(FailureKind::Observer)?;
-        self.hold(&mut state, entry.value, entry.received, now)?;
+        self.hold(&mut state, entry.value, entry.received, checkout)?;
         Ok(true)
     }
 
@@ -326,7 +326,6 @@ impl Session<'_> {
                 partition: self.partition.clone(),
                 value: Arc::new(value),
                 received,
-                available: now,
             },
             self.pool,
         )

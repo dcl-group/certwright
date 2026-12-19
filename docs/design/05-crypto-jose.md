@@ -124,7 +124,10 @@ in [the evidence](03-semantics.md#32-result-contract).
 reservations across all operations to 1,024, separately from its 64 reusable entries. Retain the
 currently selected value and the operation's previously consumed values through settlement and
 release. Never return an abandoned checkout to the cache. Newly delivered cache entries are ordered
-by the original response time. A late settlement cannot make an older value younger.
+by the original response time. A late settlement cannot make an older value younger. When two
+workers sample time before taking the pool lock, apply the latest observed tick at checkout. A valid
+earlier sample can arrive after a concurrent insertion. Reject a sample older than the operation's
+own lower bound. Never reset the receipt time.
 
 ## 5.3 Excluding account keys from certificates
 

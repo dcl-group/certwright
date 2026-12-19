@@ -166,3 +166,21 @@ fn the_response_lifetime_is_independent_of_the_dispatched_value() {
     op.cache(nonce(b"AQ"), at(8), at(9)).unwrap();
     take(&store, pending(), at(10), b"AQ");
 }
+
+// A samples the clock, then B inserts while A is waiting for the pool mutex.
+#[test]
+fn a_concurrent_publication_can_be_newer_than_the_checkout_sample() {
+    let store = pool(&limits().with_nonce_lifetime(at(6)).unwrap());
+    let publishing = start(&store, pending());
+    publishing.cache(nonce(b"AA"), at(5), at(5)).unwrap();
+    let mut earlier = start(&store, pending());
+    publishing.cache(nonce(b"AQ"), at(8), at(10)).unwrap();
+    assert!(earlier.checkout(at(9)).unwrap());
+    assert!(earlier.current(at(10)).unwrap() == b"AQ");
+    // A session started after publication must still reject a regressing clock.
+    assert!(start(&store, pending()).checkout(at(9)).is_err());
+    take(&store, pending(), at(10), b"AA");
+    assert!(!start(&store, pending()).checkout(at(10)).unwrap());
+    assert!(earlier.current(at(13)).is_ok());
+    assert!(earlier.current(at(14)).is_err());
+}
