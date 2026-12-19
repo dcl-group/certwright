@@ -19,7 +19,7 @@ use certwright::{
 use zeroize::Zeroizing;
 
 use super::{
-    BUDGET, Call, Exchange, Fact, Run, SUBMISSION, SUCCESSOR, WAIT,
+    BUDGET, Call, Exchange, FETCH, Fact, Run, SUBMISSION, SUCCESSOR, WAIT,
     fixture::{Bindings, IP},
     journal::Journal,
     journal_id, peer,
@@ -85,7 +85,11 @@ impl Inventory {
 
     pub fn identify(&self, operation: OperationId, origin: AttemptOrigin) -> Exchange {
         let [worker, ..] = *operation.as_bytes();
-        assert!(worker == self.worker || worker == 1);
+        assert!(
+            worker == self.worker
+                || worker == 1
+                || (self.run == Run::PrimaryResume && operation == FETCH.operation())
+        );
         let x = [
             Call::Discover,
             Call::Refresh,
@@ -100,6 +104,7 @@ impl Inventory {
             Call::RecheckAuthorization,
             Call::Acknowledge,
             Call::UnapprovedAck,
+            Call::Download,
         ]
         .into_iter()
         .map(|call| Exchange(worker, call))

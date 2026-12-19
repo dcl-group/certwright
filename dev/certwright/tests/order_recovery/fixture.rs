@@ -12,7 +12,7 @@ use certwright::{
     OrderReference, OrderStatus, ProviderId, Purpose, RegistryId, RoutingPolicy, Scope, Target,
 };
 
-use super::{CREATION, Call, Exchange, WAIT, peer};
+use super::{CREATION, Call, Exchange, WAIT, peer, primary};
 
 pub(super) const IP: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -114,6 +114,7 @@ impl Bindings {
             Purpose::ReadChallenge,
             Purpose::Acknowledge,
             Purpose::Finalize,
+            Purpose::Download,
         ] {
             routing = routing
                 .with_address(purpose, directory.target(), IP)
@@ -174,7 +175,7 @@ impl Bindings {
         order: &OrderObservation,
         source: Exchange,
         at: SystemTime,
-        pending: bool,
+        status: &OrderStatus,
     ) {
         self.check_reference(order.reference());
         assert_eq!(order.observed_by(), source.observation());
@@ -191,17 +192,12 @@ impl Bindings {
         assert!(!order.requires_reconciliation());
         let details = order.details();
         assert_eq!(order.reference().details(), Some(details));
-        assert_eq!(
-            details.status(),
-            if pending {
-                &OrderStatus::Pending
-            } else {
-                &OrderStatus::Ready
-            }
-        );
+        assert_eq!(details.status(), status);
+        let certificate = (status == &OrderStatus::Valid).then(|| self.target(primary::PATH));
+        assert_eq!(details.certificate(), certificate.as_ref());
         assert_eq!(details.expires(), Some(expiry()));
         assert!(details.not_before().is_none() && details.not_after().is_none());
-        assert!(details.selected_profile().is_none() && details.certificate().is_none());
+        assert!(details.selected_profile().is_none());
         assert_eq!(details.finalize(), &self.target(peer::FINALIZE));
         assert_eq!(
             details.authorizations(),

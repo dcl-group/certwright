@@ -23,6 +23,8 @@ mod ledger;
 mod peer;
 #[path = "order_recovery/pipe.rs"]
 mod pipe;
+#[path = "order_recovery/primary.rs"]
+mod primary;
 #[path = "order_recovery/supervisor.rs"]
 mod supervisor;
 #[path = "order_recovery/validation.rs"]
@@ -34,7 +36,7 @@ use std::time::Duration;
 
 use certwright::{
     AttemptId, Certainty, Durability, FailureKind, FinalizeRetry, JournalId, Method, ObservationId,
-    OperationId, PinId, Purpose, ReleaseKind,
+    OperationId, OrderStatus, PinId, Purpose, ReleaseKind,
 };
 use certwright_mock::{Barrier, TlsVersion};
 
@@ -72,6 +74,7 @@ enum Call {
     Resume,
     Retry,
     Approved,
+    Download,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -81,6 +84,7 @@ const CREATION: Exchange = Exchange(1, Call::Create);
 const SUBMISSION: Exchange = Exchange(1, Call::Submit);
 const SUCCESSOR: Exchange = Exchange(1, Call::Retry);
 const TRIGGER: Exchange = Exchange(1, Call::Acknowledge);
+const FETCH: Exchange = Exchange(2, Call::Download);
 
 impl Exchange {
     fn operation(self) -> OperationId {
@@ -129,6 +133,7 @@ impl Exchange {
             Call::UnapprovedAck | Call::Acknowledge => {
                 (Method::Post, Purpose::Acknowledge, peer::CHALLENGE)
             }
+            Call::Download => (Method::Post, Purpose::Download, primary::PATH),
             Call::Resume | Call::Material => panic!("a local operation cannot send"),
         }
     }
@@ -190,6 +195,9 @@ enum Run {
     Retry,
     Volatile,
     Reapprove,
+    PrimaryHead,
+    PrimaryDecoded,
+    PrimaryResume,
 }
 
 impl Run {
@@ -224,10 +232,28 @@ impl Run {
         )
     }
 
+    fn primary(self) -> bool {
+        matches!(
+            self,
+            Self::PrimaryHead | Self::PrimaryDecoded | Self::PrimaryResume
+        )
+    }
+
+    fn status(self) -> OrderStatus {
+        if self.pending_order() {
+            OrderStatus::Pending
+        } else if self.primary() {
+            OrderStatus::Valid
+        } else {
+            OrderStatus::Ready
+        }
+    }
+
     fn pause(self) -> Option<(Call, Barrier)> {
         match self {
             Self::LocatedHead | Self::MissingHead => Some((Call::Create, Barrier::AfterHead)),
             Self::ReadLocationCut => Some((Call::Read, Barrier::AfterHead)),
+            Self::PrimaryHead => Some((Call::Download, Barrier::AfterHead)),
             Self::Submit => Some((Call::Submit, Barrier::AfterEffect)),
             Self::RetryEffect => Some((Call::Retry, Barrier::AfterEffect)),
             Self::SubmitHead | Self::SubmitLocationCut => Some((Call::Submit, Barrier::AfterHead)),
@@ -258,7 +284,10 @@ impl Run {
         self.pause().is_some()
             || self.quarantine_cut()
             || (self.bad_nonce() && !matches!(self, Self::Retry | Self::Volatile))
-            || matches!(self, Self::Truncated | Self::Missing | Self::Conflict)
+            || matches!(
+                self,
+                Self::Truncated | Self::Missing | Self::Conflict | Self::PrimaryDecoded
+            )
     }
 }
 
@@ -297,7 +326,9 @@ enum Fact {
     ),
     CloseRetry(Exchange),
     Approve(Exchange, Exchange),
-    Save(Exchange, u64, bool),
+    Save(Exchange, u64),
+    Certificate(Exchange),
+    Budget(Exchange),
     Authorization(Exchange, bool),
     Challenge(Exchange, bool),
     Propagation(Exchange),

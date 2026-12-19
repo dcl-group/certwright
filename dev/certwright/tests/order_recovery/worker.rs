@@ -16,7 +16,7 @@ use super::{
     dns,
     fixture::{Csr, ORIGINAL},
     journal::{Journal, busy},
-    journal_id, peer, pipe,
+    journal_id, peer, pipe, primary,
 };
 
 pub(super) type Active<'a> = Account<'a, Inventory, Inventory>;
@@ -130,6 +130,7 @@ pub(super) fn completed(evidence: &Evidence, x: Exchange, effect: Certainty) -> 
         peer::AUTHORIZATION,
         peer::CHALLENGE,
         peer::TOKEN,
+        primary::PATH,
         "restart.test",
         "order-interruption",
         ORIGINAL.encoded,
@@ -151,7 +152,9 @@ pub(super) fn local(failure: &Failure, kind: FailureKind, effect: Certainty) {
 }
 
 pub(super) fn refused(failure: &Failure, x: Exchange, effect: Certainty) {
-    let kind = if x.submission() {
+    let kind = if x.1 == Call::Download {
+        FailureKind::BudgetExhausted
+    } else if x.submission() {
         FailureKind::Deferred(busy())
     } else {
         FailureKind::PolicyDenied
@@ -184,21 +187,25 @@ fn save(store: &Inventory, x: Exchange, snapshot: &OrderSnapshot, row: &AttemptS
     for observed in [order, row.issuance.order().unwrap()] {
         store
             .bindings
-            .check_order(observed, x, store.at, store.run.pending_order());
+            .check_order(observed, x, store.at, &store.run.status());
     }
     let details = order.details();
     let [authorization] = details.authorizations() else {
         panic!("unexpected membership")
     };
     assert!(pipe::ask(
-        Fact::Save(x, order.revision(), store.run.pending_order()),
+        Fact::Save(x, order.revision()),
         &[
+            details.status().as_str().as_bytes(),
             order.reference().url().as_str().as_bytes(),
             details.finalize().as_str().as_bytes(),
             authorization.as_str().as_bytes(),
         ]
     ));
-    assert_eq!(snapshot.ready().is_none(), store.run.pending_order());
+    assert_eq!(
+        snapshot.ready().is_some(),
+        store.run.status() == OrderStatus::Ready
+    );
 }
 
 async fn create(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run: Run) {
@@ -340,7 +347,10 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
         | Run::Reread
         | Run::Reapprove
         | Run::ReconcilePending
-        | Run::ReconcileProcessing => {
+        | Run::ReconcileProcessing
+        | Run::PrimaryHead
+        | Run::PrimaryDecoded
+        | Run::PrimaryResume => {
             let reply = result.unwrap();
             let row = completed(&reply.evidence, x, Certainty::NotApplicable);
             save(store, x, &reply.value, row);
@@ -358,6 +368,8 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
                 }
             } else if run.pending_order() {
                 dns::reconcile(store, client, account, &reply.value).await;
+            } else if run.primary() {
+                primary::fetch(store, client, account, &reply.value).await;
             }
         }
         _ => panic!("unexpected reconciliation"),

@@ -6,11 +6,11 @@ use std::{future::ready, time::Duration};
 
 use certwright::{
     AdapterError, AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest,
-    BindingConflict, ChallengeRef, CloseRequest, Deferral, Dispatch, DispatchRequest, Durability,
-    FailureKind, FinalizeRetry, Issuance, JournalId, LinkStatus, LocationStatus, MediaType, Method,
-    NonceStatus, Observation, ObservationId, ObservationKind, Observer, OrderOrigin, OrderStatus,
-    PinBinding, PinPurpose, Plan, Purpose, Receipt, Rejection, Relation, Settlement, Stage,
-    UnsentProof,
+    BindingConflict, BudgetStatus, ChallengeRef, CloseRequest, Deferral, Dispatch, DispatchRequest,
+    Durability, FailureKind, FinalizeRetry, Issuance, JournalId, LinkStatus, LocationStatus,
+    MediaType, Method, NonceStatus, Observation, ObservationId, ObservationKind, Observer,
+    OrderOrigin, OrderStatus, PinBinding, PinPurpose, Plan, Purpose, Receipt, Rejection, Relation,
+    Settlement, Stage, UnsentProof,
 };
 
 use super::{
@@ -18,7 +18,7 @@ use super::{
     adapters::Inventory,
     dns,
     fixture::{authorization_expiry, expiry},
-    journal_id, peer, pipe,
+    journal_id, peer, pipe, primary,
 };
 
 pub(super) struct Journal<'a>(pub &'a Inventory);
@@ -58,7 +58,8 @@ impl Journal<'_> {
             | Call::Submit
             | Call::OtherLeaf
             | Call::Retry
-            | Call::Approved => Some(expiry()),
+            | Call::Approved
+            | Call::Download => Some(expiry()),
             Call::Challenge | Call::Acknowledge | Call::UnapprovedAck => {
                 Some(authorization_expiry())
             }
@@ -83,7 +84,7 @@ impl Journal<'_> {
                 } else {
                     Exchange(x.0, Call::Read)
                 };
-                b.check_order(order.observation(), source, self.0.at, false);
+                b.check_order(order.observation(), source, self.0.at, &OrderStatus::Ready);
                 x.csr().check(csr);
                 assert_eq!(csr.names(), &b.names);
             }
@@ -96,7 +97,7 @@ impl Journal<'_> {
                 } else {
                     Exchange(x.0, Call::Read)
                 };
-                b.check_order(reference.order(), source, self.0.at, true);
+                b.check_order(reference.order(), source, self.0.at, &OrderStatus::Pending);
                 assert_eq!(reference.url(), plan.target());
             }
             (Call::Challenge, Some(Issuance::ReadChallenge(reference))) => {
@@ -104,6 +105,18 @@ impl Journal<'_> {
             }
             (Call::UnapprovedAck | Call::Acknowledge, Some(Issuance::Acknowledge(approval))) => {
                 self.check_challenge(x, approval.challenge());
+            }
+            (Call::Download, Some(Issuance::Download(request))) => {
+                let source = Exchange(x.0, Call::Read);
+                b.check_order(
+                    request.certificate().order(),
+                    source,
+                    self.0.at,
+                    &OrderStatus::Valid,
+                );
+                assert_eq!(request.certificate().url(), plan.target());
+                assert_eq!(request.formats(), certwright::Formats::PemChain);
+                assert_eq!(request.budget(), &primary::budget(b));
             }
             _ => panic!("missing or mismatched issuance coordinates"),
         }
@@ -188,6 +201,7 @@ impl Journal<'_> {
             Some(Issuance::Acknowledge(approval)) => {
                 Self::offer_challenge(fact, approval.challenge())
             }
+            Some(Issuance::Download(request)) => primary::offer(fact, request),
             _ => pipe::ask(fact, &[]),
         }
     }
@@ -206,6 +220,16 @@ impl Observer for Journal<'_> {
 
     fn supports_issuance(&self) -> bool {
         true
+    }
+
+    fn check_budget(
+        &self,
+        plan: &Plan,
+    ) -> impl Future<Output = AdapterResult<BudgetStatus>> + Send {
+        let x = self.plan(plan);
+        assert_eq!(x.1, Call::Download);
+        assert!(Self::authorize(Fact::Budget(x), plan.issuance()));
+        ready(Ok(BudgetStatus::Available))
     }
 
     fn close_finalization_retry(
@@ -274,6 +298,8 @@ impl Observer for Journal<'_> {
                     self.0.repeat_predecessor_release();
                 }
                 request.grant()
+            } else if x.1 == Call::Download {
+                Admission::BudgetExhausted
             } else if x.submission() {
                 Admission::Defer(busy())
             } else {
@@ -307,7 +333,9 @@ impl Observer for Journal<'_> {
         request: CloseRequest<'_>,
     ) -> impl Future<Output = AdapterResult<UnsentProof>> + Send {
         let x = self.plan(request.plan());
-        let expected = if x.submission() {
+        let expected = if x.1 == Call::Download {
+            FailureKind::BudgetExhausted
+        } else if x.submission() {
             FailureKind::Deferred(busy())
         } else {
             FailureKind::PolicyDenied
@@ -328,6 +356,8 @@ impl Observer for Journal<'_> {
         if x.1 == Call::Nonce {
             assert!(head.no_store());
             assert_eq!(head.info().media_type(), MediaType::Missing);
+        } else if x.1 == Call::Download {
+            assert_eq!(head.info().media_type(), MediaType::PemChain);
         } else if x == SUBMISSION && self.0.run.bad_nonce() {
             assert_eq!(head.status(), 400);
             assert_eq!(head.info().media_type(), MediaType::ProblemJson);
@@ -460,7 +490,7 @@ impl Observer for Journal<'_> {
         {
             self.0
                 .bindings
-                .check_order(order, x, self.0.at, self.0.run.pending_order());
+                .check_order(order, x, self.0.at, &self.0.run.status());
             assert_eq!(row.issuance.creation(), Some(CREATION.observation()));
         }
         assert_eq!(
@@ -476,13 +506,22 @@ impl Observer for Journal<'_> {
             assert_eq!(row.issuance.creation(), Some(CREATION.observation()));
             assert!(row.issuance.order().is_none());
         }
-        pipe::commit(Fact::Settle(
+        let fact = Fact::Settle(
             x,
             row.effect,
             row.body_bytes,
             settlement.failure(),
             settlement.finalize_retry(),
-        ));
+        );
+        if x.1 == Call::Download {
+            let primary = row.issuance.primary().unwrap();
+            assert_eq!(row.stage, Stage::Validated);
+            assert_eq!(primary.observed_by(), x.observation());
+            assert_eq!(primary.source(), settlement.plan().target());
+            assert!(pipe::ask(fact, &[primary.digest().as_bytes()]));
+        } else {
+            pipe::commit(fact);
+        }
         ready(Ok(()))
     }
 }

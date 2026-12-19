@@ -2,7 +2,7 @@
 
 use certwright_mock::{Barrier, Event, MockServer, Outcome, Step};
 
-use super::{CREATION, Call, Exchange, Head, Run, SUBMISSION, WAIT, fixture::ORIGINAL};
+use super::{CREATION, Call, Exchange, Head, Run, SUBMISSION, WAIT, fixture::ORIGINAL, primary};
 
 // RFC 8555 §§6.4 and 7.1.1–3. Preserve escape spelling, duplicate query keys and order.
 pub(super) const DIR: &str = "/directory";
@@ -56,8 +56,13 @@ fn order(origin: &str, status: &str, conflict: bool) -> String {
     } else {
         "restart.test"
     };
+    let certificate = if status == "valid" {
+        format!(r#","certificate":"{origin}{}""#, primary::PATH)
+    } else {
+        String::new()
+    };
     format!(
-        r#"{{"status":"{status}","expires":"2030-01-01T00:00:00Z","identifiers":[{{"type":"dns","value":"{name}"}}],"authorizations":["{origin}{AUTHORIZATION}"],"finalize":"{origin}{FINALIZE}"}}"#
+        r#"{{"status":"{status}","expires":"2030-01-01T00:00:00Z","identifiers":[{{"type":"dns","value":"{name}"}}],"authorizations":["{origin}{AUTHORIZATION}"],"finalize":"{origin}{FINALIZE}"{certificate}}}"#
     )
 }
 
@@ -82,6 +87,8 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
     let kid = format!("{origin}{ACCOUNT}");
     let status = if run.pending_order() {
         "pending"
+    } else if run.primary() {
+        "valid"
     } else {
         "ready"
     };
@@ -139,6 +146,7 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
         ),
         // RFC 8555 §§7.5.1 and 8.4. Exactly two bytes, unlike either read.
         Call::Acknowledge => (CHALLENGE, "{}".to_owned(), challenge(&origin, true), 4),
+        Call::Download => (primary::PATH, String::new(), primary::pem(server), 3),
         _ => panic!("unexpected signed operation"),
     };
     // Design §16.15. Only a complete order can confirm the Location discrepancy.
@@ -154,6 +162,7 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
     let (code, media) = match x {
         SUBMISSION if run.bad_nonce() => (400, "application/problem+json"),
         CREATION => (201, "application/json"),
+        Exchange(_, Call::Download) => (200, primary::MEDIA),
         _ => (200, "application/json"),
     };
     let head = format!(
@@ -175,6 +184,13 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
 }
 
 fn response_step(response: Step, run: Run, x: Exchange, code: u16) -> Step {
+    let response = if x.1 == Call::Download {
+        response
+            .expect_header("accept", primary::MEDIA.as_bytes())
+            .unwrap()
+    } else {
+        response
+    };
     let response =
         if matches!(x.1, Call::Create | Call::Acknowledge) || (x.submission() && code == 200) {
             response.effect()

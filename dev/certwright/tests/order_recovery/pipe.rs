@@ -85,6 +85,9 @@ pub(super) fn start() -> Startup {
         Run::Retry,
         Run::Volatile,
         Run::Reapprove,
+        Run::PrimaryHead,
+        Run::PrimaryDecoded,
+        Run::PrimaryResume,
     ]
     .into_iter()
     .chain(Run::UNSENT_RETRY_CUTS)
@@ -202,6 +205,10 @@ impl Channel {
             data.as_slice() == format!("{fact:?}").as_bytes(),
             "expected {fact:?}"
         );
+    }
+
+    pub fn record(&mut self) -> Zeroizing<Vec<u8>> {
+        read(&mut self.input)
     }
 
     pub fn target(&mut self, bindings: &Bindings) -> Target {

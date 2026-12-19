@@ -1,16 +1,19 @@
 //! Match each transaction to the caller's schedule and each debit to the independent peer.
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
-use certwright::{AwsLcSigner, Certainty, Durability, FailureKind, FinalizeRetry, Method, Signer};
+use certwright::{
+    AwsLcSigner, Certainty, Durability, FailureKind, FinalizeRetry, Method, OrderStatus, Signer,
+};
 use certwright_mock::{Barrier, MockServer, TlsVersion};
 
 use super::{
-    CREATION, Call, Exchange, Expected, Fact, GRANT, Head, Run, SUBMISSION, SUCCESSOR, TRIGGER,
-    WAIT,
+    CREATION, Call, Exchange, Expected, FETCH, Fact, GRANT, Head, Run, SUBMISSION, SUCCESSOR,
+    TRIGGER, WAIT,
     fixture::Bindings,
     ledger::Ledger,
     peer,
     pipe::{self, Channel},
+    primary,
 };
 
 pub(super) struct Supervisor {
@@ -84,13 +87,13 @@ impl Supervisor {
             if run.bad_nonce()
                 || matches!(run, Run::Submit | Run::SubmitHead | Run::SubmitLocationCut)
             {
-                self.ledger.save(channel, CREATION, false);
+                self.ledger.save(channel, CREATION, OrderStatus::Ready);
                 self.send(channel, run, SUBMISSION);
                 if run.bad_nonce() && self.ledger.retry(channel, run) {
                     self.emit(channel, run, SUCCESSOR);
                 }
             } else if run.pending_order() {
-                self.ledger.save(channel, CREATION, true);
+                self.ledger.save(channel, CREATION, OrderStatus::Pending);
                 self.validate(channel, run, worker);
             }
         } else {
@@ -98,7 +101,7 @@ impl Supervisor {
         }
         if !run.interrupted() {
             channel.finish();
-        } else if run.pause().is_none() && !run.quarantine_cut() && !run.bad_nonce() {
+        } else if matches!(run, Run::Truncated | Run::Missing | Run::Conflict) {
             channel.expect(Fact::Cut);
         }
     }
@@ -143,7 +146,19 @@ impl Supervisor {
         }
         // Even settlement cannot make the prior view current before the fresh save.
         assert_eq!(self.ledger.suspended, suspended);
-        self.ledger.save(channel, read, run.pending_order());
+        self.ledger.save(channel, read, run.status());
+        if run.primary() {
+            if run == Run::PrimaryResume {
+                assert!(!self.ledger.allocate(channel, FETCH));
+                assert!(!self.ledger.prepare(channel, here(Call::Download)));
+            } else {
+                let grant = primary::Collection::open(channel, &self.ledger, read);
+                assert!(self.ledger.collection.replace(grant).is_none());
+                channel.reply(true);
+                self.send(channel, run, FETCH);
+            }
+            return;
+        }
         if run.pending_order() {
             self.validate(channel, run, worker);
         }
@@ -212,6 +227,9 @@ impl Supervisor {
             let nonce = Exchange(x.0, Call::Nonce);
             assert!(self.ledger.prepare(channel, nonce));
             self.exchange(channel, run, nonce);
+        }
+        if x.1 == Call::Download {
+            self.ledger.check_budget(channel, x);
         }
         self.emit(channel, run, x);
     }
@@ -302,10 +320,15 @@ impl Supervisor {
             _ => (Certainty::NotApplicable, None),
         };
         let bytes = (!(x == CREATION && run == Run::Truncated)).then_some(event.body_bytes);
-        self.ledger.commit(
-            channel,
-            Fact::Settle(x, effect, bytes, failure, FinalizeRetry::NoReservation),
-        );
+        let fact = Fact::Settle(x, effect, bytes, failure, FinalizeRetry::NoReservation);
+        if x.1 == Call::Download {
+            assert_eq!(run, Run::PrimaryDecoded);
+            // The worker has parsed the complete primary. Commit neither bytes nor refund.
+            channel.expect(fact);
+            primary::check_digest(channel, &self.peer);
+        } else {
+            self.ledger.commit(channel, fact);
+        }
     }
 
     fn status(&self, x: Exchange) -> Option<u16> {
@@ -512,6 +535,29 @@ impl Supervisor {
         }
     }
 
+    pub fn recover_primary(&mut self, cut: Run) {
+        // The signed submission reached the peer. Reconcile from its order, never resubmit.
+        self.run(Run::SubmitHead);
+        self.run(cut);
+        self.assert_current(Exchange(2, Call::Read));
+        assert_eq!(self.status(FETCH), Some(200));
+        assert!(self.ledger.facts.contains(&Fact::Debit(FETCH, GRANT)));
+        assert!(!self.ledger.settled(FETCH));
+        let before = self.peer.journal();
+        let collection = self.ledger.collection.as_mut().unwrap();
+        collection.forfeit(&self.ledger.bindings);
+        assert_eq!(self.peer.journal(), before);
+        self.run(Run::PrimaryResume);
+        self.assert_current(Exchange(3, Call::Read));
+        self.ledger.assert_owner(SUBMISSION);
+        assert!(
+            self.ledger
+                .facts
+                .contains(&Fact::Fenced(Exchange(3, Call::Download)))
+        );
+        assert_eq!(self.workers, 3);
+    }
+
     pub fn finish(self, expected: Expected) {
         self.finish_at(expected, None);
     }
@@ -594,6 +640,8 @@ impl Supervisor {
                 if self.ledger.facts.contains(&Fact::Quarantine(x, CREATION)) {
                     assert_eq!(x.1, Call::Read);
                     assert!(event.body_bytes > 0);
+                } else if x.1 == Call::Download && cut == Some(Run::PrimaryDecoded) {
+                    assert_eq!(event.body_bytes, primary::pem(&self.peer).len());
                 } else {
                     if x.1 == Call::Read {
                         assert!(self.ledger.facts.contains(&Fact::Headers(

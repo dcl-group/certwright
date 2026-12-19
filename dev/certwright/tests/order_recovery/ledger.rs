@@ -8,7 +8,7 @@ use std::{
 };
 
 use certwright::{
-    Digest, KeyFingerprint, ObservationId, OrderReference, PinId, ReleaseKind, Target,
+    Digest, KeyFingerprint, ObservationId, OrderReference, OrderStatus, PinId, ReleaseKind, Target,
 };
 use zeroize::Zeroizing;
 
@@ -17,6 +17,7 @@ use super::{
     fixture::{Bindings, ORIGINAL, authorization_expiry, expiry},
     journal_id, peer,
     pipe::Channel,
+    primary::Collection,
     validation::Validation,
 };
 
@@ -26,7 +27,7 @@ mod retry;
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct OrderRow {
     pub source: ObservationId,
-    pending: bool,
+    status: OrderStatus,
     revision: u64,
     order: Target,
     finalize: Target,
@@ -65,6 +66,7 @@ pub(super) struct Ledger {
     pub suspended: Option<ObservationId>,
     pub latest: Option<OrderRow>,
     pub validation: Validation,
+    pub collection: Option<Collection>,
     approved: BTreeSet<Exchange>,
     reserved: BTreeMap<Exchange, Pin>,
     owner: Option<Owner>,
@@ -82,6 +84,7 @@ impl Ledger {
             suspended: None,
             latest: None,
             validation: Validation::default(),
+            collection: None,
             approved: BTreeSet::new(),
             reserved: BTreeMap::new(),
             owner: None,
@@ -197,7 +200,7 @@ impl Ledger {
     fn check_ready(&self, channel: &mut Channel, x: Exchange) -> &OrderRow {
         self.check_pin(x);
         let view = self.latest.as_ref().unwrap();
-        assert!(!view.pending);
+        assert_eq!(view.status, OrderStatus::Ready);
         channel.check_observation(view.source);
         channel.check(&view.revision.to_be_bytes());
         channel.check(view.order.as_str().as_bytes());
@@ -266,7 +269,7 @@ impl Ledger {
             | Call::UnapprovedAck
             | Call::Acknowledge => {
                 let order = self.current().unwrap();
-                assert!(order.pending);
+                assert_eq!(order.status, OrderStatus::Pending);
                 assert_eq!(&order.order, self.approved_location().unwrap().url());
                 channel.check(order.source.attempt().as_bytes());
                 let now = UNIX_EPOCH
@@ -282,6 +285,16 @@ impl Ledger {
                         .eligible(channel, x, self.bindings.account.url());
                     allowed && (x.1 != Call::Challenge || self.approved.contains(&x))
                 }
+            }
+            Call::Download => {
+                let order = self.current().unwrap();
+                assert_eq!(order.status, OrderStatus::Valid);
+                assert_eq!(order.source, Exchange(x.0, Call::Read).observation());
+                channel.check_observation(order.source);
+                let now = UNIX_EPOCH
+                    .checked_add(Duration::from_secs(self.utc))
+                    .unwrap();
+                self.collection.as_ref().unwrap().available(channel, now)
             }
             Call::Resume | Call::Material => panic!("a local operation cannot be admitted"),
         }
@@ -338,6 +351,13 @@ impl Ledger {
         granted
     }
 
+    pub fn check_budget(&self, channel: &mut Channel, x: Exchange) {
+        channel.expect(Fact::Budget(x));
+        assert!(self.facts.contains(&Fact::Admit(x)));
+        assert!(self.eligible(channel, x));
+        channel.reply(true);
+    }
+
     pub fn debit(&mut self, channel: &mut Channel, x: Exchange) {
         let fact = Fact::Debit(x, x.grant());
         channel.expect(fact);
@@ -351,6 +371,9 @@ impl Ledger {
         }
         if matches!(x.1, Call::Acknowledge | Call::UnapprovedAck) {
             self.validation.dispatch(x);
+        }
+        if x.1 == Call::Download {
+            self.collection.as_mut().unwrap().reserve(x);
         }
         self.facts.push(fact);
     }
@@ -400,15 +423,16 @@ impl Ledger {
         // The supervisor can now cut the worker before acknowledging this commit.
     }
 
-    pub fn save(&mut self, channel: &mut Channel, x: Exchange, pending: bool) {
+    pub fn save(&mut self, channel: &mut Channel, x: Exchange, status: OrderStatus) {
         // Each fresh client publishes its first local revision. The observing attempt
         // distinguishes the new snapshot from an earlier worker's revision 1.
-        let fact = Fact::Save(x, 1, pending);
+        let fact = Fact::Save(x, 1);
         channel.expect(fact);
+        channel.check(status.as_str().as_bytes());
         assert!(self.settled(x));
         let view = OrderRow {
             source: x.observation(),
-            pending,
+            status,
             revision: 1,
             order: channel.target(&self.bindings),
             finalize: channel.target(&self.bindings),
