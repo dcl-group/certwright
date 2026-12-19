@@ -292,3 +292,35 @@ fn the_authenticated_cursor_can_continue_but_cannot_restore_more_slots() {
         assert!(page.cursor().next().is_none());
     });
 }
+
+#[test]
+fn missing_and_malformed_account_capabilities_are_distinct_local_stops() {
+    // RFC 8555 §§7.1.2 and 7.1.2.1. A listing is optional in the compatibility profile.
+    for (response, kind) in [
+        (&br#"{"status":"valid"}"#[..], FailureKind::Unsupported),
+        (
+            br#"{"status":"valid","orders":"relative"}"#,
+            FailureKind::InvalidResponse,
+        ),
+        (
+            br#"{"status":"valid","orders":{}}"#,
+            FailureKind::InvalidResponse,
+        ),
+    ] {
+        let mut steps = account_script();
+        steps.pop();
+        steps[1].bytes = response;
+        let h = isolated(steps);
+        registered(&h, |account, tag| {
+            let result =
+                drive(
+                    h.client
+                        .list_orders(&op(&h, tag, 2), account, None, &budget(3, 1, 1)),
+                )
+                .unwrap_err();
+            assert_eq!(result.kind, kind);
+            assert!(result.evidence.attempts.is_empty());
+            assert_eq!(h.log.count(Mark::Write), 1);
+        });
+    }
+}

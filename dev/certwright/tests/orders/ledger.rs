@@ -153,6 +153,29 @@ fn check_collection(plan: &Plan, expected: Option<CollectionBudget>) {
     }
 }
 
+// RFC 8555 §7.1.2.1 and design §10.4. Keep listed resources outside the issuance lineage.
+fn check_search(plan: &Plan) {
+    let source = match plan.issuance() {
+        Some(Issuance::ListOrders(page)) => {
+            assert_eq!(plan.purpose(), Purpose::ListOrders);
+            assert_eq!(page.before().next(), Some(page.url()));
+            assert_eq!(plan.target(), page.url());
+            page.before()
+        }
+        Some(Issuance::InspectOrder(hit)) => {
+            assert_eq!(plan.purpose(), Purpose::ReadOrder);
+            assert!(hit.source().candidates().contains(&hit.digest()));
+            assert_eq!(plan.target(), hit.url());
+            hit.source()
+        }
+        _ => panic!("missing investigation binding"),
+    };
+    assert_eq!(plan.listing(), Some(source.budget()));
+    assert_eq!(plan.expires_at(), Some(source.budget().expires()));
+    assert_eq!(plan.account_url(), Some(source.account().url()));
+    assert!(plan.binding().is_none() && plan.download().is_none());
+}
+
 // Design §§5.5 and 7.4. The parent owns the exact leaf and DER. Nonce children have no pin.
 fn check_plan(plan: &Plan) {
     match plan.purpose() {
@@ -164,6 +187,8 @@ fn check_plan(plan: &Plan) {
             assert!(matches!(plan.issuance(), Some(Issuance::Create(_))));
             assert!(plan.account_url().is_some() && plan.binding().is_none());
         }
+        Purpose::ListOrders => check_search(plan),
+        Purpose::ReadOrder if plan.listing().is_some() => check_search(plan),
         Purpose::ReadOrder => {
             let Some(Issuance::ReadOrder(saved)) = plan.issuance() else {
                 panic!("missing read binding")
@@ -346,6 +371,18 @@ impl Observer for Journal {
             settlement.body_charge(),
             settlement.attempt().body_bytes.unwrap_or(grant)
         );
+        if let Some(page) = response.page() {
+            assert_eq!(plan.purpose(), Purpose::ListOrders);
+            assert_eq!(plan.listing(), Some(page.cursor().budget()));
+            assert_eq!(page.observed_by(), id);
+            assert!(response.order().is_none() && response.candidate().is_none());
+        }
+        if let Some(hit) = response.candidate() {
+            assert_eq!(plan.purpose(), Purpose::ReadOrder);
+            assert_eq!(plan.target(), hit.candidate().url());
+            assert_eq!(hit.observed_by(), id);
+            assert!(response.order().is_none() && response.page().is_none());
+        }
         if let Some(primary) = response.primary() {
             assert_eq!(plan.purpose(), Purpose::Download);
             assert_eq!(primary.source(), plan.target());

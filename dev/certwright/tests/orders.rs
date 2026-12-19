@@ -19,6 +19,8 @@ mod download;
 mod finalize;
 #[path = "orders/ledger.rs"]
 mod ledger;
+#[path = "orders/listing.rs"]
+mod listing;
 #[path = "orders/peer.rs"]
 mod peer;
 #[path = "orders/pki.rs"]
