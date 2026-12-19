@@ -462,6 +462,12 @@ impl Orders {
         }
         if let Some(late) = attempt.issuance.superseded_order() {
             row.restrict(late.status());
+            if attempt.issuance.binding_conflict() == Some(BindingConflict::Provisional) {
+                // A competing profile selection suspends even the winning ready
+                // revision. Neither this read nor a delayed settlement can lift it.
+                row.suspended_through = Some(allocated);
+                row.latest = None;
+            }
         }
         if let Some(observed) = attempt.issuance.order() {
             row.commit(observed);

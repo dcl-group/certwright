@@ -98,7 +98,7 @@ pub(crate) struct IssuePlan {
     pub(crate) account: AccountReference,
     pub(crate) active: AccountGuard,
     pub(crate) guard: Option<Guard>,
-    pub(super) read_basis: Option<OrderReference>,
+    pub(super) order_basis: Option<OrderReference>,
     pub(crate) expires: Option<SystemTime>,
 }
 
@@ -128,7 +128,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let active = self.confirmed_guard(op, account)?;
         let parent = account.state.as_unconfirmed().reference();
         let directory = account.identity.directory;
-        let mut read_basis = None;
+        let mut order_basis = None;
         let (guard, expires) = match &action {
             Issuance::Create(input) => {
                 if input.names().len() > self.limits.identifiers() {
@@ -150,7 +150,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             Issuance::ReadOrder(reference) => {
                 self.check_order(parent, reference)?;
                 let (guard, previous) = self.orders.begin(reference, &active)?;
-                read_basis = Some(previous);
+                order_basis = Some(previous);
                 (Some(guard), None)
             }
             Issuance::ReadAuthorization(reference) => {
@@ -180,6 +180,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 let observation = order.observation();
                 self.check_order(parent, observation.reference())?;
                 self.orders.current(&order.0.guard)?;
+                // A late read may have added comparison fields since the ready
+                // observation without publishing another usable revision.
+                let (_, previous) = self.orders.begin(observation.reference(), &active)?;
+                order_basis = Some(previous);
                 if csr.names() != observation.reference().intent().names() {
                     return Err(FailureKind::InvalidInput);
                 }
@@ -198,7 +202,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             account: parent.clone(),
             active,
             guard,
-            read_basis,
+            order_basis,
             expires,
         });
         plan.check(self.time.clock().utc())?;

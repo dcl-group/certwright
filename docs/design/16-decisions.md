@@ -444,6 +444,14 @@ to enforce the order-wide submission fence. A terminal response can withdraw aut
 creating a new live snapshot. The application stores each reply as received. Only private comparison
 state accumulates constraints from more than one reply.
 
+Use the supplied and locally known comparison fields at the start of reads and finalization. Recheck
+positive bindings under the publication lock. A third response can arrive after a competing read
+supplied an additional bound, even though its own permission has not changed. Classify omission of
+that newly learned field as a lost publication. A second full comparison as if the field were known
+at the start could permanently quarantine consistent responses. This policy can cost one fresh read.
+A contradictory default profile also suspends the local view and the observer's ready revision.
+Reconciliation must confirm the winning selection.
+
 Replacing the winner in completion order could turn an issued order back into a processing one.
 Dropping the losing body could leave a ready order usable after confirmed failure. Serializing all
 order reads locally would still leave separate workers racing on the same record. Observers must

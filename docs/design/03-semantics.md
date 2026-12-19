@@ -113,10 +113,13 @@ adoption or mutation through that reference.
 
 A [competing read](07-orders-dns01.md#72-state-transitions) can finish with
 `FailureKind::BindingMismatch` because the local revision changed. When the complete response is
-consistent with the starting observation and its immutable fields agree with the winning read,
-report `Stage::BodyComplete`, `Certainty::NotApplicable` and no binding conflict. Place the checked
-fields in `IssuanceEvidence::superseded_order()`. Leave `order()` empty. Settlement must preserve
-the [submission restrictions](10-recovery.md#finalization-record) even if no live view was returned.
+consistent with the starting observation, with matching profile and no positive disagreement against
+the winning read, report `Stage::BodyComplete`, `Certainty::NotApplicable` and no binding conflict.
+Place the checked fields in `IssuanceEvidence::superseded_order()`. Leave `order()` empty.
+Settlement must preserve the [submission restrictions](10-recovery.md#finalization-record) even if
+no live view was returned. Two distinct server-selected profiles on concurrent first reads give a
+provisional conflict. Keep the delayed fields as well, suspend the winning view and require a
+separate read before use. A positive disagreement on an immutable target still takes precedence.
 
 On an accepted HTTP 200 head for an existing order read or a finalization, compare a single usable
 Location with the exact original order URL. A different value is an independent provisional

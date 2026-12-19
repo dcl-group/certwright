@@ -166,16 +166,24 @@ impl OrderBook {
             return Err(Change::Conflict(BindingConflict::Confirmed));
         }
         checked?;
+        // A concurrent reply can add fields without publishing a revision.
+        // Confirmed omissions against the starting basis were checked above.
+        // Keep a newly learned field for subsequent reads, without requiring
+        // an already outstanding response to echo it (design §§7.2 and 16.18).
+        let prior = row.known.details();
+        let profile_changed =
+            prior.is_some_and(|old| old.selected_profile() != details.selected_profile());
         if !account.live()
             || expected.is_some_and(|guard| !guard.matches(&self.guard(row, account)))
+            || prior.is_some_and(|old| old.compare(details).is_err())
         {
-            // The supplied reference and the baseline captured at admission were
-            // already checked. The winner may have learned more in the meantime.
+            if profile_changed {
+                // Both observations may have started before the first default
+                // was known. No permission survives conflicting selections.
+                row.current = Arc::new(());
+            }
             row.retain(details);
-            return Err(Change::Superseded);
-        }
-        if let Some(prior) = row.known.details() {
-            prior.compare(details).map_err(Change::Conflict)?;
+            return Err(Change::Superseded { profile_changed });
         }
         row.revision = row
             .revision
@@ -219,7 +227,7 @@ impl OrderBook {
 
 #[derive(Clone, Copy)]
 pub(super) enum Change {
-    Superseded,
+    Superseded { profile_changed: bool },
     Conflict(BindingConflict),
     Local(FailureKind),
 }

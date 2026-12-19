@@ -23,8 +23,8 @@ pub(super) struct Log {
     heads: BTreeSet<AttemptId>,
     settlements: BTreeSet<AttemptId>,
     reads: Vec<(OperationId, AttemptId)>,
-    results: Vec<(AttemptId, Option<FailureKind>, IssuanceEvidence)>,
-    quarantines: Vec<(AttemptId, ObservationId)>,
+    pub(super) results: Vec<(AttemptId, Option<FailureKind>, IssuanceEvidence)>,
+    pub(super) quarantines: Vec<(AttemptId, ObservationId)>,
 }
 
 impl Log {

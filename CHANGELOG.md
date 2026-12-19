@@ -266,6 +266,8 @@
 - Preserve checked order fields when another read wins publication. A terminal result blocks
   submission even if it loses the race. An earlier processing reply cannot withdraw a certificate
   first seen on a concurrent valid order.
+- Suspend a ready view on conflicting concurrent profile selections. Preserve validity bounds
+  learned during another read without quarantining an earlier omission.
 - Recheck shared search and download credit before nonce acquisition and each signature. An
   exhausted grant now stops the admitted parent before fallback or signing.
 - Charge zero bytes after an acknowledged bodyless response settles, even when the status fails

@@ -70,6 +70,14 @@ terminal state, withdraw incompatible permissions immediately. Require a fresh a
 before using a certificate known only from the losing response. Never restore the right to submit a
 CSR from an older status.
 
+A delayed read can add a validity bound to the private comparison state after another read has
+started from the winning revision. If the outstanding response omits this new field, retain it as
+superseded evidence. Do not quarantine the creation or erase the learned bound. Require the bound on
+independent reads started afterward. Two different positive values remain a confirmed conflict.
+Apply the same starting comparison to finalization. If concurrent first reads disagree on a
+[default profile](06-directory-accounts.md#61-discovery), suspend the ready view until a separate
+read confirms the recorded selection.
+
 An order can begin ready. Do not assume one authorization per name. Retain the original
 authorization URL set, each expiry and the wildcard flag. An authorization for a wildcard contains
 the base name with `wildcard: true`. For a non-wildcard accept an absent member or `wildcard: false`

@@ -18,6 +18,8 @@ mod peer;
 mod pki;
 #[path = "order_concurrency/sibling.rs"]
 mod sibling;
+#[path = "order_concurrency/staggered.rs"]
+mod staggered;
 
 use peer::{Bound, CERTIFICATE, Cut, FINALIZE, ORDER, Peer, both};
 

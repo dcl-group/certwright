@@ -53,7 +53,11 @@ Compare both published orders and `IssuanceEvidence::superseded_order()` during 
 any independently proven processing or terminal restriction to the original creation even when
 callbacks arrive out of order. An older publication or refusal cannot clear this restriction. Keep
 the attempt, its exact fields and receipt time separate from the current revision. Preserve positive
-bindings first learned from a concurrent response for comparison on the next read.
+bindings first learned from a concurrent response for comparison on the next read. Distinguish an
+observation already in flight from one admitted with those fields available. If competing profile
+selections conflict, suspend the winning revision and require a matching read allocated after
+suspension. Neither an earlier delayed commit nor a later matching observation releases an existing
+submission fence.
 
 Keep a closed-attempt history and invalidate stale permits atomically. If the role registry uses a
 separate store, leave the order blocked during any uncertain release or retry handoff. Recover the

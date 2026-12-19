@@ -90,6 +90,8 @@ impl IssuanceEvidence {
     /// Commit these facts with the attempt, without installing a new snapshot. A
     /// processing or terminal result still blocks submission (design §§7.2 and 10.1).
     /// A delayed response never supplies a live certificate or validation permission.
+    /// Differing concurrent profile selections also carry a provisional conflict.
+    /// Suspend use until a separate read reconciles the recorded selection.
     #[must_use]
     pub fn superseded_order(&self) -> Option<&super::OrderDetails> {
         self.superseded.as_deref()
@@ -111,7 +113,7 @@ impl IssuePlan {
         details: &super::OrderDetails,
     ) -> Option<BindingConflict> {
         let mut result = None;
-        for known in [self.read_basis.as_ref(), Some(supplied)]
+        for known in [self.order_basis.as_ref(), Some(supplied)]
             .into_iter()
             .flatten()
         {
@@ -231,8 +233,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             .publish(&known, plan.guard.as_ref(), &plan.active, &details, checked)
             .map_err(|change| match change {
                 Change::Conflict(conflict) => refuse(facts, conflict),
-                Change::Superseded => {
+                Change::Superseded { profile_changed } => {
                     facts.superseded = Some(Arc::clone(&details));
+                    if profile_changed {
+                        facts.conflict = Some(BindingConflict::Provisional);
+                    }
                     FailureKind::BindingMismatch
                 }
                 Change::Local(error) => error,
