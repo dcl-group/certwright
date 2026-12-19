@@ -115,7 +115,9 @@ pub(super) fn configured(
         assert_eq!(peer.debits.get(), requests);
         assert_eq!(peer.signer.signatures.load(Relaxed), peer.posts.get());
         assert_eq!(peer.server.journal().connections, requests);
-        peer.server.wait_done(requests, WAIT).unwrap();
+        if requests != 0 {
+            peer.server.wait_done(requests, WAIT).unwrap();
+        }
         let journal = peer.server.shutdown().unwrap();
         assert_eq!(journal.exhausted, 0);
         assert_eq!(

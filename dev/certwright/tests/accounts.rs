@@ -414,3 +414,35 @@ fn retirement_during_nonce_acquisition_prevents_the_admitted_update() {
         assert!(matches!(p.role(), AccountRole::Retired(_)));
     });
 }
+
+// Design `4.2 and 10.1. A previously authorized directory still needs an active pin.
+#[test]
+fn local_restoration_checks_the_directory_pin_before_the_signer() {
+    use std::net::Ipv4Addr;
+    peer::configured(&peer::limits(), Some(Purpose::Directory), 0, &[], |p| {
+        let limits = p.client.limits();
+        let routes = p
+            .routes
+            .clone()
+            .with_address(
+                Purpose::Directory,
+                p.client.scope().directory().target(),
+                Ipv4Addr::LOCALHOST.into(),
+            )
+            .unwrap();
+        let target = Target::parse(&p.url(ACCOUNT), limits).unwrap();
+        let saved = AccountReference::from_trusted(&routes, &p.claim, &target, limits).unwrap();
+        let before = p.identities();
+        let failure = p
+            .client
+            .resume_account(&p.op(), &p.signer, &saved)
+            .unwrap_err();
+        local(
+            &failure,
+            FailureKind::PolicyDenied,
+            Certainty::NotApplicable,
+        );
+        assert_eq!(p.identities(), before);
+        assert_eq!(p.server.journal().requests, 0);
+    });
+}

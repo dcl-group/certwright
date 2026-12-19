@@ -249,7 +249,7 @@ impl ProvisionalAccountLocation {
 impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// Checks a stored binding locally before discovery. The caller authenticates the record.
     ///
-    /// This synchronous preflight checks the actual signer, scoped route and deadlines.
+    /// This synchronous preflight checks directory and account routes, deadlines and the signer.
     /// It performs no admission, signing or HTTP exchange. Obtain a current directory
     /// and perform an authenticated account read before using any saved resources.
     ///
@@ -287,9 +287,16 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Err(FailureKind::BindingMismatch);
         }
-        self.routing
-            .authorize(Purpose::ReadAccount, saved.url(), &self.limits)
-            .map_err(|_| FailureKind::PolicyDenied)?;
+        // Design `4.2 and 10.1. The stored scope can have been constructed under
+        // a wider URL limit or different directory pins. Check both routes locally.
+        for (purpose, url) in [
+            (Purpose::Directory, saved.scope().directory().target()),
+            (Purpose::ReadAccount, saved.url()),
+        ] {
+            self.routing
+                .authorize(purpose, url, &self.limits)
+                .map_err(|_| FailureKind::PolicyDenied)?;
+        }
         self.time.check(&op.deadline, op.cancellation)?;
         let key = signer.public().map_err(|_| FailureKind::Signer)?;
         self.crypto()

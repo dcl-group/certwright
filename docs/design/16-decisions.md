@@ -245,12 +245,14 @@ including on success.
 ## 16.10 Account references before discovery
 
 The client already has the provider, generation, routing policy and exact directory URL. Use that
-configuration in `resume_account` to check a trusted binding, including the actual signer, before
-spending any request. Requiring a fetched directory for this local check would force a network
-operation before rejecting a stale record or changed key. The resulting `Unconfirmed` still needs
-current discovery, the active inventory role and a successful account read. Consumers of the design
-sketch omit its directory argument at local resume and pass a directory observation when assembling
-the account identity for the read.
+configuration in `resume_account` to recheck the directory and account routes, including pins and
+URL limits, before consulting the signer. `AccountReference::from_trusted` can check the account URL
+when the caller loads it. That does not establish a later client's authority over the directory.
+Requiring a fetched directory for this local check would force a network operation before rejecting
+a stale record or changed key. The resulting `Unconfirmed` still needs current discovery, the active
+inventory role and a successful account read. Consumers of the design sketch omit its directory
+argument at local resume and pass a directory observation when assembling the account identity for
+the read.
 
 An accepted account Location can survive a failed delivery as comparison evidence. Keep it separate
 from a complete, validated account binding. A generic URL-to-account conversion on this path would

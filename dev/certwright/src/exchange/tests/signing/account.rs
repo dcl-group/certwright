@@ -174,3 +174,35 @@ fn the_local_refresh_reference_checks_scope_before_the_signer_and_never_admits()
     assert!(h.log.marks.lock().unwrap().is_empty());
     assert!(!format!("{observed:?} {saved:?} {restored:?}").contains("%61"));
 }
+
+// Design §§4.3 and 10.1. The original directory may exceed a stricter local profile.
+#[test]
+fn local_restoration_checks_the_active_directory_length_before_the_signer() {
+    for delta in [0, 1] {
+        let mut h = setup(Log::default(), vec![]);
+        let limits = h.client.limits();
+        let url = Target::parse("https://ca.example/id", limits).unwrap();
+        let saved =
+            AccountReference::from_trusted(&h.client.routing, &h.claim, &url, limits).unwrap();
+        let size = h.client.scope().directory().target().as_str().len();
+        h.client.limits = limits
+            .clone()
+            .with_directory_url_bytes(size - delta)
+            .unwrap();
+        let tag = CorrelationToken::new(CORRELATION).unwrap();
+        let op = super::lifecycle::op(&h, &tag, 1);
+        let result = h.client.resume_account(&op, &h.key, &saved);
+        if delta == 0 {
+            assert!(result.unwrap().evidence.attempts.is_empty());
+            assert_eq!(h.log.public.load(SeqCst), 1);
+        } else {
+            let mismatch = result.unwrap_err();
+            assert_eq!(mismatch.kind, FailureKind::PolicyDenied);
+            assert_eq!(mismatch.stage, Stage::Local);
+            assert_eq!(mismatch.effect, Certainty::NotApplicable);
+            assert!(mismatch.evidence.attempts.is_empty());
+            assert_eq!(h.log.public.load(SeqCst), 0);
+        }
+        assert!(h.log.marks.lock().unwrap().is_empty());
+    }
+}
