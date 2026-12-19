@@ -16,6 +16,89 @@ ENV = {**os.environ, "CARGO_NET_OFFLINE": "true", "ASAN_OPTIONS": "quarantine_si
 SEED = 19012
 
 
+def framing_contexts():
+    """RFC 9110 §§8.6, 9.3 and 10.2.3, RFC 9112 §6.3 and design §§4.4–4.5."""
+    for method in (b"G", b"H"):
+        for size in (65535, 65536, 65537):
+            yield method + b"200\0L" + str(size).encode() + b"\0W17"
+        for status in (b"200", b"204", b"304", b"429", b"503"):
+            tag = method + status + b"\0"
+            for fields in (
+                b"",
+                b"L 007\t",
+                b"T\tChUnKeD ",
+                b"L18446744073709551616",
+                b"L2\0L02",
+                b"L2\0L3",
+                b"L1\0Tchunked",
+                b"Tchunked\0L1",
+            ):
+                yield tag + b"W17\0" + fields
+            if status in (b"429", b"503"):
+                for fields in (
+                    b"L0, 00",
+                    b"L18446744073709551616,018446744073709551616",
+                    b"L1, 01, 2",
+                    b"L1,",
+                    b"L+2",
+                    b"RDate\0L1\0L2",
+                    b"Tchunked\0Tchunked",
+                    b"Tgzip, chunked",
+                    b"Aclose, UpGrAdE",
+                ):
+                    yield tag + b"W17\0" + fields
+                for advice in (
+                    b"",
+                    b"W0",
+                    b"W-1",
+                    b"W7\0W7",
+                    b"W18446744073709551616",
+                    b"DThu, 17 Dec 2026 23:59:50 GMT\0WFri, 18 Dec 2026 00:01:00 GMT",
+                ):
+                    yield tag + b"L1,1\0" + advice
+
+
+def index_contexts():
+    """RFC 8288 §3, RFC 8555 §7.1 and design §4.2, including both precedence orders."""
+    matched = b"</directory>; rel=index"
+    other = b"</other>; rel=index"
+    unsafe = b'<%2e/path>; rel="index help"'
+    anchor = b'</directory>; rel="index help"; anchor="/a%2fb"'
+    mixed = b'</directory>; rel="up INDEX alternate"'
+    yield from (
+        b"\0",
+        matched,
+        other,
+        unsafe,
+        mixed,
+        b'<../directory>; rel="InDeX"; anchor="/certificates/7"',
+        b"<https://ca.example:443/directory>; rel=index",
+        b"<https://other.example/directory>; rel=index",
+        b"<>; rel=index",
+        b'</directory>; rel=index; anchor="/other"',
+        b'</directory>; rel=index; anchor="/a%2fb"',
+        b'</directory>; rel=index; anchor="#part"',
+        b'</directory>; rel="index help terms-of-service"',
+        b'</directory>; rel="next INDEX help terms-of-service"',
+        matched + b"\0<../directory>; rel=index",
+        matched + b"\0<x>; rel=index; rel=up",
+        matched + b'\0<x>; rel="index',
+    )
+    for first, last in (
+        (other, matched),
+        (other, mixed),
+        (matched, unsafe),
+        (other, unsafe),
+        (mixed, unsafe),
+        (matched, anchor),
+        (mixed, anchor),
+    ):
+        yield first + b"\0<8>; rel=next\0" + last
+        yield last + b"\0<8>; rel=next\0" + first
+    for count in (31, 32, 33):
+        yield b",".join([matched] * count)
+
+
 def seeds():
     """Combine the independent HTTP cases with synthetic structural boundaries."""
     http = json.loads((VECTORS / "http.json").read_bytes())
@@ -63,6 +146,8 @@ def seeds():
             b"L\xff",
         ],
     }
+    batches["framing"].extend(framing_contexts())
+    batches["link"].extend(index_contexts())
     for n in (511, 512, 513, 8191, 8192, 8193):
         batches["url"].append(base.ljust(n, b"a"))
     for n in (65535, 65536, 65537):

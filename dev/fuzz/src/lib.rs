@@ -1,4 +1,4 @@
-//! Offline fuzz properties using the same public APIs as an application.
+//! Offline fuzz properties using the public client and its production HTTP field parsers.
 //!
 //! The single-threaded harness measures Rust allocations after input construction. It also
 //! measures the interval from body delivery through validation separately. The process and
@@ -15,11 +15,55 @@ use std::{
 
 use certwright::{
     AdapterError, AdapterResult, BodyBytes, BodyLimits, Certainty, Client, Clock, CorrelationToken,
-    DirectorySnapshot, DirectoryUrl, Dispatched, FramingPolicy, JournalId, Limits, NeverCancel,
-    OperationContext, OperationId, Outcome, ProductVersion, ProviderId, Purpose, Receipt, Received,
-    RetryStatus, RoutingPolicy, Scope, Target, Transport, TransportIdentity, VolatileObserver,
+    DirectorySnapshot, DirectoryUrl, Dispatched, FailureKind, FramingPolicy, JournalId, Limits,
+    Method, NeverCancel, OperationContext, OperationId, Outcome, ProductVersion, ProviderId,
+    Purpose, Receipt, Received, RoutingPolicy, Scope, Target, Transport, TransportIdentity,
+    VolatileObserver,
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
+
+// Keep the client's module hierarchy and visibility intact. Only the parsers are compiled here.
+// The public client dependency still owns every exchange. There is no request constructor here.
+#[path = "../../certwright/src"]
+mod parser {
+    #[allow(
+        dead_code,
+        unused_imports,
+        reason = "The protocol module also contains JSON parsers and accessors used only by the client"
+    )]
+    pub(super) mod protocol;
+    pub(super) mod transport {
+        mod fields;
+        pub(crate) use fields::{ResponseFields, RetryEvidence, RetryField};
+
+        use crate::{Method, framing::Frame};
+        use fields::{Framing, Refusal};
+
+        pub(crate) fn classify(fields: &ResponseFields, method: Method, status: u16) -> Frame {
+            match fields.framing(method, status) {
+                Ok(Framing::Bodyless) => Frame::Bodyless,
+                Ok(Framing::Stream) => Frame::Stream,
+                Ok(Framing::Fixed(n)) => Frame::Fixed(n),
+                Ok(Framing::Oversize) => Frame::Oversize,
+                Err(Refusal::Local) => Frame::Local,
+                Err(Refusal::DiscardFields) => Frame::Discard,
+            }
+        }
+    }
+}
+
+use parser::{protocol, transport};
+// The client's own parser unit tests use its crate-root names.
+#[cfg(test)]
+use protocol::{
+    ContentCoding, DateStatus, DirectoryData, IndexStatus, LinkStatus, LocationStatus, MediaType,
+    Relation, ResponseInfo, RetryAdvice, RetrySource, RetryStatus,
+};
+
+mod framing;
+mod links;
+pub use framing::framing;
+pub use links::link;
 
 #[global_allocator]
 static HEAP: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
@@ -34,6 +78,13 @@ const SECOND: Duration = Duration::from_secs(1);
 
 fn allocated() -> usize {
     HEAP.stats().bytes_allocated
+}
+
+fn measured<T>(parse: impl FnOnce() -> T) -> T {
+    let start = allocated();
+    let result = parse();
+    assert!(allocated().checked_sub(start).unwrap() <= PARSE);
+    result
 }
 
 fn limits() -> Limits {
@@ -95,6 +146,7 @@ impl<'a> Transport for Input<'a> {
     ) -> impl Future<Output = AdapterResult<Received<Self::Body>>> + Send {
         assert_eq!(self.counts.calls.fetch_add(1, Relaxed), 0);
         assert_eq!(request.purpose(), Purpose::Directory);
+        assert_eq!(request.method(), Method::Get);
         ready(request.respond(
             self.policy.scope().directory().target(),
             self.status,
@@ -110,6 +162,11 @@ impl<'a> Transport for Input<'a> {
     ) -> impl Future<Output = AdapterResult<BodyBytes>> + Send {
         assert_eq!(self.counts.reads.fetch_add(1, Relaxed), 0);
         assert!(grant.max_bytes() <= 65_536);
+        assert!(
+            grant
+                .declared_length()
+                .is_none_or(|n| n <= grant.max_bytes())
+        );
         if body.len() > grant.max_bytes() {
             return ready(Err(AdapterError::InvalidResponse));
         }
@@ -126,6 +183,16 @@ struct Sample {
     parse_bytes: usize,
     #[cfg(test)]
     total_bytes: usize,
+}
+
+impl Sample {
+    fn receipt(&self) -> Option<&Receipt> {
+        let evidence = match &self.outcome {
+            Ok(value) => &value.evidence,
+            Err(failure) => &*failure.evidence,
+        };
+        evidence.decisive_attempt().unwrap().metadata.as_ref()
+    }
 }
 
 fn sample(status: u16, fields: &[Field<'_>], data: &[u8]) -> Sample {
@@ -181,6 +248,11 @@ fn sample(status: u16, fields: &[Field<'_>], data: &[u8]) -> Sample {
     let attempt = evidence.decisive_attempt().unwrap();
     assert_eq!(attempt.effect, Certainty::NotApplicable);
     assert!(attempt.dispatched() && attempt.handed_off() && attempt.settled);
+    assert_eq!(attempt.headers_recorded, attempt.metadata.is_some());
+    assert_eq!(
+        attempt.status,
+        attempt.metadata.as_ref().map(Receipt::status)
+    );
     let reads = counts.reads.load(Relaxed);
     if reads != 0 {
         assert!(attempt.headers_recorded && matches!(attempt.metadata, Some(Receipt::Headers(_))));
@@ -274,37 +346,14 @@ fn with_fields(mut fields: Vec<Field<'_>>) -> Sample {
     sample(200, &fields, DIRECTORY)
 }
 
-/// Exercise field multiplicity, anchors and bounded Link lists.
-///
-/// # Panics
-///
-/// Reports a fuzz failure if an unsafe target survives validation or the link count exceeds the cap.
-pub fn link(input: &[u8]) {
-    let response = with_fields(parts(input).map(|p| ("Link", p)).collect());
-    if let Ok(observed) = response.outcome {
-        let attempt = observed.evidence.decisive_attempt().unwrap();
-        let Some(Receipt::Headers(receipt)) = &attempt.metadata else {
-            panic!("missing head")
-        };
-        let links = receipt.info().links();
-        assert!(links.len() <= 32);
-        for link in links {
-            assert!(link.target().len() <= 8192);
-            assert!(
-                Target::parse(link.target(), &limits())
-                    .unwrap()
-                    .same_origin(receipt.target())
-            );
-        }
-    }
-}
-
 /// Interpret a Date followed by zero or more Retry-After fields.
 ///
 /// # Panics
 ///
 /// Reports a fuzz failure if field multiplicity or receipt time disagrees with the resolved delay.
 pub fn retry(input: &[u8]) {
+    use certwright::RetryStatus;
+
     let mut tokens = parts(input);
     let date = tokens.next().unwrap();
     let mut fields = vec![("Date", date)];
@@ -327,51 +376,6 @@ pub fn retry(input: &[u8]) {
             }
             _ => assert_eq!(advice.status(), RetryStatus::Ambiguous),
         }
-    }
-}
-
-/// Check the framing adapter independently of the bundled decoder's normalization.
-///
-/// # Panics
-///
-/// Reports a fuzz failure if a visible framing violation admits a body or produces a successful response.
-pub fn framing(input: &[u8]) {
-    let mut lengths = 0_usize;
-    let mut codings = 0_usize;
-    let mut forbidden = false;
-    let fields = parts(input)
-        .filter_map(|part| {
-            let (&kind, value) = part.split_first()?;
-            let name = match kind {
-                b'L' => {
-                    lengths += 1;
-                    "Content-Length"
-                }
-                b'T' => {
-                    codings += 1;
-                    "Transfer-Encoding"
-                }
-                b'C' => "Content-Encoding",
-                b'A' => "Connection",
-                b'U' => {
-                    forbidden = true;
-                    "Upgrade"
-                }
-                b'R' => {
-                    forbidden = true;
-                    "Trailer"
-                }
-                _ => "Other",
-            };
-            Some((name, value))
-        })
-        .collect();
-    let result = with_fields(fields);
-    if forbidden || lengths > 1 || codings > 1 || (lengths != 0 && codings != 0) {
-        assert!(result.outcome.is_err() && result.reads == 0);
-    }
-    if result.outcome.is_ok() {
-        assert_eq!(result.reads, 1);
     }
 }
 

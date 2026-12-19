@@ -15,7 +15,12 @@ resolver = "3"
 
 [dependencies]
 certwright = { path = "../certwright", version = "=0.1.0", default-features = false }
+# The private field adapter compiles the client's protocol module with its existing features.
+iri-string = { version = "=0.7.16", default-features = false, features = ["alloc"] }
+jiff = { version = "=1.1.1", default-features = false }
 libfuzzer-sys = { version = "=0.4.13", default-features = false, features = ["link_libfuzzer"] }
+serde = { version = "=1.0.230", default-features = false, features = ["alloc"] }
+serde_json = { version = "=1.0.157", default-features = false, features = ["alloc"] }
 stats_alloc = { version = "=0.1.10", default-features = false }
 
 [lints.rust]

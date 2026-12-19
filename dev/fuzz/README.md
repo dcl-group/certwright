@@ -3,6 +3,13 @@
 This unpublished workspace has its own lockfile and license policy. Its normal client dependency
 uses no optional features. No test starts a socket, resolves a name or loads credentials.
 
+The [harness](src/lib.rs) also compiles the client's
+[protocol module](../certwright/src/protocol.rs) and
+[decoded field checks](../certwright/src/transport/fields.rs) by path. This lets two targets vary
+the response context without exposing a request constructor or a client feature. Keep the four
+parser dependencies aligned with the [workspace](../Cargo.toml). The ordinary Rust tests exercise
+the same input handlers as libFuzzer and also run the included modules' own tests.
+
 Use Python 3.12 or newer, cargo-deny 0.20.2, cargo-fuzz 0.13.2, Clang and a nightly Rust toolchain
 that supports AddressSanitizer. From [dev](../Cargo.toml), install and fetch dependencies once.
 
@@ -28,11 +35,21 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 
 - `url` checks exact spelling, reference resolution and parse/resolve agreement.
 - `json` gives the same bytes to the directory and error paths through a single-use client.
-- `link` supplies a sequence of field occurrences delimited by NUL.
+- [`link`](src/links.rs) supplies NUL-delimited Link occurrences. Empty input omits the field. The
+  public directory GET and a separate resource inspection use the same effective URL. In the
+  resource case the configured directory is at `/directory`. Check exact index spelling, anchor
+  context, diagnostic precedence and separation of human and resource relations. Adding a matching
+  index must preserve independent resource links unless it exceeds a limit.
 - `retry` supplies Date followed by zero or more Retry-After occurrences with the same delimiter.
-- `framing` exercises the client's decoded field boundary. Each NUL-delimited part begins with a
-  field selector defined in the [harness](src/lib.rs). This target cannot recover information
-  already normalized by an HTTP decoder. Raw socket cases require the loopback tests.
+- [`framing`](src/framing.rs) accepts an optional NUL-terminated tag. Use `G` for GET or `H` for
+  HEAD followed by `200`, `204`, `304`, `429` or `503`. Untagged inputs still select GET 200. Each
+  remaining NUL-delimited occurrence starts with a selector for Content-Length (`L`),
+  Transfer-Encoding (`T`), Content-Encoding (`C`), Connection (`A`), Upgrade (`U`), Trailer (`R`),
+  Retry-After (`W`) or Date (`D`). Other selectors supply an ignored field. For example,
+  `H503\0W17\0L2\0L02` describes a local refusal with 17 seconds of advice. Changing the last field
+  to `L3` requires discarding the advice. The selected method reaches the framing parser. The public
+  exchange remains a GET at the selected status and checks the actual receipt and body reads. The
+  harness sees only decoded fields. Raw socket cases require the loopback tests.
 
 The [runner](run.py) derives seeds from [wire fixtures](../../docs/vectors/README.md) and synthetic
 boundaries. It prints compiler and tool versions, seed and the SHA-256 digest of each initial
@@ -41,10 +58,10 @@ revision, target, time, execution count, digest and peak RSS with the result.
 
 The single-threaded parser checks count cumulative Rust allocations after test setup, including
 positive growth by reallocation. Enforce 16 MiB per exchange and 8 MiB from body delivery through
-validation, settlement and publication, or for URL checks. These conservative intervals include
-client bookkeeping. They exclude corpus construction, libFuzzer and the surrounding process. Wire
-and object limits apply independently. libFuzzer sets separate ceilings of 1,024 MiB process RSS, 64
-MiB per allocation and two seconds per input.
+validation, settlement and publication, per direct field inspection or for URL checks. These
+intervals include client bookkeeping. They exclude corpus construction, libFuzzer and the
+surrounding process. Wire and object limits apply independently. libFuzzer sets separate ceilings of
+1,024 MiB process RSS, 64 MiB per allocation and two seconds per input.
 
 A failing run leaves its corpus, log and any reproducer inside the printed directory under
 `target/`. Minimize there, reproduce without instrumentation and add a synthetic regression in the
