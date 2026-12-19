@@ -183,7 +183,7 @@ impl Ledger {
         )
     }
 
-    pub(crate) fn confirm(&mut self, channel: &mut Channel, x: Exchange, bytes: usize) {
+    pub(crate) fn confirm(&mut self, channel: &mut Channel, x: Exchange, bytes: usize, run: Run) {
         let owner = self.owner.as_mut().unwrap();
         assert_eq!((owner.exchange, owner.phase), (x, Phase::InFlight));
         let fact = Fact::Settle(
@@ -196,12 +196,17 @@ impl Ledger {
         channel.expect(fact);
         owner.phase = Phase::Confirmed;
         self.facts.push(fact);
+        if run == Run::RetrySettlementCut {
+            return;
+        }
         channel.reply(true);
         channel.expect(Fact::Release(x, ReleaseKind::Settled));
         self.release(x, ReleaseKind::Settled);
         assert_eq!(self.owner.as_ref().unwrap().phase, Phase::Confirmed);
         assert!(self.reserved.is_empty());
-        channel.reply(true);
+        if run != Run::RetryReleaseCut {
+            channel.reply(true);
+        }
     }
 
     // Shared by the actual close_finalization_retry callback and the post-crash sweep.
@@ -246,7 +251,13 @@ impl Ledger {
         {
             assert!(!self.close_retry(SUBMISSION));
             if self.debits().any(|x| x == SUCCESSOR) {
-                self.assert_owner(SUCCESSOR);
+                // A committed confirmation permits release, never another submission.
+                // A 200 head alone leaves both the charge and the pin unresolved.
+                if self.settled(SUCCESSOR) {
+                    self.release(SUCCESSOR, ReleaseKind::Settled);
+                } else {
+                    self.assert_owner(SUCCESSOR);
+                }
                 return;
             }
             // An admitted successor has its own permit. Fence it before releasing its pin.
@@ -317,7 +328,11 @@ impl Ledger {
                 Some(SUCCESSOR),
             ),
             Run::TransferCut => (SUCCESSOR, Phase::Admitted, Some(SUCCESSOR)),
-            Run::DispatchCut | Run::RetryEffect => (SUCCESSOR, Phase::InFlight, Some(SUCCESSOR)),
+            Run::DispatchCut | Run::RetryEffect | Run::RetryHeadCut => {
+                (SUCCESSOR, Phase::InFlight, Some(SUCCESSOR))
+            }
+            Run::RetrySettlementCut => (SUCCESSOR, Phase::Confirmed, Some(SUCCESSOR)),
+            Run::RetryReleaseCut => (SUCCESSOR, Phase::Confirmed, None),
             _ => panic!("unexpected retry interruption"),
         };
         assert_eq!((owner.exchange, owner.phase), (exchange, phase));
@@ -330,12 +345,18 @@ impl Ledger {
             self.settled(SUBMISSION),
             !matches!(cut, Run::RejectionCut | Run::BeforeSettlement)
         );
-        assert!(!self.settled(SUCCESSOR));
+        assert_eq!(self.settled(SUCCESSOR), cut.confirmed_retry());
+        assert_eq!(
+            self.facts
+                .contains(&Fact::Release(SUCCESSOR, ReleaseKind::Settled)),
+            cut == Run::RetryReleaseCut
+        );
     }
 
     pub(crate) fn assert_reconciled(&self, cut: Run) {
         let before = matches!(cut, Run::RejectionCut | Run::BeforeSettlement);
-        let dispatched = matches!(cut, Run::DispatchCut | Run::RetryEffect);
+        let dispatched =
+            matches!(cut, Run::DispatchCut | Run::RetryEffect) || Run::REPLY_CUTS.contains(&cut);
         let transferred = dispatched || cut == Run::TransferCut;
         let fenced = matches!(cut, Run::AllocationCut | Run::PinCut | Run::TransferCut);
         let has = |fact| self.facts.contains(&fact);
@@ -349,6 +370,17 @@ impl Ledger {
         assert_eq!(has(Fact::Admit(SUCCESSOR)), transferred);
         assert_eq!(has(Fact::Fenced(SUCCESSOR)), fenced);
         assert_eq!(has(Fact::Release(SUCCESSOR, ReleaseKind::Fenced)), fenced);
-        assert!(!has(Fact::Release(SUCCESSOR, ReleaseKind::Settled)));
+        assert_eq!(
+            has(Fact::Release(SUCCESSOR, ReleaseKind::Settled)),
+            cut.confirmed_retry()
+        );
+        if cut.confirmed_retry() {
+            let owner = self.owner.as_ref().unwrap();
+            assert_eq!((owner.exchange, owner.phase), (SUCCESSOR, Phase::Confirmed));
+            assert!(owner.csr.as_slice() == ORIGINAL.der());
+            assert!(self.reserved.is_empty() && self.settled(SUCCESSOR));
+        } else if dispatched {
+            self.assert_owner(SUCCESSOR);
+        }
     }
 }

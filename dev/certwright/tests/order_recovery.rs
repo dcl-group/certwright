@@ -192,6 +192,9 @@ enum Run {
     TransferCut,
     DispatchCut,
     RetryEffect,
+    RetryHeadCut,
+    RetrySettlementCut,
+    RetryReleaseCut,
     Retry,
     Volatile,
     Reapprove,
@@ -213,8 +216,19 @@ impl Run {
         Self::TransferCut,
     ];
 
+    const REPLY_CUTS: [Self; 3] = [
+        Self::RetryHeadCut,
+        Self::RetrySettlementCut,
+        Self::RetryReleaseCut,
+    ];
+
+    fn confirmed_retry(self) -> bool {
+        matches!(self, Self::RetrySettlementCut | Self::RetryReleaseCut)
+    }
+
     fn bad_nonce(self) -> bool {
         Self::UNSENT_RETRY_CUTS.contains(&self)
+            || Self::REPLY_CUTS.contains(&self)
             || matches!(
                 self,
                 Self::DispatchCut | Self::RetryEffect | Self::Retry | Self::Volatile
@@ -256,6 +270,7 @@ impl Run {
             Self::PrimaryHead => Some((Call::Download, Barrier::AfterHead)),
             Self::Submit => Some((Call::Submit, Barrier::AfterEffect)),
             Self::RetryEffect => Some((Call::Retry, Barrier::AfterEffect)),
+            Self::RetryHeadCut => Some((Call::Retry, Barrier::AfterHead)),
             Self::SubmitHead | Self::SubmitLocationCut => Some((Call::Submit, Barrier::AfterHead)),
             Self::Acknowledge => Some((Call::Acknowledge, Barrier::AfterEffect)),
             Self::AcknowledgeHead | Self::AcknowledgeParentCut => {
@@ -563,6 +578,36 @@ fn a_dispatched_bad_nonce_successor_keeps_its_own_fence_after_worker_loss() {
                     effects: if delivered { 2 } else { 1 },
                     refused: 8,
                     unsettled: &[Call::Retry],
+                },
+                Some(cut),
+            );
+        }
+    }
+}
+
+#[test]
+fn losing_the_successor_reply_preserves_the_committed_outcome_and_pin_state() {
+    for version in VERSIONS {
+        for cut in Run::REPLY_CUTS {
+            let mut host = Supervisor::new(version);
+            host.recover_retry(cut);
+            host.finish_at(
+                Expected {
+                    order_calls: &[
+                        Call::Create,
+                        Call::Submit,
+                        Call::Retry,
+                        Call::Read,
+                        Call::Read,
+                    ],
+                    requests: 14,
+                    effects: 2,
+                    refused: 8,
+                    unsettled: if cut == Run::RetryHeadCut {
+                        &[Call::Retry]
+                    } else {
+                        &[]
+                    },
                 },
                 Some(cut),
             );

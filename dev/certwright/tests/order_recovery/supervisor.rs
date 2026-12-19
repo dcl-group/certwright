@@ -260,8 +260,9 @@ impl Supervisor {
         let head = run.head(x.1);
         // Keep the worker blocked inside observe until pipe::run kills and joins it.
         // Older AfterHead cases still wait for the worker to enter the body adapter.
-        let lose_reply =
-            pause.is_some() && matches!(head, Head::OrderConflict | Head::ParentConflict);
+        let lose_reply = pause.is_some()
+            && (matches!(head, Head::OrderConflict | Head::ParentConflict)
+                || run == Run::RetryHeadCut);
         if pause != Some((x.1, Barrier::AfterEffect)) {
             let status = match x {
                 CREATION => 201,
@@ -301,7 +302,7 @@ impl Supervisor {
             return;
         }
         if x == SUCCESSOR || x.1 == Call::Approved {
-            self.ledger.confirm(channel, x, event.body_bytes);
+            self.ledger.confirm(channel, x, event.body_bytes, run);
             return;
         }
         let (effect, failure) = match (x.1, run) {
@@ -494,19 +495,17 @@ impl Supervisor {
         self.run(cut);
         self.ledger.assert_cut(cut);
         assert_eq!(self.status(SUBMISSION), Some(400));
-        assert_eq!(self.status(SUCCESSOR), None);
-        let dispatched = matches!(cut, Run::DispatchCut | Run::RetryEffect);
+        let observed = Run::REPLY_CUTS.contains(&cut);
+        assert_eq!(self.status(SUCCESSOR), observed.then_some(200));
+        let delivered = observed || cut == Run::RetryEffect;
+        let dispatched = delivered || cut == Run::DispatchCut;
         let wire = self.peer.journal();
         assert_eq!(
             (wire.requests, wire.effects),
-            if cut == Run::RetryEffect {
-                (6, 2)
-            } else {
-                (5, 1)
-            }
+            if delivered { (6, 2) } else { (5, 1) }
         );
         assert_eq!(self.ledger.debits().count(), if dispatched { 6 } else { 5 });
-        if dispatched {
+        if dispatched && !observed {
             self.check_recovery_floor();
         }
         // A new ready view, the old ID and competitors with either leaf cannot recover
@@ -525,9 +524,9 @@ impl Supervisor {
         assert!(self.ledger.settled(SUBMISSION));
         if dispatched {
             self.run(Run::Reread);
-            self.ledger.assert_owner(SUCCESSOR);
+            self.ledger.assert_reconciled(cut);
             assert!(self.ledger.facts.contains(&Fact::Debit(SUCCESSOR, GRANT)));
-            assert_eq!(self.workers, 5);
+            assert_eq!(self.workers, if observed { 3 } else { 5 });
         } else {
             self.run(Run::Reapprove);
             assert_eq!(self.workers, 3);

@@ -91,6 +91,7 @@ pub(super) fn start() -> Startup {
     ]
     .into_iter()
     .chain(Run::UNSENT_RETRY_CUTS)
+    .chain(Run::REPLY_CUTS)
     .find(|r| *r as u8 == scenario)
     .unwrap();
     let startup = Startup {
