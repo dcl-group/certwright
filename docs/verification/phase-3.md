@@ -1,0 +1,123 @@
+# Phase 3 verification
+
+## Scope
+
+The [unsigned connector](phase-2.md) now carries signed POSTs through the same admission and
+observation boundary. The executor is private. The public additions include key and DNS identity,
+provider attachment, PKCS #10 preflight, the registry protocol, role evidence and nonce diagnostics.
+Discovery remains the only public network operation. Account consent, account recovery, orders,
+finalization and issuance each require their own integration evidence.
+
+This is a development record. The integrated pre-review workspace at
+`bc0d01f45465e5f2e7b2eec1309cc69115d2417f` includes the independent signed peer and package checks.
+The case descriptions below explain the acceptance assertions. Final build, package and platform
+evidence must identify the revision tested. No external CA or real account participates.
+
+### Initial measurements
+
+The pre-review commit above passed 426 all-feature workspace checks on Rust 1.99.0 on macOS arm64,
+including 47 in the mock. The two private loopback tests and the optional check with OpenSSL 4.1.1
+ran in separate temporary projects on both Rust 1.99.0 and 1.100.1 during integration. Those local
+runs predate the final package verification.
+
+The same client at `e09920777c070a971a740f0263fdcf40f8eed364` rejected 95 invalid consumer examples
+on each compiler. A positive control first compiled against the extracted client. This supplementary
+local check used temporary inputs outside the repository. The compile-fail examples in the source
+are independently repeatable.
+
+## Reproduction
+
+Run [the workspace checks](../../TESTING.md#local-checks-and-ci), including both archive consumers.
+From `dev/` the following commands separate the principal checks for this phase.
+
+```sh
+cargo test --frozen -p certwright --no-default-features --lib jose::
+cargo test --frozen -p certwright --no-default-features --lib nonce::
+cargo test --frozen -p certwright --no-default-features --lib registry::
+cargo test --frozen -p certwright --all-features --lib exchange::tests::signing::
+cargo test --frozen -p certwright --features aws-lc-rs --test crypto --test names --test csr --test registry
+cargo test --frozen -p certwright-mock --test signed
+python3 -I -B scripts/test_signed_peer.py 1.99.0
+python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
+```
+
+Repeat the Cargo commands with `+1.99.0` and `+1.100.1` after `cargo`. Use a host with both loopback
+families and the [pinned toolchain and native build requirements](../../TESTING.md). For the
+additional OpenSSL comparison use the
+[fresh request procedure](../../TESTING.md#fresh-certificate-requests).
+
+## Key identity and signatures
+
+- [Public key checks](../../dev/certwright/tests/crypto.rs) compare JWK and canonical SPKI forms. A
+  JWK thumbprint and a key inventory fingerprint have different types and digest inputs.
+  [Provider tests](../../dev/certwright/tests/crypto/aws_lc.rs) cover the bundled implementation.
+  The credential supplier is responsible for the original HMAC key length and provisioning.
+- [JOSE checks](../../dev/certwright/src/jose/tests.rs) compare the exact protected target,
+  exclusive key reference, signing input and unpadded flattened output. They cover a zero-byte
+  POST-as-GET, literal braces, fixed-width ES256, an inner HS256 binding and the complete request
+  ceiling. The [offline checker](../vectors/check.mjs) verifies seven fixed signed requests
+  independently. Randomized signatures need to verify over the original segments.
+- [DNS inputs](../../dev/certwright/tests/names.rs) cover ASCII case, wildcard separation, the
+  service-owner length and A-label round trips. [CSR tests](../../dev/certwright/tests/csr.rs) cover
+  exact DER, original SET ordering, the DNS union across common names and subjectAltName, algorithm
+  parameters and the public key. An organization field can coexist with matching DNS names. A
+  [fresh consumer](../../dev/scripts/csr_interop.rs) compares DER, SPKI and independent hashes for
+  15 OpenSSL requests per run. OpenSSL checks the CSR signature. The client checks signature syntax
+  and key compatibility. The caller retains responsibility for proof of possession.
+- [Key inventory tests](../../dev/certwright/src/registry/tests.rs) cover competing claims, repeated
+  calls, stale witnesses, permanent role history, closure before reservation and cross-store
+  binding. The [schedule model](../../dev/certwright/src/registry/tests/model.rs) checks 7,776
+  five-step schedules. The isolated registry does not import historical keys, coordinate across
+  processes or restore lost state. A finalization test still needs the actual order and checked CSR.
+
+## Replay and admission
+
+The [pool checks](../../dev/certwright/src/nonce/tests.rs) cover per-partition and client capacity,
+exclusive checkout, expiry, out-of-order completion, concurrent use, drop and revision changes.
+[Signed exchange cases](../../dev/certwright/src/exchange/tests/signing/cases.rs) exercise a
+one-slot client. The admitted parent occupies no slot while a nonce child runs. A HEAD followed by a
+fallback GET spends two independent credits. A caller with only two credits cannot dispatch the
+parent. For [GET errors](../../dev/certwright/src/exchange/tests/signing/acquisition.rs), test
+65,536 and 65,537 bytes with fixed and streamed lengths. An error never refills the pool.
+
+Only a complete HTTP 400 badNonce with a durably acknowledged rejection and a fresh response nonce
+can qualify for an automatic retry. Keep that value exclusive through settlement and pin release.
+Check a full live pool separately from a missing or repeated replacement. Test the six-POST ceiling
+independently of the caller budget. A concurrent confirmation, retirement or purge between rejection
+and the next reservation leaves one signature and no additional POST. The rejected attempt settles,
+and the refused successor has a separate fence. Replacing and then restoring the same endpoint URL
+invalidates the old revision. Refreshing an identical map preserves eligible cached values.
+
+## Independent loopback peer
+
+The [server verification tests](../../dev/mock/tests/signed.rs) use a separate TLS consumer and
+pre-signed synthetic requests. The [signed test runner](../../dev/scripts/test_signed_peer.py) also
+drives the client's private executor through the bundled HTTPS adapter. It adds a test module to a
+temporary workspace. No production module or client package dependency changes. The test observer
+simulates successful durable acknowledgments in memory. The two crates share the native cryptography
+provider. The mock owns its decoder, expected public point, grant ledger and exact payload
+comparisons.
+
+For each TLS version the [wire test](../../dev/certwright/tests/support/signed_peer.rs) checks the
+following counts. Discovery is included. The initial HEAD returns 405 and an approved GET
+returns 204. The server verifies both signatures in a bound request before any effect.
+
+| Scenario                                                 | HTTP requests | Synthetic effects | Expected observation                                                                      |
+| -------------------------------------------------------- | ------------: | ----------------: | ----------------------------------------------------------------------------------------- |
+| Durable retry through the second registration POST       |             5 |                 1 | Definitive refusal, fresh pin, fresh admission, new outer signature and identical payload |
+| Same scenario through two additional account-bound POSTs |             8 |                 3 | Cold account partition followed by checkout of a successful response nonce                |
+| Volatile refusal                                         |             4 |                 0 | Acknowledged refusal ends the operation                                                   |
+| Disconnect after accepting the first POST                |             4 |                 1 | Unknown outcome, zero response bytes on the final connection, no automatic retry          |
+
+The first two rows are checkpoints in one scenario. The synthetic resources are sufficient for wire
+verification only. The script does not implement ACME account policy or issue a certificate.
+
+## Worker loss
+
+The [signed interruption test](../../dev/certwright/src/exchange/tests/signing/recovery.rs) uses a
+file-backed event prefix and an in-memory wire script. Kill the worker at each of 12 boundaries,
+verify the exact prefix, then reopen in a separate process. The store rejects a previously allocated
+intent before a new reservation, signature or dispatch. This covers refusal to repeat uncertain
+work. It does not resolve a remote outcome, simulate power loss or implement an authenticated
+durable registry. The [nine discovery scenarios](phase-2.md#worker-loss) remain separate and keep
+their TLS peer alive across worker loss.
