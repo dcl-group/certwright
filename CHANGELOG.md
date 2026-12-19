@@ -226,3 +226,5 @@
   credential binding errors distinct.
 - Reject an incompatible connector policy or framing capability before signer access during local
   resume. A live runtime is needed only for network operations.
+- Compare a restored provisional account location with a confirmed inventory URL before asking the
+  signer for its public key. An inconsistency quarantines the claim locally.

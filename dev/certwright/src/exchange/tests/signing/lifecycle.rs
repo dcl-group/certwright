@@ -39,7 +39,12 @@ pub(super) fn op<'h>(
 fn refresh_can_withdraw_contact_authority_on_either_side_of_the_debit() {
     // Two consumers share one provider. Finish a separate authorized read while a
     // previously signed update is inside its journal transaction.
-    for cut in [StopAt::BeforeRecord, StopAt::AfterRecord] {
+    for (cut, conflict) in [
+        (StopAt::BeforeRecord, false),
+        (StopAt::AfterRecord, false),
+        (StopAt::BeforeRecord, true),
+        (StopAt::AfterRecord, true),
+    ] {
         let limits = Limits::new(SECOND, OPERATION).unwrap();
         let url = Target::parse(KID, &limits).unwrap();
         let h = setup(
@@ -47,6 +52,8 @@ fn refresh_can_withdraw_contact_authority_on_either_side_of_the_debit() {
                 external_role: Some(Ok(AccountRole::Active(url.clone()))),
                 concurrency: Some(2),
                 pause_dispatch: Some((Purpose::UpdateContacts, cut)),
+                // Lose the acknowledgment of the second account read, after its nonce.
+                failure: conflict.then_some((Head, 4)),
                 ..Log::default()
             },
             vec![
@@ -58,6 +65,11 @@ fn refresh_can_withdraw_contact_authority_on_either_side_of_the_debit() {
                 Reply::head(200, Some("Ag")),
                 Reply {
                     bytes: br#"{"status":"deactivated"}"#,
+                    extra: if conflict {
+                        &[("Location", b"/different")]
+                    } else {
+                        &[]
+                    },
                     ..Reply::success("Ag", None)
                 },
             ],
@@ -87,11 +99,25 @@ fn refresh_can_withdraw_contact_authority_on_either_side_of_the_debit() {
         assert_eq!(h.log.count(Sign), 2);
         let charged = cut == StopAt::AfterRecord;
         assert_eq!(h.log.count(Debit), 2 + usize::from(charged));
-        let inactive = drive(h.client.read_account(&op(&h, &correlation, 4), &readable))
-            .unwrap()
-            .value;
-        assert_eq!(*inactive.status(), AccountStatus::Deactivated);
-        assert!(active.usable().is_none() && inactive.usable().is_none());
+        let refresh = drive(h.client.read_account(&op(&h, &correlation, 4), &readable));
+        if conflict {
+            let failure = refresh.unwrap_err();
+            assert_eq!(failure.kind, FailureKind::Observer);
+            assert_eq!(failure.stage, Stage::Headers);
+            assert!(
+                !failure
+                    .evidence
+                    .decisive_attempt()
+                    .unwrap()
+                    .headers_recorded
+            );
+            assert_eq!(h.log.count(Body), 1);
+        } else {
+            let inactive = refresh.unwrap().value;
+            assert_eq!(*inactive.status(), AccountStatus::Deactivated);
+            assert!(inactive.usable().is_none());
+        }
+        assert!(active.usable().is_none());
         h.log.control.release();
         let stopped = drive(update).unwrap_err();
         assert_eq!(stopped.kind, FailureKind::BindingMismatch);
@@ -299,4 +325,45 @@ fn restored_locations_constrain_the_first_lookup_head() {
         assert!(denied.evidence.attempts.is_empty());
         assert_eq!(h.log.count(Write), 1);
     }
+}
+
+// Design §§6.2 and 10.1. Inconsistent protected evidence needs no key or remote check.
+#[test]
+fn an_inventory_disagreement_with_a_restored_location_precedes_key_access() {
+    use crate::{AttemptId, ProvisionalAccountLocation};
+
+    let limits = Limits::new(SECOND, OPERATION).unwrap();
+    let url = Target::parse(KID, &limits).unwrap();
+    let h = setup(
+        Log {
+            external_role: Some(Ok(AccountRole::Active(url))),
+            ..Log::default()
+        },
+        vec![],
+    );
+    let value = ProvisionalAccountLocation::restore(
+        &h.client.routing,
+        &h.claim,
+        OperationId::new([71; 16]).unwrap(),
+        super::journal_id(),
+        AttemptId::new([72; 16]).unwrap(),
+        "https://ca.example/different",
+        &limits,
+    )
+    .unwrap();
+    let tag = CorrelationToken::new(CORRELATION).unwrap();
+    for step in [1, 2] {
+        let identity = AccountIdentity::new(&h.directory, &h.key, &h.registry, &h.claim);
+        let identity = if step == 1 {
+            identity.with_provisional(&value)
+        } else {
+            identity
+        };
+        let failure = drive(h.client.lookup_account(&op(&h, &tag, step), &identity)).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::BindingMismatch);
+        assert!(failure.evidence.attempts.is_empty());
+    }
+    assert_eq!(h.log.public.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(h.log.count(Sign), 0);
+    assert_eq!(h.log.count(Debit), 0);
 }

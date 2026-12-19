@@ -89,6 +89,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         self.approved()?;
         let original = self.account().await?;
         let r = &self.request;
+        // A disagreement between the active inventory and an earlier protected
+        // observation needs no key access. Keep the comparison across an interrupted lookup.
+        if r.account_guard.is_some()
+            && let Some(url) = &original
+        {
+            self.client.accounts.remember(r.claim, url)?;
+        }
         let crypto = self.client.crypto();
         let key = r.signer.public().map_err(|_| FailureKind::Signer)?;
         crypto
@@ -97,13 +104,6 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         let fingerprint = key.fingerprint(crypto).map_err(|_| FailureKind::Crypto)?;
         if fingerprint != r.claim.fingerprint() {
             return Err(FailureKind::KeyConflict);
-        }
-        // Include the authoritative comparison on a fresh client. Never wait
-        // for the response body to withdraw views after a checked conflict.
-        if r.account_guard.is_some()
-            && let Some(url) = &original
-        {
-            self.client.accounts.remember(r.claim, url)?;
         }
         let partition = match r.access {
             Access::Account { .. } => Partition::Account(r.claim.clone()),
