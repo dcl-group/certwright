@@ -44,6 +44,10 @@ def order_inputs(inputs):
         reply = {**order, "status": status}
         if status == "valid":
             reply["certificate"] = f"{origin}/certificate/%31"
+            # Design §10.1. The ledger hashes the exact approved URL independently.
+            (inputs / "target-digest").write_bytes(
+                hashlib.sha256(reply["certificate"].encode("ascii")).digest()
+            )
         (inputs / f"order-{status}").write_bytes(compact(reply))
 
     # RFC 8555 §§7.1.4–7.1.6 and 8.4. The wildcard's literal token has 25 symbols.
@@ -152,7 +156,7 @@ def prepare(root, packages):
     modules = consumer / "src/provider_consumer"
     modules.mkdir(parents=True)
     shutil.copyfile(SOURCE, consumer / "src/main.rs")
-    for module in ("account.rs", "issuance.rs", "replies.rs"):
+    for module in ("account.rs", "checkpoints.rs", "issuance.rs", "replies.rs"):
         shutil.copyfile(SOURCE.with_suffix("") / module, modules / module)
     issuance_inputs(modules / "inputs")
     header = verify.consumer_header(NAME, packages[verify.CLIENT])

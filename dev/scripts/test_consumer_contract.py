@@ -192,6 +192,68 @@ fn certificate_record(bytes: &[u8], version: RecordVersion, parent: &OrderRecord
     let _: (&Target, RecordId, &[&str]) = (record.url(), record.issuance(), record.formats());
     record.encode()
 }
+
+// Design §10.1. Project the observation that actually supplied each child reference.
+fn validation_history(account: &AccountRecord, order: &OrderObservation,
+                      auth: &AuthorizationSnapshot, challenge: &ChallengeRef,
+                      versions: [RecordVersion; 3], routes: &RoutingPolicy, limits: &Limits)
+    -> Result<ChallengeRecord, ResumeError> {
+    let [o, a, c] = versions;
+    let parent = OrderRecord::from_observation(o, account, order, routes, limits)?;
+    let saved = AuthorizationRecord::from_snapshot(a, &parent, auth, routes, limits)?;
+    ChallengeRecord::from_reference(c, &saved, challenge, routes, limits)
+}
+fn primary_history(parent: &OrderRecord, certificate: &CertificateRef, issuance: RecordId,
+                   primary: &Primary, versions: [RecordVersion; 3],
+                   routes: &RoutingPolicy, limits: &Limits, crypto: &impl Crypto)
+    -> Result<(PrimaryArtifact<'static>, PrimaryReceipt), ResumeError> {
+    let [c, artifact, body] = versions;
+    let saved = CertificateRecord::from_reference(c, parent, certificate, issuance, routes, limits)?;
+    PrimaryArtifact::from_primary(artifact, &saved, body, primary, crypto)
+}
+// Design §10.4. The protected URL and original grant come from the caller's search ledger.
+fn recovered_search<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
+    client: &Client<T, O, C, K>, op: &OperationContext<'_>, account: &Account<'_, S, G>,
+    parent: &AccountRecord, version: RecordVersion, page: &OrderPage, budget: &ListingBudget,
+    url: &Target, routes: &RoutingPolicy,
+) -> Result<(), ResumeError> {
+    let (limits, crypto) = (client.limits(), client.crypto());
+    let bytes = ListCursorRecord::new(version, parent, page, routes, limits)?.encode()?;
+    let saved = ListCursorRecord::decode(bytes.as_bytes(), version, parent, budget, routes, limits, crypto)?;
+    let cursor: &ListCursor = saved.cursor();
+    let _: (&[Digest], &[Digest]) = (cursor.pages(), cursor.candidates());
+    if cursor.next().is_some() && cursor.pages_left() > 0 {
+        send::<Outcome<OrderPage>>(client.list_orders(op, account, Some(cursor), budget));
+    }
+    let hit: ListedCandidate = saved.candidate(url, routes, limits, crypto)?;
+    send::<Outcome<CandidateEvidence>>(client.inspect_order(op, account, &hit, budget));
+    Ok(())
+}
+// Design §§8.3 and 10.1. Debit and dispatch rows are separate inputs to the same check.
+fn collection_history(version: RecordVersion, parent: &CertificateRecord, rows: &CollectionSnapshot<'_>,
+                      at: std::time::SystemTime, routes: &RoutingPolicy, limits: &Limits, crypto: &impl Crypto)
+    -> Result<CollectionRecord, ResumeError> {
+    let _: (&[CollectionDispatch<'_>], &[CollectionDebit]) = (rows.attempts, rows.debits);
+    for debit in rows.debits {
+        let _: Option<usize> = match debit.charge {
+            CollectionCharge::Reserved => None,
+            CollectionCharge::Forfeited => Some(debit.reserved),
+            CollectionCharge::Settled(bytes) => Some(bytes),
+            _ => return Err(ResumeError::Unsupported),
+        };
+    }
+    let bytes = CollectionRecord::new(version, parent, rows, at, routes, limits, crypto)?.encode()?;
+    let saved = CollectionRecord::decode(bytes.as_bytes(), version, parent, rows, routes, limits, crypto)?;
+    let _: (&CollectionBudget, RecordVersion, Option<Digest>) = (saved.budget(), saved.ledger(), saved.target());
+    let _: (u32, u32, usize, usize) =
+        (saved.attempts_used(), saved.outstanding(), saved.spent_bytes(), saved.reserved_bytes());
+    if let Some(history) = saved.primary() {
+        let _: &RecoveredPrimary = history;
+        let _: &PrimaryArtifact<'static> = history.artifact();
+        for der in history.certificates() { let _: &[u8] = der; }
+    }
+    Ok(saved)
+}
 """
 
 
@@ -910,6 +972,167 @@ def record_examples():
     )
 
 
+def checkpoint_examples():
+    """Design §§8.3, 10.1 and 10.4. History cannot issue a permit or promote a candidate."""
+    for kind in ("ListCursorRecord", "CollectionRecord", "RecoveredPrimary"):
+        yield Case(f"fn forge() -> {kind} {{ {kind} {{}} }}", None, "private fields")
+    for kind in (
+        "ListCursorRecord",
+        "CollectionRecord",
+        "RecoveredPrimary",
+        "CollectionDispatch<'_>",
+        "CollectionDebit",
+        "CollectionSnapshot<'_>",
+        "PrimaryArtifact<'_>",
+        "PrimaryReceipt",
+    ):
+        yield no_display(kind)
+        yield from no_serde(kind)
+    for kind in ("CollectionDispatch", "CollectionSnapshot", "PrimaryArtifact"):
+        yield Case(
+            f"fn escape(v: {kind}<'_>) -> {kind}<'static> {{ v }}",
+            None,
+            "lifetime may not live long enough",
+        )
+    yield exhaustive_match("CollectionCharge", ("Reserved", "Forfeited", "Settled(_)"))
+    yield exhaustive_match("Formats", ("PemChain", "LocalPebble"))
+
+    # Even with a checked resource, an account record or a local preflight cannot sign.
+    for state in ("AccountRecord", "Unconfirmed"):
+        for inputs, call in (
+            ("c: &ListCursor, b: &ListingBudget", "list_orders(op, a, Some(c), b)"),
+            ("v: &ListedCandidate, b: &ListingBudget", "inspect_order(op, a, v, b)"),
+            (
+                "v: &CertificateRef, b: &CollectionBudget",
+                "download(op, a, v, &Formats::PemChain, b)",
+            ),
+        ):
+            yield Case(
+                OPERATION_SIGNATURE + f"a: &Account<'_, S, G, {state}>, {inputs}) "
+                f"{{ drop(client.{call}); }}",
+                "E0308",
+                f"expected `&Account<'_, _, _>`, found `&Account<'_, S, G, {state}>`",
+            )
+
+    # Read a checked cursor with a confirmed account. A digest alone cannot recover a URL.
+    yield wrong_argument(
+        "&ListCursorRecord",
+        "&ListCursor",
+        "list_orders(op, a, Some(v), b)",
+        ", b: &ListingBudget",
+    )
+    yield wrong_argument(
+        "&ListCursorRecord", "&ListingBudget", "list_orders(op, a, None, v)"
+    )
+    for given in ("&ListCursorRecord", "&ListCursor", "&Digest"):
+        yield wrong_argument(
+            given,
+            "&ListedCandidate",
+            "inspect_order(op, a, v, b)",
+            ", b: &ListingBudget",
+        )
+    yield Case(
+        "fn invalid(saved: &ListCursorRecord, hash: &Digest, routes: &RoutingPolicy, "
+        "limits: &Limits, crypto: &impl Crypto) { let _ = saved.candidate(hash, routes, limits, crypto); }",
+        "E0308",
+        "expected `&Target`, found `&Digest`",
+    )
+    for given in ("&CollectionRecord", "&CollectionSnapshot<'_>"):
+        yield wrong_argument(
+            given,
+            "&CollectionBudget",
+            "download(op, a, cert, &Formats::PemChain, v)",
+            ", cert: &CertificateRef",
+        )
+    for given in (
+        "&CollectionRecord",
+        "&RecoveredPrimary",
+        "&PrimaryArtifact<'_>",
+        "&PrimaryReceipt",
+    ):
+        yield wrong_argument(
+            given,
+            "&CertificateRef",
+            "download(op, a, v, &Formats::PemChain, b)",
+            ", b: &CollectionBudget",
+        )
+    yield Case(
+        "fn invalid(req: DispatchRequest<'_>, charge: CollectionCharge) { req.record(charge); }",
+        "E0308",
+        "expected `usize`, found `CollectionCharge`",
+    )
+    yield Case(
+        "fn invalid(snapshot: &mut CollectionSnapshot<'_>) { snapshot.attempts = snapshot.debits; }",
+        "E0308",
+        "expected `&[CollectionDispatch<'_>]`, found `&[CollectionDebit]`",
+    )
+    yield Case(
+        "fn invalid(saved: &CollectionRecord) -> Option<&Primary> { saved.primary() }",
+        "E0308",
+        "expected `Option<&Primary>`, found `Option<&RecoveredPrimary>`",
+    )
+    yield Case(
+        "fn implicit(v: &RecoveredPrimary) -> &[u8] { v }",
+        "E0308",
+        "expected `&[u8]`, found `&RecoveredPrimary`",
+    )
+
+    # Existing records or a listed order with matching names cannot supply a new observation.
+    for bridge, parent, given, expected in (
+        (
+            "OrderRecord::from_observation",
+            "AccountRecord",
+            "CandidateEvidence",
+            "OrderObservation",
+        ),
+        (
+            "AuthorizationRecord::from_snapshot",
+            "OrderRecord",
+            "AuthorizationRecord",
+            "AuthorizationSnapshot",
+        ),
+        (
+            "ChallengeRecord::from_reference",
+            "AuthorizationRecord",
+            "ChallengeRecord",
+            "ChallengeRef",
+        ),
+    ):
+        yield Case(
+            f"fn invalid(id: RecordVersion, parent: &{parent}, v: &{given}, "
+            "routes: &RoutingPolicy, limits: &Limits) "
+            f"{{ let _ = {bridge}(id, parent, v, routes, limits); }}",
+            "E0308",
+            f"expected `&{expected}`, found `&{given}`",
+        )
+    yield Case(
+        "fn invalid(id: RecordVersion, parent: &OrderRecord, v: &CertificateRecord, "
+        "issuance: RecordId, routes: &RoutingPolicy, limits: &Limits) "
+        "{ let _ = CertificateRecord::from_reference(id, parent, v, issuance, routes, limits); }",
+        "E0308",
+        "expected `&CertificateRef`, found `&CertificateRecord`",
+    )
+    yield Case(
+        "fn invalid(id: RecordVersion, cert: &CertificateRecord, body: RecordVersion, "
+        "v: &RecoveredPrimary, crypto: &impl Crypto) "
+        "{ let _ = PrimaryArtifact::from_primary(id, cert, body, v, crypto); }",
+        "E0308",
+        "expected `&Primary`, found `&RecoveredPrimary`",
+    )
+    for given, expected in (
+        ("ListCursorRecord", "OrderReference"),
+        ("CollectionRecord", "CertificateRef"),
+        ("RecoveredPrimary", "Primary"),
+        ("RecoveredPrimary", "CertificateRef"),
+        ("CollectionDebit", "DispatchReceipt"),
+    ):
+        yield Case(
+            f"fn invalid(v: {given}) -> {expected} {{ v.into() }}",
+            "E0277",
+            f"certwright::{expected}: From<certwright::{given}>",
+        )
+
+
 def packaged_client(root, toolchain, env):
     """Build the archive under its own lock and return rustc's dependency flags."""
     cargo = ["cargo", f"+{toolchain}"]
@@ -1030,12 +1253,13 @@ def main():
     accounts = list(account_examples())
     issuance = list(issuance_examples())
     records = list(record_examples())
-    examples = legacy + accounts + issuance + records
+    checkpoints = list(checkpoint_examples())
+    examples = legacy + accounts + issuance + records + checkpoints
     sources = {"".join(case.source.split()) for case in examples}
-    counts = (len(legacy), len(accounts), len(issuance), len(records))
-    if counts != (95, 75, 139, 27) or len(sources) != len(examples):
+    counts = (len(legacy), len(accounts), len(issuance), len(records), len(checkpoints))
+    if counts != (95, 75, 139, 27, 64) or len(sources) != len(examples):
         raise SystemExit(
-            "Expected 95 original, 75 account, 139 issuance and 27 record cases, all distinct"
+            "Expected 95 original, 75 account, 139 issuance, 27 record and 64 checkpoint cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:
         root = Path(work).resolve()

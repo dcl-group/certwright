@@ -6,13 +6,14 @@ use std::{
 };
 
 use certwright::{
-    Account, AccountKey, AuthorizationSnapshot, AuthorizationStatus, AwsLcSigner, Certainty,
-    ChallengeStatus, CheckedCsr, CollectionBudget, Digest, DirectorySnapshot, Dns01Material,
-    DnsApproval, DnsNames, FailureKind, Formats, IsolatedRegistry, KeyFingerprint, ListingBudget,
-    MediaType, OperationId, OrderInput, OrderOrigin, OrderSnapshot, OrderStatus, Purpose, RecordId,
+    Account, AccountKey, AccountRecord, AuthorizationSnapshot, AuthorizationStatus, AwsLcSigner,
+    Certainty, ChallengeStatus, CheckedCsr, CollectionBudget, Digest, DirectorySnapshot,
+    Dns01Material, DnsApproval, DnsNames, FailureKind, Formats, IsolatedRegistry, KeyFingerprint,
+    ListingBudget, MediaType, OperationId, OrderInput, OrderOrigin, OrderRecord, OrderSnapshot,
+    OrderStatus, Purpose, RecordId,
 };
 
-use super::{Caller, accepted, denied, replies};
+use super::{Caller, accepted, accepted_observation, checkpoints, denied, replies};
 
 type Active<'a> = Account<'a, AwsLcSigner, IsolatedRegistry>;
 
@@ -74,6 +75,7 @@ async fn authorize(
     account: &Active<'_>,
     key: &AccountKey,
     order: &OrderSnapshot,
+    parent: &OrderRecord,
 ) -> Result<(), Box<dyn Error>> {
     let client = &caller.client;
     let [apex, wildcard] = order.authorizations() else {
@@ -147,7 +149,7 @@ async fn authorize(
     assert!(confirmed.challenge().is_none());
     // Keep the protected publication through both reads. No separate TXT copy is needed.
     assert_eq!(published.challenge().url(), validated.reference().url());
-    Ok(())
+    checkpoints::validation(caller, parent, &pending, validated.reference(), &confirmed)
 }
 
 // RFC 2986 §4, RFC 5758 §3.2 and RFC 3279 §2.2.3. Syntax-only negative control:
@@ -225,6 +227,7 @@ async fn download(
     caller: &Caller,
     account: &Active<'_>,
     order: &OrderSnapshot,
+    parent: &OrderRecord,
 ) -> Result<(), Box<dyn Error>> {
     let client = &caller.client;
     let certificate = order.certificate().ok_or("missing certificate reference")?;
@@ -237,19 +240,16 @@ async fn download(
     )?;
     assert_eq!(budget.path_limit(), 1);
     assert_eq!(budget.byte_limit(), replies::CHAIN.len());
-    let primary = accepted(
+    let saved = checkpoints::certificate(caller, parent, certificate, budget.issuance())?;
+    let op = caller.op(35)?;
+    let observed = accepted_observation(
         client
-            .download(
-                &caller.op(35)?,
-                account,
-                certificate,
-                &Formats::PemChain,
-                &budget,
-            )
+            .download(&op, account, certificate, &Formats::PemChain, &budget)
             .await,
         Purpose::Download,
         Certainty::NotApplicable,
     )?;
+    let primary = &observed.value;
     assert_eq!(primary.budget(), &budget);
     assert_eq!(primary.source(), certificate.url());
     assert_eq!(primary.order().url(), order.reference().url());
@@ -263,14 +263,15 @@ async fn download(
     let leaf = include_bytes!("inputs/issued").as_slice();
     let issuer = include_bytes!("inputs/issuer").as_slice();
     assert!(primary.leaf_der() == leaf && primary.certificates().eq([leaf, issuer]));
-    // A copy of the grant cannot reopen a completed collection.
+    let history = checkpoints::collection(caller, &saved, budget, &op, &observed)?;
+    // Even the rechecked grant cannot reopen a completed collection.
     let repeat = client
         .download(
             &caller.op(36)?,
             account,
             certificate,
             &Formats::PemChain,
-            primary.budget(),
+            history.budget(),
         )
         .await;
     assert!(
@@ -284,6 +285,7 @@ async fn download(
 async fn investigate(
     caller: &Caller,
     account: &Active<'_>,
+    parent: &AccountRecord,
     names: &DnsNames,
 ) -> Result<(), Box<dyn Error>> {
     let client = &caller.client;
@@ -294,20 +296,14 @@ async fn investigate(
         2,
         client.limits(),
     )?;
-    let page = accepted(
+    let page = accepted_observation(
         client
             .list_orders(&caller.op(37)?, account, None, &budget)
             .await,
         Purpose::ListOrders,
         Certainty::NotApplicable,
     )?;
-    let [candidate] = page.candidates() else {
-        return Err("unexpected candidate count".into());
-    };
-    let cursor = page.cursor();
-    assert!(cursor.next().is_none() && !cursor.incomplete());
-    assert_eq!((cursor.pages_left(), cursor.candidates_left()), (0, 0));
-    assert_eq!(cursor.candidates(), &[candidate.digest()]);
+    let candidate = checkpoints::candidate(caller, parent, &budget, page)?;
     // Even the same search and intent cannot authorize an inflated HTTP grant.
     let inflated = ListingBudget::new(
         budget.search(),
@@ -320,12 +316,12 @@ async fn investigate(
         client.limits(),
     )?;
     assert!(matches!(
-        client.inspect_order(&caller.op(38)?, account, candidate, &inflated).await,
+        client.inspect_order(&caller.op(38)?, account, &candidate, &inflated).await,
         Err(f) if f.kind == FailureKind::BindingMismatch && f.evidence.attempts.is_empty()
     ));
     let observed = accepted(
         client
-            .inspect_order(&caller.op(39)?, account, candidate, &budget)
+            .inspect_order(&caller.op(39)?, account, &candidate, &budget)
             .await,
         Purpose::ReadOrder,
         Certainty::NotApplicable,
@@ -334,7 +330,12 @@ async fn investigate(
     assert_eq!(observed.identifiers(), names);
     assert_eq!(observed.details().status(), &OrderStatus::Ready);
     let repeat = client
-        .inspect_order(&caller.op(40)?, account, candidate, cursor.budget())
+        .inspect_order(
+            &caller.op(40)?,
+            account,
+            &candidate,
+            candidate.source().budget(),
+        )
         .await;
     assert!(
         matches!(repeat, Err(f) if f.kind == FailureKind::BudgetExhausted
@@ -346,6 +347,7 @@ async fn investigate(
 pub(super) async fn exercise(
     caller: &Caller,
     account: &Active<'_>,
+    parent: &AccountRecord,
     directory: &DirectorySnapshot,
     key: &AccountKey,
 ) -> Result<(), Box<dyn Error>> {
@@ -368,7 +370,8 @@ pub(super) async fn exercise(
         return Err("unexpected order location or profile".into());
     }
     assert!(pending.ready().is_none() && pending.certificate().is_none());
-    authorize(caller, account, key, &pending).await?;
+    let initial = checkpoints::order(caller, parent, pending.observation())?;
+    authorize(caller, account, key, &pending, &initial).await?;
     let ready = accepted(
         client
             .read_order(&caller.op(31)?, account, pending.reference())
@@ -383,6 +386,9 @@ pub(super) async fn exercise(
     );
     assert_eq!(ready.status(), &OrderStatus::Ready);
     let issued = finalize(caller, account, key, &ready).await?;
-    download(caller, account, &issued).await?;
-    investigate(caller, account, &names).await
+    let valid = checkpoints::order(caller, parent, issued.observation())?;
+    assert_eq!(valid.version().id(), initial.version().id());
+    assert!(valid.version().revision() > initial.version().revision());
+    download(caller, account, &issued, &valid).await?;
+    investigate(caller, account, parent, &names).await
 }

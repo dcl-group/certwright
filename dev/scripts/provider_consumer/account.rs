@@ -17,12 +17,14 @@ use certwright::{
     AwsLcCrypto, AwsLcSigner, BodyBytes, BodyLimits, Certainty, Client, Clock, ContactUpdate,
     Contacts, CorrelationToken, Deferral, DirectorySnapshot, Dispatched, EabHandle,
     ExternalAssociation, FailureKind, FramingPolicy, IsolatedRegistry, JournalId, KeyFingerprint,
-    Limits, Method, NeverCancel, OperationContext, OperationId, Outcome, PendingAccount,
+    Limits, Method, NeverCancel, Observed, OperationContext, OperationId, Outcome, PendingAccount,
     ProductVersion, Purpose, Received, RecordId, RecordVersion, Registration, Registry, RegistryId,
     ReleaseKind, ResumeError, RoutingPolicy, Scope, Signer, Target, TermsConsent, Transport,
     TransportIdentity, Unconfirmed, VolatileObserver,
 };
 
+#[path = "checkpoints.rs"]
+mod checkpoints;
 #[path = "issuance.rs"]
 mod issuance;
 #[path = "replies.rs"]
@@ -41,6 +43,7 @@ const LOCATION: &str = "https://127.0.0.1/acct/%41";
 const EXISTING: &[u8] = br#"{"status":"valid","orders":"https://127.0.0.1/list"}"#;
 const UPDATED: &[u8] = br#"{"status":"valid","orders":"https://127.0.0.1/list",
     "contact":["mailto:ops@example.org"]}"#;
+const ACCOUNT_RECORD: [u8; 16] = [5; 16];
 
 struct Peer {
     routing: RoutingPolicy,
@@ -148,6 +151,14 @@ fn accepted<T>(
     purpose: Purpose,
     effect: Certainty,
 ) -> Result<T, Box<dyn Error>> {
+    Ok(accepted_observation(outcome, purpose, effect)?.value)
+}
+
+fn accepted_observation<T>(
+    outcome: Outcome<T>,
+    purpose: Purpose,
+    effect: Certainty,
+) -> Result<Observed<T>, Box<dyn Error>> {
     let observed = outcome?;
     let evidence = &observed.evidence;
     let attempt = evidence
@@ -188,7 +199,7 @@ fn accepted<T>(
             .iter()
             .all(|a| a.handed_off() && a.headers_recorded && a.settled)
     );
-    Ok(observed.value)
+    Ok(observed)
 }
 
 fn denied<T>(outcome: Outcome<T>, kind: FailureKind) {
@@ -354,7 +365,7 @@ impl Caller {
         let role = self.inventory.account_role(scope, &self.claim).await?;
         let trusted =
             AccountReference::from_trusted(routing, &self.claim, role.active_target()?, limits)?;
-        let id = RecordId::new([5; 16])?;
+        let id = RecordId::new(ACCOUNT_RECORD)?;
         let version = RecordVersion::new(id, 1);
         let bytes = snapshot.record(version, routing, limits)?.encode()?;
         assert!(matches!(
@@ -449,7 +460,12 @@ pub(super) async fn exercise(
 
     assert_eq!(calls.load(Ordering::Relaxed), 7);
     let current = Account::new(&identity, updated.usable().ok_or("missing active account")?);
-    issuance::exercise(&caller, &current, &directory, signer.public()?).await?;
+    let parent = updated.record(
+        RecordVersion::new(RecordId::new(ACCOUNT_RECORD)?, 2),
+        &caller.routing,
+        client.limits(),
+    )?;
+    issuance::exercise(&caller, &current, &parent, &directory, signer.public()?).await?;
 
     inventory.retire(scope, claim)?;
     denied(
