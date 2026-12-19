@@ -4,13 +4,36 @@ use std::future::ready;
 
 use crate::{
     AccountClaim, AccountRole, AdapterResult, Admission, AdmissionRequest, Allocation,
-    AllocationRequest, AttemptId, AttemptOrigin, CloseRequest, Dispatch, DispatchRequest,
-    Durability, ExclusionWitness, JournalId, Observation, ObservationKind, Observer, PinBinding,
-    PinReservation, Registry, RegistryError, RegistryId, RegistryResult, ReleaseProof, Scope,
-    Settlement, UnsentProof,
+    AllocationRequest, AttemptId, AttemptOrigin, BudgetStatus, CloseRequest, Dispatch,
+    DispatchRequest, Durability, ExclusionWitness, JournalId, ListingBudget, Method, Observation,
+    ObservationKind, Observer, PinBinding, PinReservation, Plan, Registry, RegistryError,
+    RegistryId, RegistryResult, ReleaseProof, Scope, Settlement, UnsentProof,
 };
 
 use super::{Inventory, Journal, Mark, journal_id};
+
+// A single search across several operations. The independent read cannot
+// spend credit. Only committed dispatches, including nonce children, count.
+#[derive(Default)]
+pub(super) struct Search {
+    pub(super) grant: Option<ListingBudget>,
+    pub(super) inquiries: Vec<AttemptId>,
+    pub(super) debits: Vec<AttemptId>,
+}
+
+impl Search {
+    fn status(&self, plan: &Plan) -> BudgetStatus {
+        let Some(grant) = self.grant else {
+            return BudgetStatus::Denied;
+        };
+        assert_eq!(plan.listing(), Some(&grant));
+        if u32::try_from(self.debits.len()).unwrap() < grant.attempt_limit() {
+            BudgetStatus::Available
+        } else {
+            BudgetStatus::Exhausted
+        }
+    }
+}
 
 impl Observer for Journal {
     // These deterministic scripts model an isolated successful host transaction.
@@ -27,6 +50,16 @@ impl Observer for Journal {
         } else {
             Durability::Durable
         }
+    }
+
+    fn check_budget(
+        &self,
+        plan: &Plan,
+    ) -> impl Future<Output = AdapterResult<BudgetStatus>> + Send {
+        assert_eq!(plan.method(), Method::Post);
+        let mut search = self.0.search.lock().unwrap();
+        search.inquiries.push(plan.attempt());
+        ready(Ok(search.status(plan)))
     }
 
     fn allocate(
@@ -104,7 +137,18 @@ impl Observer for Journal {
         {
             grant = allowance;
         }
-        let decision = request.record(grant);
+        let decision = if request.plan().listing().is_some() {
+            let mut search = self.0.search.lock().unwrap();
+            assert_eq!(search.status(request.plan()), BudgetStatus::Available);
+            let id = request.plan().attempt();
+            let decision = request.record(grant);
+            if matches!(decision, Dispatch::Recorded(_)) {
+                search.debits.push(id);
+            }
+            decision
+        } else {
+            request.record(grant)
+        };
         if matches!(decision, Dispatch::Recorded(_)) {
             self.0.note(Mark::Debit)?;
             if pause && self.0.pause_dispatch == Some((purpose, super::StopAt::AfterRecord)) {

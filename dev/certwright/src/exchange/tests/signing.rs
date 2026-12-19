@@ -83,6 +83,7 @@ struct Log {
     signed_starts: AtomicUsize,
     start_check: Mutex<Option<super::ClockAction>>,
     response_budget: Option<(usize, usize)>,
+    search: Mutex<journal::Search>,
     decoded: AtomicUsize,
     mutation: Option<Certainty>,
     effects: Mutex<Vec<Certainty>>,

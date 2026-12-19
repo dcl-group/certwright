@@ -324,3 +324,97 @@ fn missing_and_malformed_account_capabilities_are_distinct_local_stops() {
         });
     }
 }
+
+// RFC 8555 §§6.3, 6.5 and 7.1.2.1, design §§4.1 and 10.4. The first
+// page costs a HEAD and POST. The rejected read spends the third credit.
+// Only the fourth can fund a newly signed read with the replacement nonce.
+#[test]
+fn a_bad_nonce_successor_rechecks_the_shared_search_before_signing() {
+    use super::{Log, setup};
+    use crate::{Certainty, Receipt, Rejection, Stage};
+    use Mark::{Admit, Allocate, Body, Close, Debit, Head, Reject, Settle, Sign, Verify, Write};
+
+    for inspect in [false, true] {
+        for credits in [3, 4] {
+            let mut replies = pages([Reply::rejection("Ag", Some("Aw"))]);
+            if credits == 4 {
+                replies.push(body("Aw", "BA", if inspect { READY } else { TWO }));
+            }
+            let h = setup(Log::default(), replies);
+            registered(&h, |account, tag| {
+                let grant = budget(credits, 2, 2);
+                h.log.search.lock().unwrap().grant = Some(grant);
+                let c = &h.client;
+                let first = drive(c.list_orders(&op(&h, tag, 2), account, None, &grant)).unwrap();
+                let [page, head] = first.evidence.attempts.as_slice() else {
+                    panic!("expected a cold first page")
+                };
+                assert_eq!(head.parent, Some(page.id));
+                let start = h.log.marks.lock().unwrap().len();
+                let next_op = op(&h, tag, 3);
+                let result = if inspect {
+                    drive(c.inspect_order(&next_op, account, &first.value.candidates()[0], &grant))
+                        .map(|r| r.evidence)
+                } else {
+                    drive(c.list_orders(&next_op, account, Some(first.value.cursor()), &grant))
+                        .map(|r| r.evidence)
+                };
+                let evidence = if credits == 3 {
+                    let failure = result.unwrap_err();
+                    assert_eq!(
+                        (failure.kind, failure.stage),
+                        (FailureKind::BudgetExhausted, Stage::Admitted)
+                    );
+                    *failure.evidence
+                } else {
+                    result.unwrap()
+                };
+                let [prior, next] = evidence.attempts.as_slice() else {
+                    panic!("expected one retry without a nonce refill")
+                };
+                let rejection = prior.rejection.unwrap();
+                assert_eq!(prior.status, Some(400));
+                assert_eq!(rejection.reason, Rejection::BadNonce);
+                assert!(rejection.acknowledged && prior.settled && prior.problem.is_some());
+                assert_eq!(prior.effect, Certainty::NotApplicable);
+                assert_eq!(next.effect, Certainty::NotApplicable);
+                assert_eq!(next.retry_of, Some(prior.id));
+                assert_ne!(next.id, prior.id);
+                assert_eq!(next.purpose, prior.purpose);
+                assert_eq!(evidence.decisive, Some(next.id));
+
+                let target = if inspect {
+                    first.value.candidates()[0].url()
+                } else {
+                    first.value.cursor().next().unwrap()
+                };
+                for row in evidence.attempts.iter().filter(|row| row.dispatched()) {
+                    let Some(Receipt::Headers(receipt)) = &row.metadata else {
+                        panic!("missing search receipt")
+                    };
+                    assert_eq!(receipt.target(), target);
+                }
+                let mut trace = vec![
+                    Allocate, Admit, Sign, Verify, Debit, Write, Head, Body, Reject, Settle,
+                    Allocate, Admit,
+                ];
+                let mut debits = vec![head.id, page.id, prior.id];
+                if credits == 4 {
+                    assert!(next.handed_off() && next.settled);
+                    assert_eq!((next.status, next.stage), (Some(200), Stage::Validated));
+                    assert_eq!(next.issuance.candidate().is_some(), inspect);
+                    assert_eq!(next.issuance.page().is_some(), !inspect);
+                    debits.push(next.id);
+                    trace.extend([Sign, Verify, Debit, Write, Head, Body, Settle]);
+                } else {
+                    assert!(!next.dispatched() && !next.settled && next.body_grant.is_none());
+                    trace.push(Close);
+                }
+                assert_eq!(h.log.marks.lock().unwrap()[start..], trace);
+                let search = h.log.search.lock().unwrap();
+                assert_eq!(search.inquiries, [page.id, page.id, prior.id, next.id]);
+                assert_eq!(search.debits, debits);
+            });
+        }
+    }
+}

@@ -200,3 +200,42 @@ fn an_incomplete_success_remains_busy_and_uncertain_holds_block_the_scope() {
         }
     }
 }
+
+// Design §10.4. A truncated 200 keeps one marker busy. Settle the other
+// read's HTTP error and a successful follow-up while the first remains unresolved.
+#[test]
+fn settling_a_page_or_inspection_preserves_the_other_unresolved_marker() {
+    for (held, free) in [(Read::Page, Read::Candidate), (Read::Candidate, Read::Page)] {
+        timed(10, &[3], |p, account, _| {
+            let page = first(p, account, &grant(p, 8));
+            let (target, purpose) = held.target();
+            let reply = p.kid(target, "BA", "", &Reply::json(200, &held.body(p)));
+            p.queue(reply.disconnect_at(Barrier::AfterBody(1)).unwrap());
+            let unresolved = held.send(p, account, &page).unwrap_err();
+            let row = post(&unresolved.evidence, purpose, 200, Certainty::NotApplicable);
+            assert_eq!((row.stage, row.body_bytes), (Stage::Headers, None));
+            let busy = || deferred(&held.send(p, account, &page).unwrap_err(), 1);
+            busy();
+
+            let (target, purpose) = free.target();
+            p.nonce("BQ");
+            // The unsupported error media type leaves the byte count unknown.
+            // Only the acknowledged failure can close this read (RFC 8555 §6.7).
+            p.queue(p.kid(target, "BQ", "", &Reply::json(403, "")));
+            let failed = free.send(p, account, &page).unwrap_err();
+            cold(&failed.evidence);
+            let error = post(&failed.evidence, purpose, 403, Certainty::NotApplicable);
+            assert_eq!((error.stage, error.body_bytes), (Stage::Headers, None));
+            busy();
+
+            p.nonce("Bg");
+            p.queue(p.kid(target, "Bg", "", &Reply::json(200, &free.body(p))));
+            let next = free.send(p, account, &page).unwrap();
+            cold(&next);
+            let success = post(&next, purpose, 200, Certainty::NotApplicable);
+            assert_ne!(error.id, success.id);
+            assert_eq!(success.stage, Stage::Validated);
+            busy();
+        });
+    }
+}
