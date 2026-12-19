@@ -276,3 +276,117 @@ fn withdrawal_during_signing_debit_or_retry_cannot_leak_another_submission() {
         assert_eq!(h.log.count(Mark::Write), usize::from(retry));
     }
 }
+
+// Design §16.11. An earlier discovery cannot establish a post-challenge observation,
+// even if its independent HTTP exchange finishes after withdrawal.
+#[test]
+fn an_already_issued_discovery_cannot_supply_a_new_operator_receipt() {
+    let h = setup(
+        Log {
+            concurrency: Some(2),
+            pause_dispatch: Some((Purpose::Directory, StopAt::AfterRecord)),
+            ..Log::default()
+        },
+        vec![
+            Reply::head(200, Some("AA")),
+            challenge(true),
+            Reply {
+                status: 200,
+                bytes: DIRECTORY,
+                ..Reply::get(None)
+            },
+        ],
+    );
+    let tag = CorrelationToken::new(CORRELATION).unwrap();
+    let earlier = op(&h, &tag, 20);
+    let mut discovery = pin!(h.client.directory(&earlier, h.client.scope().directory()));
+    assert!(poll(discovery.as_mut()).is_pending());
+    let refused = h.register(21, 2).unwrap_err();
+    assert!(refused.evidence.operator_action().unwrap().is_complete());
+    h.log.control.release();
+    let stale = drive(discovery).unwrap_err();
+    assert_eq!(stale.kind, FailureKind::PolicyDenied);
+    let received = stale.evidence.decisive_attempt().unwrap();
+    assert!(received.settled && received.headers_recorded && received.body_bytes.is_some());
+    let cached = h.client.cached_directory().unwrap().unwrap();
+    assert!(cached.same_observation(&h.directory));
+    assert!(!cached.guard(true).live());
+    assert_eq!(h.log.count(Mark::Debit), 3);
+    assert_eq!(h.log.count(Mark::Write), 1);
+}
+
+// A fresh approval cannot revive a previously signed update, even after the operator
+// resolves the challenge before the original debit callback returns (design §6.3).
+#[test]
+fn resolving_a_concurrent_challenge_does_not_restore_an_old_permit() {
+    use super::{OPERATION, SECOND};
+    use crate::{Account, AccountReference, AccountRole, ContactUpdate, Limits, Target};
+    for cut in [StopAt::BeforeRecord, StopAt::AfterRecord] {
+        let limits = Limits::new(SECOND, OPERATION).unwrap();
+        let url = Target::parse("https://ca.example/id", &limits).unwrap();
+        let h = setup(
+            Log {
+                external_role: Some(Ok(AccountRole::Active(url.clone()))),
+                concurrency: Some(2),
+                pause_dispatch: Some((Purpose::UpdateContacts, cut)),
+                ..Log::default()
+            },
+            vec![
+                Reply::head(200, Some("AA")),
+                Reply {
+                    bytes: br#"{"status":"valid"}"#,
+                    ..Reply::success("AA", Some("AQ"))
+                },
+                Reply::head(200, Some("Ag")),
+                Reply {
+                    expected: Some("Ag"),
+                    nonce: None,
+                    ..challenge(true)
+                },
+            ],
+        );
+        let tag = CorrelationToken::new(CORRELATION).unwrap();
+        let identity = AccountIdentity::new(&h.directory, &h.key, &h.registry, &h.claim);
+        let reference =
+            AccountReference::from_trusted(&h.client.routing, &h.claim, &url, &limits).unwrap();
+        let saved = h
+            .client
+            .resume_account(&op(&h, &tag, 1), &h.key, &reference)
+            .unwrap()
+            .value;
+        let readable = Account::new(&identity, &saved);
+        let current = drive(h.client.read_account(&op(&h, &tag, 2), &readable))
+            .unwrap()
+            .value;
+        let active = Account::new(&identity, current.usable().unwrap());
+        let updating = op(&h, &tag, 3);
+        let mut update = pin!(h.client.update_contacts(
+            &updating,
+            &active,
+            ContactUpdate::clear(h.client.scope())
+        ));
+        assert!(poll(update.as_mut()).is_pending());
+        assert_eq!(h.log.count(Mark::Sign), 2);
+        let failed = drive(h.client.read_account(&op(&h, &tag, 4), &readable)).unwrap_err();
+        let action = failed.evidence.operator_action().unwrap();
+        let published = h.client.install_fixture(DIRECTORY).unwrap();
+        assert_eq!(
+            published.endpoint_revision(),
+            h.directory.endpoint_revision()
+        );
+        let receipt = TermsConsent::approve(&published, TERMS, None).unwrap();
+        h.client.confirm_operator_action(&action, &receipt).unwrap();
+        assert!(current.usable().is_some() && h.directory.guard(false).live());
+        h.log.control.release();
+        let stopped = drive(update).unwrap_err();
+        let row = stopped.evidence.decisive_attempt().unwrap();
+        let charged = cut == StopAt::AfterRecord;
+        assert_eq!(stopped.kind, FailureKind::BindingMismatch);
+        assert_eq!(stopped.effect, Certainty::Unsent);
+        assert_eq!(row.dispatched(), charged);
+        assert_eq!(row.settled, charged);
+        assert!(!row.handed_off());
+        assert_eq!(h.log.count(Mark::Write), 2);
+        assert_eq!(h.log.count(Mark::Debit), 4 + usize::from(charged));
+    }
+}

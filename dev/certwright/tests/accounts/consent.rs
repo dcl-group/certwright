@@ -280,3 +280,147 @@ fn a_status_or_type_lookalike_does_not_withdraw_approval() {
         });
     }
 }
+
+const CLEAR: &str = r#"{"contact":[]}"#;
+
+// RFC 8555 `7.3.2 and 7.3.3. A changed-terms challenge can arrive on a KID request.
+// A fresh discovery alone never authorizes another mutation.
+#[test]
+fn a_contact_challenge_blocks_changes_but_keeps_authenticated_reads_available() {
+    use certwright::{Account, ContactUpdate};
+    for complete in [true, false] {
+        let effects: &[usize] = if complete { &[3, 10] } else { &[3] };
+        both(if complete { 10 } else { 8 }, effects, |p| {
+            let directory = p.discover("");
+            let created = p.create(&directory);
+            let identity = p.identity(&directory);
+            let active = created.usable().unwrap();
+            let account = Account::new(&identity, active);
+            let update = || {
+                p.run(p.client.update_contacts(
+                    &p.op(),
+                    &account,
+                    ContactUpdate::clear(p.client.scope()),
+                ))
+            };
+            let blocked = || {
+                let before = p.identities();
+                local(
+                    &update().unwrap_err(),
+                    FailureKind::PolicyDenied,
+                    Certainty::Unsent,
+                );
+                assert_eq!(p.identities(), before);
+            };
+            let instance = p.url("/private-operator");
+            let body = format!(r#"{{"type":"{REQUIRED}","status":403,"instance":"{instance}"}}"#);
+            let mut denied = Reply::problem(403, &body);
+            if complete {
+                denied = denied.field("Link", TERMS_LINK);
+            }
+            p.nonce("Ag");
+            p.queue(p.kid("Ag", CLEAR, &denied));
+            let failure = update().unwrap_err();
+            let row = post(
+                &failure.evidence,
+                Purpose::UpdateContacts,
+                403,
+                Certainty::Rejected,
+            );
+            assert!(row.rejection.unwrap().acknowledged);
+            let action = failure.evidence.operator_action().unwrap();
+            assert_eq!(action.is_complete(), complete);
+            blocked();
+
+            let (_, receipt) = review(p);
+            blocked();
+            p.nonce("Aw");
+            let read = Account::new(&identity, active.as_unconfirmed());
+            p.queue(p.kid("Aw", "", &Reply::json(200, VALID)));
+            let confirmed = p.run(p.client.read_account(&p.op(), &read)).unwrap();
+            assert!(confirmed.value.usable().is_some());
+            blocked();
+
+            let result = p.client.confirm_operator_action(&action, &receipt);
+            if complete {
+                result.unwrap();
+                p.nonce("BA");
+                let echo = Reply::json(200, r#"{"status":"valid","contact":[]}"#);
+                p.queue(p.kid("BA", CLEAR, &echo).effect());
+                let changed = update().unwrap();
+                post(
+                    &changed.evidence,
+                    Purpose::UpdateContacts,
+                    200,
+                    Certainty::Confirmed,
+                );
+            } else {
+                assert_eq!(result, Err(FailureKind::PolicyDenied));
+                blocked();
+            }
+        });
+    }
+}
+
+// RFC 8555 §7.3.3 and design §16.11. The actual withdrawal controls reauthorization.
+// Equal strings in two separately authenticated responses do not identify one event.
+#[test]
+fn only_the_latest_of_two_identical_challenges_can_be_resolved() {
+    use certwright::{Account, ContactUpdate};
+
+    both(10, &[3, 10], |p| {
+        let directory = p.discover("");
+        let created = p.create(&directory);
+        let identity = p.identity(&directory);
+        let active = created.usable().unwrap();
+        let readable = Account::new(&identity, active.as_unconfirmed());
+        let instance = p.url("/private-operator");
+        let body = format!(r#"{{"type":"{REQUIRED}","status":403,"instance":"{instance}"}}"#);
+        let denied = Reply::problem(403, &body).field("Link", TERMS_LINK);
+        let [first, second] = ["Ag", "Aw"].map(|nonce| {
+            p.nonce(nonce);
+            p.queue(p.kid(nonce, "", &denied));
+            let failure = p
+                .run(p.client.read_account(&p.op(), &readable))
+                .unwrap_err();
+            post(
+                &failure.evidence,
+                Purpose::ReadAccount,
+                403,
+                Certainty::NotApplicable,
+            );
+            failure.evidence.operator_action().unwrap()
+        });
+        assert!(first.is_complete() && second.is_complete());
+        assert!(first.terms() == second.terms() && first.instance() == second.instance());
+        let (_, receipt) = review(p);
+        assert_eq!(
+            p.client.confirm_operator_action(&first, &receipt),
+            Err(FailureKind::PolicyDenied)
+        );
+        let current = Account::new(&identity, active);
+        let replace = || {
+            p.run(p.client.update_contacts(
+                &p.op(),
+                &current,
+                ContactUpdate::clear(p.client.scope()),
+            ))
+        };
+        local(
+            &replace().unwrap_err(),
+            FailureKind::PolicyDenied,
+            Certainty::Unsent,
+        );
+        p.client.confirm_operator_action(&second, &receipt).unwrap();
+        p.nonce("BA");
+        let echo = Reply::json(200, r#"{"status":"valid","contact":[]}"#);
+        p.queue(p.kid("BA", CLEAR, &echo).effect());
+        let refreshed = replace().unwrap();
+        post(
+            &refreshed.evidence,
+            Purpose::UpdateContacts,
+            200,
+            Certainty::Confirmed,
+        );
+    });
+}

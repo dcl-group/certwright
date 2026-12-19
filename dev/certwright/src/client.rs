@@ -306,6 +306,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     pub(crate) fn withdraw_terms(&self, action: &OperatorAction) -> Result<(), FailureKind> {
         let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
         state.operator = Some(action.clone());
+        state.mutations = Arc::new(());
         state.observation = Arc::new(());
         state.published = state.issued;
         Ok(())
@@ -316,7 +317,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     /// After human action, explicitly fetch the directory again, review the new HTTPS terms
     /// and supply a fresh receipt. Use the exact challenge from [`Evidence::operator_action`].
     /// The caller attests to completion and must also update its authoritative shared policy.
-    /// This local call does not send an acceptance, retry a request or waive an existing hold.
+    /// Withdrawal blocks mutations on this client while permitting authorized reads. Only
+    /// new calls can use a restored decision. This local call does not send an acceptance,
+    /// retry a request or waive an existing hold.
     ///
     /// # Errors
     ///
@@ -341,6 +344,16 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         consent.check(state.current.as_ref().ok_or(FailureKind::BindingMismatch)?)?;
         state.operator = None;
         Ok(())
+    }
+
+    // Design §6.3. Bind each mutation to the operator decision at entry.
+    // Later resolution can authorize a new call, never revive an older one.
+    pub(crate) fn mutation_guard(&self) -> Result<Weak<()>, FailureKind> {
+        let state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
+        if state.operator.is_some() {
+            return Err(FailureKind::PolicyDenied);
+        }
+        Ok(Arc::downgrade(&state.mutations))
     }
 
     pub(crate) fn check_enrollment(
@@ -392,6 +405,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
 #[derive(Default)]
 struct Publication {
     operator: Option<OperatorAction>,
+    mutations: Arc<()>,
     observation: Arc<()>,
     endpoints: Arc<()>,
     issued: u64,
@@ -415,11 +429,17 @@ pub(crate) struct DirectoryGuard {
     pub(crate) revision: u64,
     current: Weak<()>,
     pub(crate) account: Option<AccountGuard>,
+    pub(crate) mutation: Option<Weak<()>>,
 }
 
 impl DirectoryGuard {
     pub(crate) fn live(&self) -> bool {
-        self.current.strong_count() != 0 && self.account.as_ref().is_none_or(AccountGuard::live)
+        self.current.strong_count() != 0
+            && self.account.as_ref().is_none_or(AccountGuard::live)
+            && self
+                .mutation
+                .as_ref()
+                .is_none_or(|guard| guard.strong_count() != 0)
     }
 }
 
@@ -436,6 +456,7 @@ impl DirectorySnapshot {
         DirectoryGuard {
             revision: self.endpoint_revision(),
             account: None,
+            mutation: None,
             current: if require_metadata {
                 self.0.observation.clone()
             } else {

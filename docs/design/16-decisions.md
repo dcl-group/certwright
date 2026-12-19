@@ -269,9 +269,20 @@ for original-key lookup. Flushing all state would interfere with recovering a pe
 
 Remember one outstanding challenge per client. An identical string can appear in separate
 challenges. Accept only the original complete challenge and a receipt from a later observation.
-Persist the provider's blocked state and the operator's decision independently. A process-local
-handle cannot carry that decision across a restart. Applications adding a worker must load the
-current policy before dispatch. The built-in in-memory observer is for isolated use.
+
+The server can require human action on an existing account. A registration-only block could leave a
+refused contact change available for immediate resubmission. Since this client represents one
+provider configuration with one directory and one outstanding terms decision, suspend mutations
+across the client. A provider with separate account policies can partition its clients and enforce
+its own shared decisions. Keep reads available to reconcile earlier attempts.
+
+Each mutating call captures a weak reference to the current decision. A withdrawal invalidates that
+marker on the parent and nonce children before the rejection callback. Compare the marker during
+retries, at debit and handoff, and before writes. A later resolution cannot revive an earlier
+permit. A completed dispatch retains its charge. Persist the provider's blocked state and the
+operator's decision independently. A process-local handle cannot carry that decision across a
+restart. Applications adding a worker must load the current policy before dispatch. The built-in
+in-memory observer is for isolated use.
 
 The inline test exception also requires explicit loopback address pins on the directory, nonce and
 registration endpoints. Reviewing the pinned fixture alone cannot bind a future socket to the

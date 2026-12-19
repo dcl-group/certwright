@@ -216,3 +216,5 @@
 - Return protected resume plaintext in a crate-owned `EncodedRecord`. Borrow its contents with
   `as_bytes()` for storage. The v1 encoding is unchanged.
 - Recheck both directory and account routes during local restoration before consulting the signer.
+- Suspend mutations throughout a client after a verified terms challenge. Keep approved reads
+  available and require fresh authorization for new changes after operator resolution.

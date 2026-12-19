@@ -69,6 +69,7 @@ struct Flow<'a, T: Transport, O: Observer, C: Clock, K, S, G> {
     request: Request<'a, S, G>,
     journal: JournalId,
     durability: Durability,
+    mutation: Option<std::sync::Weak<()>>,
 }
 
 struct State<'a> {
@@ -96,8 +97,19 @@ pub(crate) async fn execute<
     decode: impl Fn(Representation<'_>) -> Result<Decoded<R>, FailureKind> + Sync,
 ) -> Outcome<R> {
     let mut history = History::new(op, request.effect);
+    // RFC 8555 §7.3.3 and design §6.3. Keep reconciliation reads available.
+    let mutation = if request.effect == Certainty::NotApplicable {
+        None
+    } else {
+        Some(
+            client
+                .mutation_guard()
+                .map_err(|kind| op.local_failure(kind, request.effect))?,
+        )
+    };
     let flow = Flow {
         client,
+        mutation,
         op,
         request,
         journal: client.observer.namespace(),

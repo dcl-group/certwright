@@ -313,8 +313,10 @@ roll even at zero. Set it to 100 for reuse with an eligible prior authorization.
 resulting authorization IDs. Inject exact nonce rejections in the mock. Provide an explicit test
 consent receipt scoped to that revision. Verify the signed `termsOfServiceAgreed` boolean and its
 absence on lookup and updates. A missing receipt, a one-byte change or a different provider must
-yield zero registrations. Test unsafe userActionRequired links separately and require operator
-intervention.
+yield zero registrations. Repeat withdrawal on a contact update with a complete and incomplete
+challenge. Verify that a new discovery alone cannot lift the block. Deliver two identical challenges
+in sequence and accept only the latest challenge with a fresh receipt. Test unsafe
+userActionRequired links separately and require operator intervention.
 
 **INTEROP.** Independently provision a CA, log, verifier and authenticated trust material.
 Demonstrate standalone acceptance, delayed retrieval, restart, matching landmark path and primary

@@ -165,6 +165,11 @@ impl Transport for Wire {
                 assert_eq!(request.body_limit(), cap.min(allowance).min(1_024));
             }
             self.log.note(Mark::Write).unwrap();
+        } else if request.purpose() == Purpose::Directory {
+            // RFC 8555 §7.1.1. A separate refresh can race a signed terms challenge.
+            assert_eq!(request.method(), Method::Get);
+            assert_eq!(request.payload().len(), 0);
+            assert_eq!(request.body_limit(), 65_536);
         } else {
             assert_eq!(request.purpose(), Purpose::NewNonce);
             assert_eq!(request.payload().len(), 0);

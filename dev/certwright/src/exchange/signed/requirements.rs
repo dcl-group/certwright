@@ -16,6 +16,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         let client = self.client;
         let r = &self.request;
         client.check_context(self.op)?;
+        if self
+            .mutation
+            .as_ref()
+            .is_some_and(|guard| guard.strong_count() == 0)
+        {
+            return Err(FailureKind::PolicyDenied);
+        }
         if r.account_guard.is_some_and(|guard| !guard.live()) {
             return Err(FailureKind::BindingMismatch);
         }
@@ -132,6 +139,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             },
             registration: matches!(r.access, Access::Register { .. }),
             account_guard: r.account_guard.cloned(),
+            mutation_guard: self.mutation.clone(),
             consent: r.consent.cloned(),
             external: matches!(
                 r.access,

@@ -185,7 +185,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     ///
     /// # Errors
     ///
-    /// Rejects a stale confirmation, unauthorized clear, unusable account or binding conflict.
+    /// Rejects a stale confirmation, unauthorized clear, unusable account, outstanding
+    /// operator challenge or binding conflict.
     /// Admission, signer, HTTP or observer failures carry the evidence available so far.
     pub async fn update_contacts<S: Signer, G: Registry>(
         &self,

@@ -182,6 +182,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             }
             let mut guard = selected.guard(strict);
             guard.account = conditions.account_guard.take();
+            guard.mutation = conditions.mutation_guard.take();
             if !guard.live() {
                 return Err(FailureKind::BindingMismatch);
             }

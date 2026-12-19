@@ -14,6 +14,7 @@ pub(super) struct Conditions {
     pub(super) directory: Option<DirectorySnapshot>,
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_guard: Option<AccountGuard>,
+    pub(super) mutation_guard: Option<std::sync::Weak<()>>,
     pub(super) account_url: Option<Target>,
     pub(super) registration: bool,
     pub(super) consent: Option<TermsConsent>,

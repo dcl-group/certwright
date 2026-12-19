@@ -82,10 +82,12 @@ recover a binding. Only an acknowledged HTTP 400 with a matching top-level `acco
 problem on that POST yields `AccountLookup::Absent`. A delayed creation can still take effect. Never
 treat a miss as permission to repeat the registration.
 
-If `evidence.operator_action()` returns a challenge, stop registration. Resolve it out of band. For
-a complete challenge, fetch the directory again, review the HTTPS terms and supply the original
-challenge and a fresh approval to `confirm_operator_action`. An incomplete challenge cannot be
-approved through this method. Record withdrawal and resolution in your shared policy.
+If `evidence.operator_action()` returns a challenge, stop changes such as registration and contact
+updates across this client's provider scope. You can still perform authorized reads. Resolve the
+challenge out of band. For a complete challenge, fetch the directory again, review the HTTPS terms
+and supply the latest original challenge and a fresh approval to `confirm_operator_action`. An
+incomplete challenge cannot be approved through this method. Record withdrawal and resolution in
+your shared policy. Start any newly approved operation with a fresh admission.
 
 ## Address policy
 

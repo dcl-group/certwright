@@ -197,12 +197,15 @@ consent to the exact pre-reviewed inline terms under
 [the test policy](15-testing.md#153-environment-gates). Never fetch, execute or render embedded
 content. This exception cannot satisfy a later operator-action challenge.
 
-A verified [403 userActionRequired](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.3)
-invalidates prior approval. Require one validated `terms-of-service` Link and a separate validated
-problem instance for operator action. If either is missing, ambiguous or unsafe, keep the operation
-blocked and report the incomplete challenge. A wrong status or malformed problem cannot prove a
-change of terms or authorize a retry. Never fetch either reference, render embedded content or sign
-acceptance automatically.
+A verified [403 userActionRequired](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.3) on any
+signed request invalidates prior approval. Under this client's local policy, suspend all mutations
+in its provider scope, including registration and contact updates. Discovery, original-key lookup
+and authenticated reads remain available subject to their own permissions. A blocked change cannot
+acquire a nonce. Require one validated `terms-of-service` Link and a separate validated problem
+instance for operator action. If either is missing, ambiguous or unsafe, keep the operation blocked
+and report the incomplete challenge. A wrong status or malformed problem cannot prove a change of
+terms or authorize a retry. Never fetch either reference, render embedded content or sign acceptance
+automatically.
 
 On a signed attempt, `Evidence::operator_action()` returns the client's original challenge. A
 classification reconstructed from a head and problem is for inspection only. After the operator
