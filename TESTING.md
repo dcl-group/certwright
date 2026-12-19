@@ -5,6 +5,12 @@ repository root. Run `node docs/vectors/check.mjs` for the
 [offline vectors](docs/vectors/README.md). Each [protocol gate](docs/design/15-testing.md) needs its
 own evidence.
 
+When an operation or feature changes, compare the [design overview](docs/design/README.md),
+[threat model](docs/design/12-security.md) and [public operations](dev/certwright/README.md) against
+the exported API. Check that the [verification index](docs/verification/README.md) links to the
+tested revision for each claim. Compare its dependency counts, feature selections and package
+inventories with a clean build. Distinguish private test paths from public operations.
+
 ## Local checks and CI
 
 Use rustup with Rust 1.99.0 (MSRV), stable and 1.100.1, Python 3.12 or newer, cargo-deny 0.20.2 and

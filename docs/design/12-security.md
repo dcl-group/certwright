@@ -1,10 +1,11 @@
 # 12. Threat model
 
-This model covers discovery and signed operations. The current implementation includes local
-signing, key checks, unsigned discovery, a private signed executor and the isolated test peer. The
-caller owns account custody and authorization. Public account operations, order recovery and
-certificate verification still require implementation and tests. A support claim requires a
-[verification record](../verification/README.md).
+This model covers discovery and signed operations. See the [design overview](README.md) for the
+current implementation scope. The [signing checks](../verification/phase-3.md#scope) cover local key
+validation, private ES256 signing, EAB and replay protection with the isolated test peer. These
+checks do not qualify public account operations, order recovery or certificate verification. Each
+needs its own [verification record](../verification/README.md). The caller owns account custody and
+authorization.
 
 ## 12.1 Assets and assumptions
 
