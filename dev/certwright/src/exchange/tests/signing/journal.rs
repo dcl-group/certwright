@@ -121,6 +121,11 @@ impl Observer for Journal {
     async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
         assert_eq!(settlement.plan().attempt(), settlement.attempt().id);
         assert!(settlement.attempt().dispatched());
+        self.0
+            .effects
+            .lock()
+            .unwrap()
+            .push(settlement.attempt().effect);
         self.0.note(Mark::Settle)?;
         let pause_rejection =
             self.0.pause_after == Some(Mark::Reject) && settlement.attempt().rejection.is_some();

@@ -11,7 +11,23 @@ use crate::{
 };
 
 use self::history::History;
-use super::{Attempt, Exchange, Permit};
+use super::{Attempt, Decoded, Exchange, Permit};
+
+// These references exist only for validation of the current POST. In particular the
+// original EAB stays inside wiping storage, even if the request has to be signed again.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "typed account methods will read this private projection"
+    )
+)]
+pub(crate) struct Representation<'a> {
+    pub(crate) head: &'a ReceiptMetadata,
+    pub(crate) body: &'a [u8],
+    pub(crate) original: Option<&'a Target>,
+    pub(crate) expected_eab: Option<&'a [u8]>,
+}
 
 mod acquisition;
 mod history;
@@ -70,6 +86,7 @@ struct State<'a> {
     original: Option<Target>,
     session: Session<'a>,
     registration: Option<Body>,
+    external_binding: Option<Body>,
     origin: AttemptOrigin,
 }
 
@@ -90,7 +107,7 @@ pub(crate) async fn execute<
     client: &Client<T, O, C, K>,
     op: &OperationContext<'_>,
     request: Request<'_, S, G>,
-    decode: impl Fn(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Sync,
+    decode: impl Fn(Representation<'_>) -> Result<Decoded<R>, FailureKind> + Sync,
 ) -> Outcome<R> {
     let mut history = History::new(op, request.effect);
     let flow = Flow {
@@ -110,7 +127,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
     async fn run<R: Send>(
         &self,
         history: &mut History,
-        decode: &(impl Fn(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Sync),
+        decode: &(impl Fn(Representation<'_>) -> Result<Decoded<R>, FailureKind> + Sync),
     ) -> Result<R, FailureKind> {
         let mut state = self.start().await?;
         let r = &self.request;
@@ -184,7 +201,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         attempt: &mut Attempt,
         state: &mut State<'_>,
         history: &mut History,
-        decode: &(impl Fn(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Sync),
+        decode: &(impl Fn(Representation<'_>) -> Result<Decoded<R>, FailureKind> + Sync),
         ordinal: u8,
     ) -> Result<R, FailureKind> {
         let ready = self.prepare(exchange, attempt, state, history).await;
@@ -211,7 +228,24 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         let retry = (self.durability == Durability::Durable && ordinal < MAX_POSTS)
             .then_some(&mut state.session);
         exchange
-            .emit(slot, permit, attempt, &payload, decode, retry)
+            .emit(
+                slot,
+                permit,
+                attempt,
+                &payload,
+                |head, body| {
+                    decode(Representation {
+                        head,
+                        body,
+                        original: state.original.as_ref(),
+                        expected_eab: state
+                            .external_binding
+                            .as_ref()
+                            .map(|bytes| bytes.as_slice()),
+                    })
+                },
+                retry,
+            )
             .await
     }
 

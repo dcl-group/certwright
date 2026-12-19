@@ -87,6 +87,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             session,
             origin: AttemptOrigin::Initial,
             registration: None,
+            external_binding: None,
         };
         if !matches!(r.access, Access::Register { .. }) {
             self.input(&state)?.preflight(&self.client.limits)?;
@@ -190,6 +191,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         };
         self.local(state, &permit.expiry)?;
         state.registration = Some(encode(inner.as_ref().map(|value| value.as_slice()))?);
+        state.external_binding = inner;
         Ok(())
     }
 

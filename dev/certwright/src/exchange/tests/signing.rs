@@ -80,6 +80,8 @@ struct Log {
     start_check: Mutex<Option<super::ClockAction>>,
     response_budget: Option<(usize, usize)>,
     decoded: AtomicUsize,
+    mutation: Option<Certainty>,
+    effects: Mutex<Vec<Certainty>>,
     closed: Mutex<Option<FailureKind>>,
     stop: Option<Mark>,
     volatile: bool,
@@ -279,6 +281,13 @@ impl<O: crate::Observer> Scenario<O> {
                 Certainty::Unsent,
             ),
         };
+        let uses_eab = matches!(
+            access,
+            Access::Register {
+                external: Some(_),
+                ..
+            }
+        );
         let request = Request {
             directory: &self.directory,
             claim: &self.claim,
@@ -290,10 +299,17 @@ impl<O: crate::Observer> Scenario<O> {
             effect,
             body_limit: 1_024,
         };
-        signed::execute(&self.client, &op, request, |head, bytes| {
+        signed::execute(&self.client, &op, request, |response| {
             self.log.decoded.fetch_add(1, SeqCst);
-            if matches!(head.status(), 200 | 201) && bytes == b"{}" {
-                Ok(())
+            assert_eq!(response.expected_eab.is_some(), uses_eab);
+            if purpose == Purpose::NewOrder {
+                assert!(response.original.is_some());
+            }
+            if matches!(response.head.status(), 200 | 201) && response.body == b"{}" {
+                Ok(crate::exchange::Decoded {
+                    value: (),
+                    confirms_effect: self.log.mutation != Some(Certainty::Unknown),
+                })
             } else {
                 Err(FailureKind::InvalidResponse)
             }

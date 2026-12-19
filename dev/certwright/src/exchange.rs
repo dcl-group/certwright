@@ -50,6 +50,22 @@ struct Exchange<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> {
     plan: Plan,
 }
 
+// A valid resource can leave the mutation unconfirmed (design §§3.2 and 6.2).
+// The observer needs that distinction before accepting the settlement.
+pub(crate) struct Decoded<T> {
+    pub(crate) value: T,
+    pub(crate) confirms_effect: bool,
+}
+
+impl<T> Decoded<T> {
+    pub(crate) fn confirmed(value: T) -> Self {
+        Self {
+            value,
+            confirms_effect: true,
+        }
+    }
+}
+
 struct Attempt {
     summary: AttemptSummary,
     witness: Option<ExclusionWitness>,
@@ -409,8 +425,15 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             Ok(slot) => slot,
             Err(reason) => return Err(self.close(attempt, reason).await),
         };
-        self.emit(slot, permit, attempt, payload, decode, None)
-            .await
+        self.emit(
+            slot,
+            permit,
+            attempt,
+            payload,
+            |head, bytes| decode(head, bytes).map(Decoded::confirmed),
+            None,
+        )
+        .await
     }
 
     // The slot and the permit are consumed together. Signing can recheck authorization
@@ -421,7 +444,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         permit: Permit<'_>,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
         retry: Option<&mut crate::nonce::Session<'_>>,
     ) -> Result<R, FailureKind> {
         // Drop this marker before the slot. A woken waiter must already see any abandoned
@@ -455,7 +478,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         self.check()?;
         let client = self.client;
@@ -480,7 +503,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         let client = self.client;
         let spec = RequestSpec {
@@ -561,7 +584,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt: &mut Attempt,
         stream: Option<(T::Body, Option<BodyLimits>)>,
         at: Duration,
-        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Send,
+        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         let Some(Receipt::Headers(head)) = attempt.summary.metadata.as_ref() else {
             return Err(FailureKind::InvalidResponse);
@@ -584,7 +607,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 if method == Method::Get && attempt.nonce.is_none() {
                     return Err(FailureKind::InvalidResponse);
                 }
-                let value = decode(head, &[])?;
+                let value = decode(head, &[])?.value;
                 attempt.summary.body_bytes = Some(0);
                 attempt.summary.stage = Stage::Validated;
                 return Ok(value);
@@ -620,12 +643,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt.summary.stage = Stage::BodyComplete;
         attempt.summary.body_bytes = Some(bytes.len());
         if status < 400 {
-            let value = decode(head, &bytes)?;
+            let decoded = decode(head, &bytes)?;
             attempt.summary.stage = Stage::Validated;
-            if attempt.summary.effect == Certainty::Unknown {
+            if decoded.confirms_effect && attempt.summary.effect == Certainty::Unknown {
                 attempt.summary.effect = Certainty::Confirmed;
             }
-            return Ok(value);
+            return Ok(decoded.value);
         }
 
         self.problem(attempt, at, &bytes).await

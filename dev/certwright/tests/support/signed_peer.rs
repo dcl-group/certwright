@@ -334,10 +334,12 @@ async fn bound(
             effect: Certainty::Unsent,
             body_limit: 1_024,
         };
-        let accepted = signed::execute(client, &op, request, |head, bytes| {
-            assert_eq!(head.status(), 201);
-            assert!(bytes == b"{}");
-            Ok(())
+        let accepted = signed::execute(client, &op, request, |received| {
+            assert_eq!(received.head.status(), 201);
+            assert!(received.body == b"{}");
+            assert_eq!(received.original, Some(kid));
+            assert!(received.expected_eab.is_none());
+            Ok(crate::exchange::Decoded::confirmed(()))
         })
         .await
         .unwrap();
@@ -439,12 +441,14 @@ async fn exercise(version: TlsVersion, mode: Mode) {
         client.limits(),
     )
     .unwrap();
-    let result = signed::execute(&client, &op, request, |head, bytes| {
-        if head.status() == 201
-            && bytes == REGISTERED
-            && head.info().location() == Some(kid.as_str())
+    let result = signed::execute(&client, &op, request, |received| {
+        if received.head.status() == 201
+            && received.body == REGISTERED
+            && received.head.info().location() == Some(kid.as_str())
+            && received.original.is_none()
+            && received.expected_eab.is_some()
         {
-            Ok(())
+            Ok(crate::exchange::Decoded::confirmed(()))
         } else {
             Err(FailureKind::InvalidResponse)
         }
@@ -626,9 +630,11 @@ async fn nonce_limit(version: TlsVersion, size: usize, chunked: bool) {
     let tag = CorrelationToken::new("nonce-limit").unwrap();
     let op = operation(&client, &tag, 2);
     let request = registration.request(&directory);
-    let failure = signed::execute(&client, &op, request, |_, _| Ok(()))
-        .await
-        .unwrap_err();
+    let failure = signed::execute(&client, &op, request, |_| {
+        Ok(crate::exchange::Decoded::confirmed(()))
+    })
+    .await
+    .unwrap_err();
     let accepted = size <= 65_536;
     let reason = if accepted {
         FailureKind::Acme
@@ -809,10 +815,11 @@ async fn empty_path(version: TlsVersion, suffix: &str, acknowledge: bool) {
             &client,
             &op,
             registration.request(&directory),
-            |metadata, bytes| {
-                assert_eq!(metadata.status(), 201);
-                assert!(bytes == REGISTERED);
-                Ok(())
+            |received| {
+                assert_eq!(received.head.status(), 201);
+                assert!(received.body == REGISTERED);
+                assert!(received.expected_eab.is_some());
+                Ok(crate::exchange::Decoded::confirmed(()))
             }
         ));
         poll_fn(|cx| {

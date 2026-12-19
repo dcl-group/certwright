@@ -939,3 +939,30 @@ fn a_concurrent_confirmation_fences_registration_after_a_durable_rejection() {
         assert!(!next.dispatched());
     }
 }
+
+#[test]
+fn observed_success_can_leave_the_mutation_unknown_at_settlement() {
+    // Design sections 3.2 and 6.2. A valid snapshot does not necessarily confirm a requested change.
+    for expected in [Certainty::Unknown, Certainty::Confirmed] {
+        let h = setup(
+            Log {
+                mutation: Some(expected),
+                ..Log::default()
+            },
+            vec![fresh(), Reply::success("AA", None)],
+        );
+        let observed = h.register(1, 2).unwrap();
+        let decisive = observed.evidence.decisive_attempt().unwrap();
+        assert_eq!(decisive.stage, Stage::Validated);
+        assert!(decisive.settled);
+        assert_eq!(decisive.effect, expected);
+        assert_eq!(
+            h.log.effects.lock().unwrap().as_slice(),
+            [Certainty::NotApplicable, expected]
+        );
+        assert_eq!(
+            h.log.count(Release),
+            usize::from(expected == Certainty::Confirmed)
+        );
+    }
+}
