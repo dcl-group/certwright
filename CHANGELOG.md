@@ -307,3 +307,5 @@
   decisions. Exercised changes to caller-supplied roots with outstanding permits.
 - Exercised an unsigned ARI request, an explicit replacement with matching echoes and revocation of
   the original certificate against local Pebble. Checked both certificates independently.
+- Added parser campaigns for ARI and replacement orders. Extended the ordinary chain checks with
+  explicit alternative visits and byte-for-byte comparisons of the original leaf.

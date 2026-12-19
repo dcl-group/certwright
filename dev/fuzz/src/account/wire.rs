@@ -36,8 +36,8 @@ struct DigestInputs<'a> {
 
 impl Crypto for Inert<'_> {
     fn sha256(&self, bytes: &[u8]) -> AdapterResult<Digest> {
-        // Distinguish the claim, JWK thumbprint and final DNS or PEM digest. Record
-        // only the latter input for byte comparisons, never for diagnostics.
+        // Distinguish the claim, JWK thumbprint and final DNS, DER or PEM digest.
+        // Record only the latter input for byte comparisons, never for diagnostics.
         let Some(inputs) = self.0 else {
             return Ok(Digest::new([0xf9; 32]));
         };
@@ -83,6 +83,21 @@ pub(crate) struct Peer<'a> {
     replies: &'a [Reply<'a>],
 }
 
+impl Peer<'_> {
+    fn endpoints(&self) -> &'static [u8] {
+        // RFC 9773 §§3 and 5. Only explicit replacement scripts advertise renewalInfo.
+        if self
+            .replies
+            .first()
+            .is_some_and(|reply| reply.replaces.is_some())
+        {
+            br#"{"newNonce":"https://ca.example/n","newAccount":"https://ca.example/a","newOrder":"https://ca.example/o","renewalInfo":"https://ca.example/ari"}"#
+        } else {
+            ENDPOINTS
+        }
+    }
+}
+
 impl<'a> Transport for Peer<'a> {
     type Body = &'a [u8];
 
@@ -106,7 +121,7 @@ impl<'a> Transport for Peer<'a> {
         let reply = match (step, request.method(), request.purpose()) {
             (0, Method::Get, Purpose::Directory) => {
                 assert!(target.as_str().eq(DIRECTORY));
-                request.respond(&target, 200, [json], ENDPOINTS)
+                request.respond(&target, 200, [json], self.endpoints())
             }
             // The confirmed account has its own nonce partition (design §5.2).
             (1 | 3, Method::Head, Purpose::NewNonce) => {
@@ -153,7 +168,7 @@ impl<'a> Transport for Peer<'a> {
     ) -> impl Future<Output = AdapterResult<BodyBytes>> + Send {
         assert!(body.len() <= grant.max_bytes() && grant.max_bytes() <= MAX_INPUT);
         match self.counts.reads.fetch_add(1, Relaxed) {
-            0 => assert!(body.eq(ENDPOINTS)),
+            0 => assert!(body.eq(self.endpoints())),
             1 => assert_eq!(grant.declared_length(), Some(self.body.len())),
             n => {
                 let expected = self.replies[n - 2].body;
@@ -186,13 +201,16 @@ pub(crate) struct Session<'a> {
     pub(crate) client: &'a Client<Peer<'a>, VolatileObserver, Frozen, Inert<'a>>,
     pub(crate) account: Account<'a, Key, IsolatedRegistry>,
     pub(crate) key: &'a AccountKey,
+    pub(crate) snapshot: &'a AccountSnapshot,
+    pub(crate) routes: &'a RoutingPolicy,
     inputs: &'a DigestInputs<'a>,
     tag: &'a CorrelationToken,
 }
 
 impl Session<'_> {
     pub(crate) fn check_digest(&self, expected: Option<&[u8]>) {
-        let captured = self.inputs.final_input.lock().unwrap();
+        // Each measured operation can supply at most one final digest input.
+        let captured = self.inputs.final_input.lock().unwrap().take();
         assert!(
             captured.as_deref() == expected,
             "different digest input or presence"
@@ -316,6 +334,8 @@ fn exchange(
             client: &client,
             account: Account::new(&identity, snapshot.usable().unwrap()),
             key: &key.0,
+            snapshot: &snapshot,
+            routes: &store.routes,
             inputs: &inputs,
             tag: &tag,
         });

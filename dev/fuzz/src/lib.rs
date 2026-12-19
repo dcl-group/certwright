@@ -77,7 +77,7 @@ pub use csr::csr;
 pub use delay::retry;
 pub use documents::json;
 pub use framing::framing;
-pub use issuance::{chain, order};
+pub use issuance::{chain, order, replacement};
 pub use links::link;
 pub use references::url;
 

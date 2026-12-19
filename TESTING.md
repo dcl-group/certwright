@@ -378,8 +378,13 @@ parsers land and longer campaigns before release.
 The [order target](dev/fuzz/src/issuance/order.rs) exercises creation, authorization and
 reconciliation over a synthetic in-memory exchange. The
 [chain target](dev/fuzz/src/issuance/chain.rs) checks PEM boundaries, ordered DER preservation and a
-generated two-block response. The [ARI target](dev/fuzz/src/ari.rs) compares the original serial and
-key identifier bytes and checks renewal windows independently. No fuzzer verifies a trust path.
+generated two-block response. It selects two explicit alternates, checks each source and verifies
+that the exact original leaf survives. The
+[replacement target](dev/fuzz/src/issuance/replacement.rs) checks the predecessor echo and both
+saved forms of the order. Re-encode validated records, recompute their bindings and allow a separate
+authenticated read after withdrawal. The [ARI target](dev/fuzz/src/ari.rs) compares the original
+serial and key identifier bytes and checks renewal windows independently. No fuzzer verifies a trust
+path.
 
 The [CSR target](dev/fuzz/src/csr.rs) compares original request and public key bytes, exact DNS sets
 and external digest inputs. Its generated requests exercise syntax only. Run the independent

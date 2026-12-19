@@ -84,3 +84,58 @@ fn repeated_blocks_count_and_declared_bytes_are_independent_limits() {
         }
     }
 }
+
+#[test]
+fn ordinary_edges_preserve_the_exact_first_der_under_a_shared_grant() {
+    // RFC 8555 §7.4.2 and design §§8.2–8.3. Changing only the final signature
+    // octet leaves the envelope, subject, serial, public key and issuer unchanged.
+    let mut different = certificate(1, &[]);
+    *different.last_mut().unwrap() ^= 1;
+    let other = pem(&different, "\n");
+    assert!(download(other.as_bytes()).is_ok());
+    let good = format!(
+        "{}{}",
+        BLOCK.replace('\n', "\r\n"),
+        pem(&certificate(2, &[]), "\n")
+    );
+    let reordered = format!("{other}{BLOCK}");
+    for (trial, expected) in [
+        (BLOCK, Ok(())),
+        (other.as_str(), Err(FailureKind::BindingMismatch)),
+        (reordered.as_str(), Err(FailureKind::BindingMismatch)),
+        (BLOCK.trim_end(), Err(FailureKind::InvalidResponse)),
+    ] {
+        let visits = Visits {
+            via_alternate: true,
+            good: good.as_bytes(),
+            trial: trial.as_bytes(),
+            expected,
+        };
+        let primary = collect(BLOCK.as_bytes(), Some(visits)).unwrap();
+        assert!(primary.pem() == BLOCK.as_bytes());
+        assert_eq!(
+            primary.paths()[1].fetched_by().unwrap().is_some(),
+            expected.is_ok()
+        );
+    }
+}
+
+#[test]
+fn final_alternate_uses_the_remaining_bytes_and_rejects_an_oversized_head() {
+    // RFC 7468 §3. Only line endings vary near the local body limit.
+    let issuer = pem(&certificate(2, &vec![0; 47_800]), "\n");
+    let original = format!("{BLOCK}{issuer}");
+    for len in [MAX_INPUT - 1, MAX_INPUT, MAX_INPUT + 1] {
+        let trial = original.replacen('\n', "\r\n", len - original.len());
+        assert_eq!(trial.len(), len);
+        let visits = Visits {
+            via_alternate: false,
+            good: BLOCK.as_bytes(),
+            trial: trial.as_bytes(),
+            expected: (len <= MAX_INPUT)
+                .then_some(())
+                .ok_or(FailureKind::InvalidResponse),
+        };
+        collect(BLOCK.as_bytes(), Some(visits)).unwrap();
+    }
+}

@@ -46,7 +46,7 @@ pub fn ari(input: &[u8]) {
 }
 
 // RFC 4648 §§3.5 and 5. Decode independently of the client, including zero pad bits.
-fn octets(text: &str) -> Vec<u8> {
+pub(crate) fn octets(text: &str) -> Vec<u8> {
     let (mut value, mut bits) = (0_u16, 0);
     let mut output = Vec::new();
     for b in text.bytes() {

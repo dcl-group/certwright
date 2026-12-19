@@ -100,3 +100,10 @@ path = "fuzz_targets/ari.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "replacement"
+path = "fuzz_targets/replacement.rs"
+test = false
+doc = false
+bench = false

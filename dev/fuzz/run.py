@@ -12,7 +12,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VECTORS = HERE.parents[1] / "docs" / "vectors"
-TARGETS = ("url", "json", "link", "retry", "framing", "account", "csr", "order", "chain", "ari")
+TARGETS = (
+    "url", "json", "link", "retry", "framing", "account",
+    "csr", "order", "chain", "ari", "replacement",
+)
 ENV = {
     **os.environ,
     "CARGO_NET_OFFLINE": "true",
@@ -270,14 +273,10 @@ def csr_contexts():
         yield request.ljust(size, b"\x00")
 
 
-def order_contexts():
-    """RFC 8555 §§7.1.3–7.1.6, 7.4, 7.5 and 8.4 and design §§4.3 and 7.1–7.3."""
-
-    def encode(value):
-        return json.dumps(value, separators=(",", ":")).encode()
-
+def order_example():
+    """RFC 8555 §§7.1.3 and 7.4. One case-sensitive pair of authorization URLs."""
     name = {"type": "dns", "value": "Unit.Example"}
-    order = {
+    return {
         "status": "pending",
         "expires": "2026-12-19T00:00:00Z",
         "identifiers": [name | {"value": "*.unit.example"}, name],
@@ -287,6 +286,16 @@ def order_contexts():
         ],
         "finalize": "https://ca.example/finish?",
     }
+
+
+def order_contexts():
+    """RFC 8555 §§7.1.3–7.1.6, 7.4, 7.5 and 8.4 and design §§4.3 and 7.1–7.3."""
+
+    def encode(value):
+        return json.dumps(value, separators=(",", ":")).encode()
+
+    order = order_example()
+    name = order["identifiers"][1]
     for change in (
         {},
         {"status": "ready", "authorizations": []},
@@ -335,6 +344,82 @@ def order_contexts():
             yield body.ljust(size)
     for flags in (0, 1, 2, 3, 4, 5, 160, 192, 224):
         yield bytes([flags, flags, 234])
+
+
+def replacement_contexts():
+    """RFC 9773 §§4.1 and 5, RFC 4648 §§3.5 and 5, design §§9.2 and 10.1."""
+
+    def encode(value):
+        return json.dumps(value, separators=(",", ":")).encode()
+
+    def identifier(octets):
+        return base64.urlsafe_b64encode(octets).decode().rstrip("=")
+
+    order = order_example()
+    echo = identifier(bytes([1, 2, 3])) + "." + identifier(b"\0\x80")
+    wire = order | {"replaces": echo}
+    # The directory, registration and nonce child precede the fourth allocation,
+    # the original newOrder POST in this isolated observer.
+    provisional = {
+        "schema": 1,
+        "kind": "provisional_order",
+        "id": identifier(bytes([91]) * 16),
+        "revision": 6,
+        "scope": identifier(bytes([251]) * 16),
+        "generation": 9,
+        "directory": "https://CA.example:443/directory?x=%2f",
+        "dialect": "classic",
+        "observed_at": "1969-12-31T23:59:59.5000Z",
+        "parent_id": identifier(bytes([90]) * 16),
+        "parent_revision": 5,
+        "intent": identifier(bytes([7]) * 16),
+        "creation_journal": identifier(bytes([3]) * 16),
+        "creation_attempt": identifier((4).to_bytes(16, "big")),
+        "url": "https://CA.example:443/order?x=%2f&x=%2F",
+        "expected_names": ["*.unit.example", "unit.example"],
+        "replaces": echo,
+    }
+    complete = provisional | {
+        "kind": "order",
+        "revision": 7,
+        "status": "ready",
+        "authorizations": order["authorizations"],
+        "finalize": order["finalize"],
+        "not_before": "2026-12-18T00:00:00.500Z",
+        "expires": order["expires"],
+        "selected_profile": "Default-Case",
+    }
+    for doc in (wire, provisional, complete):
+        body = encode(doc)
+        yield body
+        yield body.replace(b"AQID.AIA", rb"AQID\u002eAIA")
+        yield rb'{"r\u0065places":"AQID.AIA",' + body[1:]
+        yield encode({k: v for k, v in doc.items() if k != "replaces"})
+        for value in (None, "", "AQID.AIE", "AQID.AIB", "AQID.gA", "AQID.AIA="):
+            yield encode(doc | {"replaces": value})
+        for size in (65535, 65536, 65537):
+            yield body.ljust(size)
+    for doc in (provisional, complete):
+        # Design §§9.1 and 10.1. The key and signed serial content yield
+        # 113, 114 and 115 characters including the separator.
+        for key_size, serial_size in ((64, 19), (64, 20), (65, 20)):
+            key = identifier(b"\xff" * key_size)
+            serial = identifier(b"\0" + b"\x80" * (serial_size - 1))
+            yield encode(doc | {"replaces": f"{key}.{serial}"})
+        for change in (
+            {"parent_revision": 6},
+            {"creation_attempt": identifier((5).to_bytes(16, "big"))},
+            {"url": "https://CA.example:443/order?x=%2F&x=%2F"},
+            {"expected_names": ["unit.example", "unit.example"]},
+            {"observed_at": "2026-12-18T00:00:00+00:00"},
+        ):
+            yield encode(doc | change)
+    yield encode(complete | {"status": "valid", "certificate": "https://ca.example/cert?"})
+    yield encode(wire | {"identifiers": order["identifiers"][:1], "replaces": "AQID.AIE"})
+    for size in (255, 256, 257):
+        yield encode(wire | {"replaces": "x" * size})
+    for flags in (0, 1, 2, 3, 8, 16, 128, 153, 154, 155):
+        yield bytes([flags])
 
 
 def chain_contexts():
@@ -427,6 +512,7 @@ def seeds():
         "order": list(order_contexts()),
         "chain": list(chain_contexts()),
         "ari": list(ari_contexts()),
+        "replacement": list(replacement_contexts()),
         "account": list(account_contexts()),
         "url": [
             b"../a?x=%2f&x=%2F&y=",

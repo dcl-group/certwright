@@ -66,14 +66,30 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   and later observation IDs, quarantine, ready and certificate handles and the exact digest input
   for [literal tokens](../../docs/vectors/tokens.json). Distinct sentinel digests distinguish the
   public JWK from the SPKI. The script never publishes DNS or acknowledges a challenge.
+- [`replacement`](src/issuance/replacement.rs) supplies the input as a replacement order creation
+  response and as each [v1 order record](src/issuance/replacement/records.rs). The caller supplies
+  the synthetic issuer account, prior leaf, original attempt, Location and record versions
+  separately. Compare the protected target and actual
+  [replacement payload](https://www.rfc-editor.org/rfc/rfc9773#section-5), exact echo, creation
+  outcome and reconciliation or quarantine decision. Each input must also produce a successful
+  replacement, round-trip both record kinds and allow an explicit order read after local withdrawal
+  of the predecessor. Only the generated complete record reaches that read. Selected cases add a
+  missing or changed echo or a conflicting authorization URL. Check exact history, DNS sets,
+  timestamps and canonical re-encoding. An ordinary intent must reject either replacement record. No
+  script authenticates storage, polls ARI or repeats a creation.
 - [`chain`](src/issuance/chain.rs) reconciles a valid order before passing the input to
   `Client::download` as an ordinary PEM response. Inputs starting with the DER SEQUENCE tag through
   48,000 bytes also get a strict PEM wrapper. Compare accepted PEM and the digest input byte for
   byte and independently re-encode every returned DER block in order. Each input must also produce
   an accepted two-block chain with varied line endings, separator and opaque signature bytes. The
-  runner also wraps the public leaf and issuer from [the signed flow](../../docs/vectors/flow.json).
-  This checks [ordinary envelope syntax](../../docs/design/08-certificates.md#81-primary-candidate)
-  and preservation. No certificate, signature or trust path is verified.
+  script selects two
+  [ordinary alternate visits](../../docs/design/08-certificates.md#82-link-traversal) under the same
+  grant. Check the exact signed targets, empty payloads, advertising and fetch attempts, cycle
+  exclusion and shared destination. Require acceptance of the original leaf with a different
+  intermediate. For the other visit, change one signature octet or supply the raw body again and
+  compare the first DER block with the primary. Keep previous results on failure. The runner also
+  wraps the public leaf and issuer from [the signed flow](../../docs/vectors/flow.json). No
+  certificate, signature or trust path is verified.
 - [`ari`](src/ari.rs) processes raw DER and JSON separately. Generated certificates vary the key
   identifier and positive serial from
   [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1). Decode the resulting path
@@ -122,13 +138,15 @@ The single-threaded parser checks count cumulative Rust allocations after test s
 positive growth by reallocation. Enforce 16 MiB per exchange and 8 MiB from body delivery through
 validation, settlement and publication, per direct field inspection, for URL checks or for a
 complete account projection case. The same 8 MiB limit applies separately to each CSR preflight and
-each measured public issuance operation, including the local DNS-01 calculation. The
+each measured public issuance operation, including the local DNS-01 calculation, predecessor
+construction and each order record projection or decode with re-encoding. The
 [issuance scripts](src/issuance.rs) cap response bodies at 65,536 bytes and accept inputs through
-65,537 bytes to check refusal before body delivery. They construct separate comparison trees and PEM
-encodings outside the measured calls. These intervals include client bookkeeping. They exclude
-corpus construction, libFuzzer and the surrounding process. Wire and object limits apply
-independently. libFuzzer sets separate ceilings of 1,024 MiB process RSS, 64 MiB per allocation and
-two seconds per input.
+65,537 bytes to check refusal before body delivery. The replacement script also lowers both record
+limits to 65,536 bytes. The scripts build response and record comparison trees and PEM encodings
+outside the measured calls. The intervals include client bookkeeping and the in-memory peer's checks
+of outgoing replacement and alternate requests. They exclude corpus construction, libFuzzer and the
+surrounding process. Wire and object limits apply independently. libFuzzer sets separate ceilings of
+1,024 MiB process RSS, 64 MiB per allocation and two seconds per input.
 
 A failing run leaves its corpus, log and any reproducer inside the printed directory under
 `target/`. Minimize there, reproduce without instrumentation and add a synthetic regression in the

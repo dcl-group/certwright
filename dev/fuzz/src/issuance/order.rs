@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use certwright::{
     AuthorizationRef, BindingConflict, Certainty, Clock, CreationAction, DnsName, FailureKind,
-    ObservationId, OrderOrigin, OrderSnapshot, OrderStatus, Purpose, Target,
+    ObservationId, OrderOrigin, OrderReference, OrderSnapshot, OrderStatus, Outcome, Purpose,
+    Target,
 };
 use serde_json::{Value, from_slice, json, to_vec};
 
@@ -40,47 +41,63 @@ pub fn order(input: &[u8]) {
 
 fn creation(body: &[u8]) -> Result<(), (FailureKind, Option<BindingConflict>)> {
     let replies = [Reply::new(Purpose::NewOrder, body)];
-    issuance(&replies, |s| {
-        let reply = create(s);
-        let id = replies[0].check(&reply);
-        match reply {
-            Ok(accepted) => {
-                let wire = from_slice(body).unwrap();
-                compare(&accepted.value, &wire, id, id);
-                assert!(accepted.evidence.provisional_order.is_none());
-                Ok(())
-            }
-            Err(failure) => {
-                // Design §§3.2 and 7.1. The peer always supplies a usable 201 Location.
-                assert_eq!(failure.effect, Certainty::Unknown);
-                assert!(matches!(
-                    failure.kind,
-                    FailureKind::InvalidResponse
-                        | FailureKind::BindingMismatch
-                        | FailureKind::PolicyDenied
-                ));
-                let facts = &failure.evidence;
-                assert_eq!(
-                    facts.binding_conflict.is_some(),
-                    failure.kind == FailureKind::BindingMismatch
-                );
-                if facts.binding_conflict == Some(BindingConflict::Confirmed) {
-                    assert_eq!(failure.creation_action(), CreationAction::Quarantine);
-                    assert!(facts.provisional_order.is_none());
-                } else {
-                    assert_eq!(failure.creation_action(), CreationAction::ReconcileLocation);
-                    let reference = facts.provisional_order.as_ref().unwrap();
-                    assert!(reference.url().as_str().eq(LOCATION));
-                    assert_eq!(reference.intent().creation(), id);
-                    assert!(reference.details().is_none());
-                }
-                Err((failure.kind, facts.binding_conflict))
-            }
-        }
-    })
+    issuance(&replies, |s| created(&replies[0], create(s)).map(drop))
 }
 
-fn compare(order: &OrderSnapshot, wire: &Value, creation: ObservationId, observed: ObservationId) {
+pub(super) fn created(
+    response: &Reply<'_>,
+    reply: Outcome<OrderSnapshot>,
+) -> Result<OrderSnapshot, (FailureKind, Option<BindingConflict>)> {
+    let id = response.check(&reply);
+    match reply {
+        Ok(accepted) => {
+            let wire = from_slice(response.body).unwrap();
+            compare(&accepted.value, &wire, id, id, response.replaces);
+            assert!(accepted.evidence.provisional_order.is_none());
+            Ok(accepted.value)
+        }
+        Err(failure) => {
+            // Design §§3.2 and 7.1. The peer always supplies a usable 201 Location.
+            assert_eq!(failure.effect, Certainty::Unknown);
+            assert!(matches!(
+                failure.kind,
+                FailureKind::InvalidResponse
+                    | FailureKind::BindingMismatch
+                    | FailureKind::PolicyDenied
+            ));
+            let facts = &failure.evidence;
+            assert_eq!(
+                facts.binding_conflict.is_some(),
+                failure.kind == FailureKind::BindingMismatch
+            );
+            if facts.binding_conflict == Some(BindingConflict::Confirmed) {
+                assert_eq!(failure.creation_action(), CreationAction::Quarantine);
+                assert!(facts.provisional_order.is_none());
+            } else {
+                assert_eq!(failure.creation_action(), CreationAction::ReconcileLocation);
+                let reference = facts.provisional_order.as_ref().unwrap();
+                assert!(reference.url().as_str().eq(LOCATION));
+                assert_eq!(reference.intent().creation(), id);
+                check_predecessor(reference, response.replaces);
+                assert!(reference.details().is_none());
+            }
+            Err((failure.kind, facts.binding_conflict))
+        }
+    }
+}
+
+fn check_predecessor(reference: &OrderReference, replaces: Option<&str>) {
+    let predecessor = reference.intent().predecessor();
+    documents::exact(predecessor.map(|p| p.identifier().as_str()), replaces);
+}
+
+pub(super) fn compare(
+    order: &OrderSnapshot,
+    wire: &Value,
+    creation: ObservationId,
+    observed: ObservationId,
+    replaces: Option<&str>,
+) {
     let view = order.observation();
     let details = view.details();
     let first = observed == creation;
@@ -138,12 +155,14 @@ fn compare(order: &OrderSnapshot, wire: &Value, creation: ObservationId, observe
             observed
         );
     }
-    // ACME Profiles draft 03 §4 and RFC 9773 §5. No replacement was requested.
+    // ACME Profiles draft 03 §4 and RFC 9773 §5. Compare both the actual echo
+    // and the retained intent to the independently selected request.
     documents::exact(
         details.selected_profile(),
         wire.get("profile").map(|v| v.as_str().unwrap()),
     );
-    assert!(wire.get("replaces").is_none());
+    documents::exact(wire.get("replaces").map(|v| v.as_str().unwrap()), replaces);
+    check_predecessor(order.reference(), replaces);
     assert_eq!(details.expires().is_some(), wire.get("expires").is_some());
     assert_eq!(
         details.not_before().is_some(),
@@ -232,7 +251,7 @@ fn generated(input: &[u8]) {
     issuance(&replies, |s| {
         let parent = pending(s, &replies[0]);
         let creation = parent.observation().observed_by();
-        compare(&parent, &initial, creation, creation);
+        compare(&parent, &initial, creation, creation, None);
         let details = parent.observation().details();
         assert_eq!(details.not_before(), Some(Frozen.utc()));
         assert_eq!(
@@ -250,7 +269,7 @@ fn generated(input: &[u8]) {
             assert_eq!(failure.evidence.binding_conflict, Some(conflict));
         } else {
             let current = later.expect("generated order refused").value;
-            compare(&current, &next, creation, id);
+            compare(&current, &next, creation, id, None);
             assert_eq!(current.status(), &expected);
             assert!(current.observation().revision() > parent.observation().revision());
         }

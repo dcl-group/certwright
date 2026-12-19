@@ -4,7 +4,8 @@
 use std::time::Duration;
 
 use certwright::{
-    Clock, CollectionBudget, Digest, FailureKind, Formats, MediaType, Primary, Purpose, RecordId,
+    Alternate, Clock, CollectionBudget, Digest, FailureKind, Formats, MediaType, PathRef, Primary,
+    Purpose, RecordId, Relation,
 };
 use serde_json::{json, to_vec};
 
@@ -12,7 +13,7 @@ use crate::{
     Frozen,
     account::{
         MAX_INPUT,
-        wire::{issuance, run},
+        wire::{Session, issuance, run},
     },
     csr::{sequence, tlv},
     measured,
@@ -28,7 +29,22 @@ const RAW_DER: usize = 48_000;
 const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
 const END: &str = "-----END CERTIFICATE-----";
 
-/// Exercise a raw PEM body, a DER input wrapped as PEM and a generated two-block chain.
+// RFC 8555 §§6.4 and 7.4.2, RFC 8288 §3, design §8.2. The two targets differ
+// only in percent escape case. Ignore the self-link and the cycle back to the primary.
+const LEFT: &str = "https://CA.example:443/issuer?x=%2f";
+const RIGHT: &str = "https://CA.example:443/issuer?x=%2F";
+const LINKS: &str =
+    r#"<issuer?x=%2f>; rel="up ALTERNATE", <>; rel=alternate, <issuer?x=%2F>; rel=alternate"#;
+// RFC 8288 §§3.1–3.3. A repeated target merges relations. A different
+// anchor cannot grant a third edge even when the query differs only in case.
+const EXPLICIT_LINKS: &str = concat!(
+    r#"<https://CA.example:443/issuer?x=%2f>; rel=alternate; title="a, b", "#,
+    r#"<issuer?x=%2f>; rel=up, <ignored>; rel=alternate; anchor="?x=%2F&x=%2f", "#,
+    "<https://CA.example:443/issuer?x=%2F>; rel=alternate",
+);
+const JOIN: &str = "<cert?x=%2f&x=%2F>; rel=alternate, <issuer?x=%2F>; rel=alternate";
+
+/// Exercise raw PEM and DER, then two explicit visits under one generated primary.
 ///
 /// # Panics
 ///
@@ -37,7 +53,7 @@ pub fn chain(input: &[u8]) {
     if input.len() > MAX_INPUT + 1 {
         return;
     }
-    let _ = download(input);
+    let raw = download(input);
     // RFC 5280 §4.1. Give the DER reader direct coverage without requiring a
     // mutation to preserve the PEM grammar, line wrapping and padding as well.
     if input.starts_with(&[0x30]) && input.len() <= RAW_DER {
@@ -59,7 +75,31 @@ pub fn chain(input: &[u8]) {
         pem(&first, eol(pick)),
         pem(&second, eol(pick >> 2))
     );
-    let result = download(wire.as_bytes()).expect("generated chain refused");
+    // RFC 8555 §7.4.2. Change the issuer and the wrapping while preserving all
+    // leaf octets. On the second edge, compare a raw body with its separate
+    // primary result or change just one opaque signature byte of the valid leaf.
+    let good = format!("{}{}", pem(&first, "\r\n"), pem(&certificate(3, &[]), "\n"));
+    let changed;
+    let (trial, expected) = if input.starts_with(b"-") || pick & 128 != 0 || raw.is_ok() {
+        let expected = raw.and_then(|candidate| {
+            (candidate.leaf_der() == first)
+                .then_some(())
+                .ok_or(FailureKind::BindingMismatch)
+        });
+        (input, expected)
+    } else {
+        let mut other = first.clone();
+        *other.last_mut().unwrap() ^= 1;
+        changed = pem(&other, "\n");
+        (changed.as_bytes(), Err(FailureKind::BindingMismatch))
+    };
+    let visits = Visits {
+        via_alternate: pick & 32 != 0,
+        good: good.as_bytes(),
+        trial,
+        expected,
+    };
+    let result = collect(wire.as_bytes(), Some(visits)).expect("generated chain refused");
     assert!(
         result
             .certificates()
@@ -70,18 +110,29 @@ pub fn chain(input: &[u8]) {
 // RFC 5280 §4.1. A v1 certificate with synthetic algorithm 1.2.3.4, a common
 // name (Appendix A.1), and opaque placeholder key and signature BIT STRINGs.
 fn certificate(serial: u8, suffix: &[u8]) -> Vec<u8> {
+    envelope(&[serial], suffix, None)
+}
+
+// RFC 5280 §§4.1.2.1 and 4.1.2.9. Only a v3 template can carry extensions.
+pub(super) fn envelope(serial: &[u8], suffix: &[u8], extensions: Option<Vec<u8>>) -> Vec<u8> {
     let algorithm = sequence([tlv(6, [42, 3, 4])]);
     let attribute = sequence([tlv(6, [85, 4, 3]), tlv(12, b"Test")]);
     let name = sequence([tlv(0x31, attribute)]);
     let validity = sequence([tlv(23, b"260101000000Z"), tlv(23, b"290101000000Z")]);
     let key = sequence([algorithm.clone(), tlv(3, [0, 1])]);
     let tbs = sequence([
-        tlv(2, [serial]),
+        if extensions.is_some() {
+            tlv(0xa0, tlv(2, [2]))
+        } else {
+            Vec::new()
+        },
+        tlv(2, serial),
         algorithm.clone(),
         name.clone(),
         validity,
         name,
         key,
+        extensions.map_or_else(Vec::new, |value| tlv(0xa3, value)),
     ]);
     let bits = [b"\x00\x01".as_slice(), suffix].concat();
     sequence([tbs, algorithm, tlv(3, bits)])
@@ -113,16 +164,64 @@ fn pem(der: &[u8], eol: &str) -> String {
 }
 
 fn download(body: &[u8]) -> Result<Primary, FailureKind> {
+    collect(body, None)
+}
+
+struct Visits<'a> {
+    via_alternate: bool,
+    good: &'a [u8],
+    trial: &'a [u8],
+    expected: Result<(), FailureKind>,
+}
+
+// Design §8.3. After the first two settlements, precisely one full response
+// allowance must remain for the last separately admitted visit.
+fn grant(s: &Session<'_>, primary_len: usize, visits: Option<&Visits<'_>>) -> CollectionBudget {
+    let mut limits = s.client.limits().clone();
+    if let Some(paths) = visits {
+        limits = limits
+            .with_collection_paths(3)
+            .unwrap()
+            .with_collection_bytes(primary_len + paths.good.len() + MAX_INPUT)
+            .unwrap();
+    }
+    CollectionBudget::new(
+        RecordId::new([1; 16]).unwrap(),
+        RecordId::new([2; 16]).unwrap(),
+        Frozen.utc().checked_add(Duration::from_hours(1)).unwrap(),
+        if visits.is_some() { 3 } else { 1 },
+        &limits,
+    )
+    .unwrap()
+}
+
+fn collect(body: &[u8], visits: Option<Visits<'_>>) -> Result<Primary, FailureKind> {
     // RFC 8555 §§7.1.3, 7.4 and 7.4.2, design §§7.1 and 8.3. A valid creation
     // requires reconciliation before a download handle can exist.
     let mut order = document("valid");
     order["certificate"] = json!(CERTIFICATE);
     let valid = to_vec(&order).unwrap();
-    let replies = [
+    let mut replies = vec![
         Reply::new(Purpose::NewOrder, &valid),
         Reply::new(Purpose::ReadOrder, &valid),
         Reply::new(Purpose::Download, body),
     ];
+    if let Some(paths) = &visits {
+        replies[2].link = Some(if paths.via_alternate {
+            EXPLICIT_LINKS
+        } else {
+            LINKS
+        });
+        replies.push(Reply {
+            alternate: Some(LEFT),
+            link: Some(JOIN),
+            ..Reply::new(Purpose::Download, paths.good)
+        });
+        replies.push(Reply {
+            alternate: Some(RIGHT),
+            ..Reply::new(Purpose::Download, paths.trial)
+        });
+    }
     issuance(&replies, |s| {
         let initial = create(s);
         let creation = replies[0].check(&initial);
@@ -134,14 +233,7 @@ fn download(body: &[u8]) -> Result<Primary, FailureKind> {
         let reference = current.certificate().unwrap();
         assert_eq!(reference.order().observed_by(), read);
         assert!(reference.url().as_str().eq(CERTIFICATE));
-        let budget = CollectionBudget::new(
-            RecordId::new([1; 16]).unwrap(),
-            RecordId::new([2; 16]).unwrap(),
-            Frozen.utc().checked_add(Duration::from_hours(1)).unwrap(),
-            1,
-            s.client.limits(),
-        )
-        .unwrap();
+        let budget = grant(s, body.len(), visits.as_ref());
         let reply = measured(|| {
             run(s.client.download(
                 &s.op(6, 1),
@@ -159,6 +251,7 @@ fn download(body: &[u8]) -> Result<Primary, FailureKind> {
         })?;
         let primary = accepted.value;
         assert_eq!(primary.observed_by(), id);
+        assert_eq!(primary.metadata().observed_at(), Frozen.utc());
         assert_eq!(primary.order().intent().creation(), creation);
         assert!(
             primary.source().as_str() == CERTIFICATE && primary.order().url().as_str() == LOCATION
@@ -176,6 +269,7 @@ fn download(body: &[u8]) -> Result<Primary, FailureKind> {
             .primary()
             .unwrap();
         assert!(primary.pem() == body && saved.pem() == body);
+        assert!(saved.paths().is_empty());
         assert!(saved.certificates().eq(primary.certificates()));
         assert!(
             primary
@@ -184,12 +278,105 @@ fn download(body: &[u8]) -> Result<Primary, FailureKind> {
                 .is_some_and(|leaf| leaf == primary.leaf_der())
         );
         assert!((1..=16).contains(&primary.certificates().count()));
-        compare(body, &primary);
+        compare(body, primary.certificates());
+        if let Some(paths) = visits {
+            paths.check(s, &primary, &replies);
+            assert!(primary.pem() == body);
+        }
         Ok(primary)
     })
 }
 
-fn compare(body: &[u8], primary: &Primary) {
+impl Visits<'_> {
+    fn check(&self, s: &Session<'_>, primary: &Primary, replies: &[Reply<'_>]) {
+        let id = primary.observed_by();
+        let [left, right] = primary.paths() else {
+            panic!("expected two distinct ordinary edges")
+        };
+        for path in [left, right] {
+            assert_eq!(path.source_attempt(), id);
+            assert_eq!(path.source_metadata().target(), primary.source());
+            assert_eq!(path.source_digest(), primary.digest());
+            assert_eq!(path.incoming_sources().unwrap(), [id]);
+        }
+        assert!(left.relations().contains(&Relation::Up));
+        let good = visit(s, primary, left, &replies[3], 7).expect("same leaf refused");
+        let [joined] = good.paths() else {
+            panic!("expected one acyclic edge")
+        };
+        assert_eq!(joined.url(), right.url());
+        assert_eq!(joined.source_attempt(), good.observed_by());
+        assert_eq!(joined.source_metadata().target(), good.source());
+        assert_eq!(joined.source_digest(), good.digest());
+        assert_eq!(joined.primary_attempt(), id);
+        assert_eq!(right.incoming_sources().unwrap(), [id, good.observed_by()]);
+        let selected = if self.via_alternate { joined } else { right };
+        let trial = visit(s, primary, selected, &replies[4], 8);
+        assert_eq!(trial.map(|_| ()), self.expected);
+        assert_eq!(joined.fetched_by().unwrap(), right.fetched_by().unwrap());
+        assert_eq!(left.fetched_by().unwrap(), Some(good.observed_by()));
+    }
+}
+
+fn visit(
+    s: &Session<'_>,
+    primary: &Primary,
+    path: &PathRef,
+    reply: &Reply<'_>,
+    operation: u8,
+) -> Result<Alternate, FailureKind> {
+    crate::documents::exact(Some(path.url().as_str()), reply.alternate);
+    assert!(path.relations().contains(&Relation::Alternate));
+    assert_eq!(path.primary_attempt(), primary.observed_by());
+    assert_eq!(path.budget(), primary.budget());
+    assert_eq!(path.fetched_by().unwrap(), None);
+    let result = measured(|| {
+        run(s.client.download_alternate(
+            &s.op(operation, 1),
+            &s.account,
+            path,
+            &Formats::PemChain,
+            primary.budget(),
+        ))
+    });
+    let id = reply.check(&result);
+    assert_ne!(id, path.source_attempt());
+    let observed = result.map_err(|failed| {
+        assert_eq!(path.fetched_by().unwrap(), None);
+        s.check_digest(None);
+        failed.kind
+    })?;
+    let alternate = observed.value;
+    let saved = observed
+        .evidence
+        .decisive_attempt()
+        .unwrap()
+        .issuance
+        .alternate()
+        .unwrap();
+    assert_eq!(path.fetched_by().unwrap(), Some(id));
+    assert_eq!(alternate.observed_by(), id);
+    assert_eq!(alternate.metadata().observed_at(), Frozen.utc());
+    assert_eq!(alternate.advertised_by(), path.source_attempt());
+    assert_eq!(alternate.budget(), primary.budget());
+    assert_eq!(
+        alternate.order().intent().creation(),
+        primary.order().intent().creation()
+    );
+    assert_eq!(alternate.source(), path.url());
+    assert_eq!(alternate.media_type(), MediaType::PemChain);
+    assert_eq!(alternate.formats(), Formats::PemChain);
+    assert_eq!(alternate.digest(), Digest::new([0xff; 32]));
+    s.check_digest(Some(reply.body));
+    assert!(alternate.leaf_der() == primary.leaf_der());
+    assert!(alternate.pem() == reply.body && saved.pem() == reply.body);
+    assert!(saved.paths().is_empty() && saved.certificates().eq(alternate.certificates()));
+    assert_eq!(saved.advertised_by(), path.source_attempt());
+    compare(reply.body, alternate.certificates());
+    Ok(alternate)
+}
+
+fn compare<'a>(body: &[u8], certificates: impl Iterator<Item = &'a [u8]>) {
     // Re-encode each original DER block. Normalize line endings for this comparison
     // only, after requiring exact byte equality of the original response and journal.
     let normalized = str::from_utf8(body)
@@ -197,7 +384,7 @@ fn compare(body: &[u8], primary: &Primary) {
         .replace("\r\n", "\n")
         .replace('\r', "\n");
     let mut rest = normalized.as_str();
-    for (index, der) in primary.certificates().enumerate() {
+    for (index, der) in certificates.enumerate() {
         if index != 0 {
             rest = rest.strip_prefix('\n').unwrap_or(rest);
         }

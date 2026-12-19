@@ -4,21 +4,25 @@ use certwright::{
     AdapterResult, Certainty, Dispatched, DnsNames, Method, ObservationId, OrderInput,
     OrderSnapshot, Outcome, Purpose, Received, Stage,
 };
-use serde_json::{Value, json};
+use serde_json::{Value, from_slice, json};
 
 use crate::{
     account::{
         MAX_INPUT,
         wire::{Session, run},
     },
+    ari::octets,
+    documents::exact,
     measured,
 };
 
 mod chain;
 mod order;
+mod replacement;
 
 pub use chain::chain;
 pub use order::order;
+pub use replacement::replacement;
 
 // RFC 8555 §§6.4 and 7.1.3. Distinct authorization targets differ by just one octet.
 const NAMES: [&str; 2] = ["unit.example", "*.unit.example"];
@@ -41,11 +45,20 @@ fn document(status: &str) -> Value {
 pub(crate) struct Reply<'a> {
     purpose: Purpose,
     pub(crate) body: &'a [u8],
+    link: Option<&'a str>,
+    alternate: Option<&'static str>,
+    pub(crate) replaces: Option<&'static str>,
 }
 
 impl<'a> Reply<'a> {
     fn new(purpose: Purpose, body: &'a [u8]) -> Self {
-        Self { purpose, body }
+        Self {
+            purpose,
+            body,
+            link: None,
+            alternate: None,
+            replaces: None,
+        }
     }
 
     // RFC 8555 §§6.3–6.5, 7.4, 7.4.2, 7.5 and 9.1. Supply a fresh nonce per
@@ -61,7 +74,7 @@ impl<'a> Reply<'a> {
             Purpose::NewOrder => "https://ca.example/o",
             Purpose::ReadOrder => LOCATION,
             Purpose::ReadAuthorization => AUTH,
-            Purpose::Download => CERTIFICATE,
+            Purpose::Download => self.alternate.unwrap_or(CERTIFICATE),
             _ => panic!("unscripted operation"),
         };
         assert!(target.as_str().eq(expected), "wrong issuance target");
@@ -69,13 +82,19 @@ impl<'a> Reply<'a> {
         let accept =
             (self.purpose == Purpose::Download).then_some("application/pem-certificate-chain");
         assert_eq!(request.accept(), accept);
+        if self.replaces.is_some() || self.alternate.is_some() {
+            self.check_request(request.payload(), expected);
+        }
         let length = self.body.len().to_string();
         let fields = [
             (
                 "Content-Type",
                 accept.unwrap_or("application/json").as_bytes(),
             ),
-            ("Replay-Nonce", ["Ag", "Aw", "BA"][index].as_bytes()),
+            (
+                "Replay-Nonce",
+                ["Ag", "Aw", "BA", "Bg", "Bw"][index].as_bytes(),
+            ),
             ("Content-Length", length.as_bytes()),
         ];
         if self.purpose == Purpose::NewOrder {
@@ -87,7 +106,31 @@ impl<'a> Reply<'a> {
                 self.body,
             )
         } else {
-            request.respond(&target, 200, fields, self.body)
+            let link = self.link.map(|value| ("Link", value.as_bytes()));
+            request.respond(&target, 200, fields.into_iter().chain(link), self.body)
+        }
+    }
+
+    // RFC 7515 §7.2.2, RFC 8555 §§6.3–6.4 and 7.4, RFC 9773 §5. Check the
+    // actual protected target and payload without using the client's encoder.
+    fn check_request(&self, request: &[u8], target: &str) {
+        let jws: Value = from_slice(request).unwrap();
+        let header: Value = from_slice(&octets(jws["protected"].as_str().unwrap())).unwrap();
+        exact(header["url"].as_str(), Some(target));
+        let payload = jws["payload"].as_str().unwrap();
+        if let Some(id) = self.replaces {
+            assert_eq!(self.purpose, Purpose::NewOrder);
+            let actual: Value = from_slice(&octets(payload)).unwrap();
+            let expected = json!({
+                "identifiers": NAMES.map(|value| json!({"type":"dns", "value":value})),
+                "replaces": id,
+            });
+            assert!(
+                actual == expected,
+                "different replacement intent on the wire"
+            );
+        } else {
+            assert!(payload.is_empty(), "alternate requires POST-as-GET");
         }
     }
 
@@ -114,6 +157,7 @@ impl<'a> Reply<'a> {
         assert_eq!(post.status, Some(if creation { 201 } else { 200 }));
         assert!(post.handed_off() && post.headers_recorded && post.settled);
         assert_eq!(post.body_bytes, delivered.then_some(self.body.len()));
+        assert_eq!(post.body_grant, Some(MAX_INPUT));
         assert_eq!(post.issuance.binding_conflict(), evidence.binding_conflict);
         if !creation {
             assert_eq!(post.effect, Certainty::NotApplicable);
@@ -136,7 +180,14 @@ impl<'a> Reply<'a> {
                     order.observed_by()
                 }
                 Purpose::ReadAuthorization => post.issuance.authorization().unwrap().observed_by(),
-                Purpose::Download => post.issuance.primary().unwrap().observed_by(),
+                Purpose::Download if self.alternate.is_some() => {
+                    assert!(post.issuance.primary().is_none());
+                    post.issuance.alternate().unwrap().observed_by()
+                }
+                Purpose::Download => {
+                    assert!(post.issuance.alternate().is_none());
+                    post.issuance.primary().unwrap().observed_by()
+                }
                 _ => panic!("unscripted observation"),
             };
             assert_eq!(recorded, id);
@@ -150,6 +201,7 @@ impl<'a> Reply<'a> {
                 }
             );
             assert!(post.issuance.order().is_none() && post.issuance.primary().is_none());
+            assert!(post.issuance.alternate().is_none());
             // A well-formed authorization can still deny a direct challenge route.
             // Design §7.2 requires the facts even on that policy refusal.
             let denied = self.purpose == Purpose::ReadAuthorization
