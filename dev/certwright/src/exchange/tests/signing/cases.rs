@@ -206,6 +206,80 @@ fn the_replacement_is_exclusive_before_settlement_and_dropped_with_the_owner() {
     assert_eq!(compete(), Ok(()));
 }
 
+// RFC 8555 §6.5 and design §§4.3, 5.2. A replacement has its own reservation. It cannot
+// evict a reusable grant, even when every partition belongs to another pending account.
+#[test]
+fn retry_preserves_all_sixty_four_cached_nonces() {
+    use crate::{
+        KeyFingerprint,
+        nonce::{self, Partition},
+    };
+    use base64ct::{Base64UrlUnpadded, Encoding};
+    use std::time::Duration;
+
+    let h = setup(
+        Log::default(),
+        vec![
+            fresh(),
+            Reply::rejection("AA", Some("AQ")),
+            Reply::success("AQ", None),
+        ],
+    );
+    let limits = h.client.limits();
+    assert_eq!((limits.partition_nonces(), limits.cached_nonces()), (8, 64));
+    let revision = h.directory.endpoint_revision();
+    let now = Duration::ZERO;
+    let partition = |n| Partition::Pending(KeyFingerprint::from_v1([n; 32]));
+    let values: Vec<_> = (32..96)
+        .map(|v| {
+            let mut out = [0; 2];
+            Base64UrlUnpadded::encode(&[v], &mut out).unwrap();
+            out
+        })
+        .collect();
+    let (partitions, []) = values.as_chunks::<8>() else {
+        panic!("expected full partitions");
+    };
+    assert_eq!(partitions.len(), 8);
+    for (n, chunk) in (16..24).zip(partitions) {
+        let session = h.client.nonces.begin(revision, partition(n)).unwrap();
+        for item in chunk {
+            let grant = nonce::parse([item.as_slice()].into_iter(), limits)
+                .1
+                .unwrap();
+            session.cache(grant, now, now).unwrap();
+        }
+    }
+
+    let result = h.register(1, 3).unwrap();
+    let [first, child, retry] = result.evidence.attempts.as_slice() else {
+        panic!("expected one acquisition and two signed attempts");
+    };
+    assert_eq!(child.method, Method::Head);
+    assert_eq!(child.parent, Some(first.id));
+    assert_eq!(first.effect, Certainty::Rejected);
+    assert!(first.rejection.unwrap().acknowledged && first.settled);
+    assert_eq!(retry.retry_of, Some(first.id));
+    assert_eq!(retry.effect, Certainty::Confirmed);
+    assert_eq!(h.log.count(Sign), 2);
+    assert_eq!(h.log.count(Debit), 3);
+    assert_eq!(h.log.count(Reject), 1);
+    assert_eq!(h.log.count(Release), 2);
+
+    for (n, chunk) in (16..24).zip(partitions) {
+        for expected in chunk.iter().rev() {
+            let mut session = h.client.nonces.begin(revision, partition(n)).unwrap();
+            assert!(session.checkout(now).unwrap());
+            assert!(session.current(now).unwrap() == expected.as_slice());
+        }
+        let mut empty = h.client.nonces.begin(revision, partition(n)).unwrap();
+        assert!(!empty.checkout(now).unwrap());
+    }
+    let pending = Partition::Pending(h.claim.fingerprint());
+    let mut own = h.client.nonces.begin(revision, pending).unwrap();
+    assert!(!own.checkout(now).unwrap());
+}
+
 #[test]
 fn local_capacity_failure_does_not_hide_the_rejection_or_trigger_a_fetch() {
     use crate::nonce::{self, Partition};

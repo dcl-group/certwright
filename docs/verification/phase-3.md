@@ -103,11 +103,14 @@ one buffer. These cases distinguish refusal at the head from refusal at completi
 establish incremental TLS delivery. An error never refills the pool.
 
 Only a complete HTTP 400 badNonce with a durably acknowledged rejection and a fresh response nonce
-can qualify for an automatic retry. Keep that value exclusive through settlement and pin release.
-Check a full live pool separately from a missing or repeated replacement. Test the six-POST ceiling
-independently of the caller budget. A concurrent confirmation, retirement or purge between rejection
-and the next reservation leaves one signature and no additional POST. The rejected attempt settles,
-and the refused successor has a separate fence. Replacing and then restoring the same endpoint URL
+can qualify for an automatic retry. Keep that value exclusive through settlement and pin release. At
+the 64-entry cache limit, verify one HEAD and two signed POSTs. Check that the retry uses the
+replacement and that all eight partitions still return their eight original values exactly once.
+Separately, with 1,024 active reservations including the rejected nonce, require a local capacity
+failure with the rejection intact and no additional fetch. Test the six-POST ceiling independently
+of the caller budget. A concurrent confirmation, retirement or purge between rejection and the next
+reservation leaves one signature and no additional POST. The rejected attempt settles, and the
+refused successor has a separate fence. Replacing and then restoring the same endpoint URL
 invalidates the old revision. Refreshing an identical map preserves eligible cached values.
 
 ## Signed diagnostics
