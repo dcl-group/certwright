@@ -36,6 +36,29 @@ pub(crate) struct Document {
     pub(crate) error: Option<Problem>,
 }
 
+impl Document {
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
+        DnsNames,
+        super::OrderDetails,
+        Option<String>,
+        Option<Problem>,
+    ) {
+        let details = super::OrderDetails {
+            status: super::OrderStatus::observed(self.status),
+            expires: self.expires,
+            not_before: self.not_before,
+            not_after: self.not_after,
+            profile: self.profile,
+            finalize: self.finalize,
+            authorizations: self.authorizations,
+            certificate: self.certificate,
+        };
+        (self.identifiers, details, self.replaces, self.error)
+    }
+}
+
 impl fmt::Debug for Document {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("Document").finish_non_exhaustive()
@@ -150,7 +173,7 @@ impl Object for Identifier {
     }
 }
 
-struct Url<'a>(&'a Limits);
+pub(crate) struct Url<'a>(pub(crate) &'a Limits);
 
 impl<'de> DeserializeSeed<'de> for Url<'_> {
     type Value = Target;

@@ -327,6 +327,17 @@ impl Plan {
         self.issuance.as_ref().map(|plan| &plan.action)
     }
 
+    /// Shared search grant for a page, a read-only candidate or an auxiliary nonce exchange.
+    /// Check the full page or candidate binding on the signed parent before granting its permit.
+    #[must_use]
+    pub fn listing(&self) -> Option<&crate::ListingBudget> {
+        match &self.issuance.as_ref()?.action {
+            crate::Issuance::ListOrders(page) => Some(page.before().budget()),
+            crate::Issuance::InspectOrder(candidate) => Some(candidate.source().budget()),
+            _ => None,
+        }
+    }
+
     /// Parent collection for a signed download or its HEAD/GET nonce exchange.
     /// Use the actual method and purpose on this plan for path and byte accounting.
     #[must_use]

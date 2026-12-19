@@ -123,6 +123,15 @@ impl OrderDetails {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<(), FailureKind> {
+        self.check_fields(intent.requested_profile(), routing, limits)
+    }
+
+    pub(crate) fn check_fields(
+        &self,
+        requested_profile: Option<&str>,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+    ) -> Result<(), FailureKind> {
         // RFC 8555 §7.1.3. Apply the same structural checks to wire and restored resources.
         let status = self.status.as_str();
         if status.is_empty()
@@ -142,10 +151,7 @@ impl OrderDetails {
         {
             return Err(FailureKind::InvalidResponse);
         }
-        if intent
-            .requested_profile()
-            .is_some_and(|name| self.selected_profile() != Some(name))
-        {
+        if requested_profile.is_some_and(|name| self.selected_profile() != Some(name)) {
             return Err(FailureKind::BindingMismatch);
         }
         let allow = |purpose, target| {

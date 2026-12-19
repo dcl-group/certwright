@@ -41,6 +41,7 @@ mod exchange;
 mod https;
 mod identity;
 mod jose;
+mod listing;
 mod names;
 mod nonce;
 mod order;
@@ -65,6 +66,7 @@ pub use exchange::*;
 #[cfg(feature = "https")]
 pub use https::{HttpsBody, HttpsError, HttpsTransport, TokioClock};
 pub use identity::*;
+pub use listing::*;
 pub use names::{DnsName, DnsNameError, DnsNames};
 pub use nonce::NonceStatus;
 pub use order::*;

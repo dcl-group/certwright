@@ -141,7 +141,15 @@ struct Key {
 struct Provider(Arc<Log>);
 
 impl Crypto for Provider {
-    fn sha256(&self, _: &[u8]) -> AdapterResult<Digest> {
+    fn sha256(&self, input: &[u8]) -> AdapterResult<Digest> {
+        // Listing tests need distinct, exact SHA-256 URL digests. Keep the synthetic
+        // fingerprint and deterministic signer used by the rest of this fixture.
+        #[cfg(feature = "aws-lc-rs")]
+        if input.starts_with(b"https://") {
+            return crate::AwsLcCrypto.sha256(input);
+        }
+        #[cfg(not(feature = "aws-lc-rs"))]
+        let _ = input;
         Ok(Digest::new([8; 32]))
     }
     fn validate_key(&self, _: &PublicKey) -> AdapterResult<()> {

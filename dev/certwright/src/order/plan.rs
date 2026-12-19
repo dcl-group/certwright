@@ -21,6 +21,10 @@ use super::{Guard, OrderInput, OrderReference, ReadyOrder, same_account};
 pub enum Issuance {
     /// A separately approved creation. Keep the requested set and profile with the intent.
     Create(OrderInput),
+    /// One page in a separately authorized investigation.
+    ListOrders(crate::PageRequest),
+    /// Read-only candidate inspection. Never create an order lineage from a search hit.
+    InspectOrder(crate::ListedCandidate),
     /// Reconcile this exact order. Check that the creation has not been quarantined.
     ReadOrder(OrderReference),
     /// One listed authorization and its order observation.
@@ -46,7 +50,8 @@ impl Issuance {
     pub(crate) fn purpose(&self) -> Purpose {
         match self {
             Self::Create(_) => Purpose::NewOrder,
-            Self::ReadOrder(_) => Purpose::ReadOrder,
+            Self::ListOrders(_) => Purpose::ListOrders,
+            Self::ReadOrder(_) | Self::InspectOrder(_) => Purpose::ReadOrder,
             Self::ReadAuthorization(_) => Purpose::ReadAuthorization,
             Self::ReadChallenge(_) => Purpose::ReadChallenge,
             Self::Acknowledge(_) => Purpose::Acknowledge,
@@ -59,6 +64,8 @@ impl Issuance {
         match self {
             Self::Create(_) | Self::Finalize { .. } | Self::Acknowledge(_) => Certainty::Unsent,
             Self::ReadOrder(_)
+            | Self::ListOrders(_)
+            | Self::InspectOrder(_)
             | Self::ReadAuthorization(_)
             | Self::ReadChallenge(_)
             | Self::Download(_) => Certainty::NotApplicable,
@@ -69,6 +76,8 @@ impl Issuance {
         match self {
             Self::Create(_) => directory.data().new_order(),
             Self::ReadOrder(reference) => reference.url(),
+            Self::ListOrders(page) => page.url(),
+            Self::InspectOrder(candidate) => candidate.url(),
             Self::ReadAuthorization(reference) => reference.url(),
             Self::ReadChallenge(reference) => reference.url(),
             Self::Acknowledge(approval) => approval.challenge().url(),
@@ -126,6 +135,14 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                     selected.check(directory, &self.limits)?;
                 }
                 (None, None)
+            }
+            Issuance::ListOrders(page) => {
+                page.before().check(account.state, &self.limits)?;
+                (None, Some(page.before().budget().expires()))
+            }
+            Issuance::InspectOrder(candidate) => {
+                candidate.source().check(account.state, &self.limits)?;
+                (None, Some(candidate.source().budget().expires()))
             }
             Issuance::ReadOrder(reference) => {
                 self.check_order(parent, reference)?;

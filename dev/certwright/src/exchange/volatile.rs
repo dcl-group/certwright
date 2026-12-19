@@ -21,6 +21,7 @@ use super::{
 };
 
 mod collection;
+mod listing;
 mod orders;
 
 const MAX_ATTEMPTS: usize = 1_024;
@@ -80,6 +81,7 @@ struct Ledger {
     enrollment: Option<AttemptId>,
     orders: orders::Orders,
     collections: collection::Collections,
+    searches: listing::Searches,
 }
 
 struct Operation {
@@ -450,6 +452,7 @@ impl VolatileObserver {
             .check(now)
             .and_then(|()| ledger.orders.admit(plan))
             .and_then(|()| ledger.collections.admit(plan))
+            .and_then(|()| ledger.searches.admit(plan))
         {
             Ok(()) => {
                 let row = ledger.entry(plan)?;
@@ -518,6 +521,7 @@ impl VolatileObserver {
             match ledger
                 .check(sample.now)
                 .and_then(|()| ledger.orders.check(plan))
+                .and_then(|()| ledger.searches.check(plan))
                 .and_then(|()| ledger.collections.allowance(plan))
             {
                 Ok(_) if !operation.has_credit() => {
@@ -542,6 +546,7 @@ impl VolatileObserver {
             row.live = live;
             ledger.orders.record(plan);
             ledger.collections.record(plan, receipt.body_limit())?;
+            ledger.searches.record(plan)?;
             if registration && matches!(plan.origin(), AttemptOrigin::Initial) {
                 ledger.enrollment = Some(plan.attempt());
             }
@@ -643,6 +648,7 @@ impl VolatileObserver {
         let allocated = ledger.allocated;
         ledger.orders.finish(settlement, allocated);
         ledger.collections.finish(settlement)?;
+        ledger.searches.finish(settlement)?;
         Ok(())
     }
 }

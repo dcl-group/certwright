@@ -12,6 +12,8 @@ use super::{
 };
 
 mod download;
+#[cfg(feature = "aws-lc-rs")]
+mod listing;
 
 type Host<'a> = Account<'a, Key, Inventory>;
 
@@ -35,8 +37,8 @@ fn body(expected: &'static str, supplied: &'static str, bytes: &'static [u8]) ->
     }
 }
 
-fn script(order: &'static [u8], extra: impl IntoIterator<Item = Reply>) -> Vec<Reply> {
-    let mut replies = vec![
+fn account_script() -> Vec<Reply> {
+    vec![
         Reply::head(200, Some("AA")),
         Reply {
             bytes: br#"{"status":"valid","orders":"https://ca.example/orders"}"#,
@@ -45,12 +47,16 @@ fn script(order: &'static [u8], extra: impl IntoIterator<Item = Reply>) -> Vec<R
             ..Reply::success("AA", None)
         },
         Reply::head(200, Some("AQ")),
-        Reply {
-            status: 201,
-            extra: &[("Location", b"/o")],
-            ..body("AQ", "Ag", order)
-        },
-    ];
+    ]
+}
+
+fn script(order: &'static [u8], extra: impl IntoIterator<Item = Reply>) -> Vec<Reply> {
+    let mut replies = account_script();
+    replies.push(Reply {
+        status: 201,
+        extra: &[("Location", b"/o")],
+        ..body("AQ", "Ag", order)
+    });
     replies.extend(extra);
     replies
 }

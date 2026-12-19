@@ -186,6 +186,7 @@ fn creation(plan: &Plan) -> Option<ObservationId> {
     match plan.issuance()? {
         Issuance::Create(_) => Some(ObservationId::new(plan.journal(), plan.attempt())),
         Issuance::ReadOrder(reference) => Some(reference.intent().creation()),
+        Issuance::ListOrders(_) | Issuance::InspectOrder(_) => None,
         Issuance::Download(request) => Some(
             request
                 .certificate()
@@ -286,7 +287,7 @@ impl Orders {
                 });
                 return Ok(());
             }
-            None => {}
+            None | Some(Issuance::ListOrders(_) | Issuance::InspectOrder(_)) => {}
         }
         self.validation.admit(plan)
     }

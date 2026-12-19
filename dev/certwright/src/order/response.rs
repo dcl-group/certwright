@@ -8,9 +8,8 @@ use crate::{
 };
 
 use super::{
-    BindingConflict, Issuance, IssuePlan, ObservationId, OrderDetails, OrderIntent,
-    OrderObservation, OrderOrigin, OrderReference, OrderSnapshot, OrderStatus, book::Change,
-    state::OrderView, wire,
+    BindingConflict, Issuance, IssuePlan, ObservationId, OrderIntent, OrderObservation,
+    OrderOrigin, OrderReference, OrderSnapshot, book::Change, state::OrderView, wire,
 };
 
 /// Additional facts about a resource response. Never use these as an admission or approval.
@@ -22,11 +21,25 @@ pub struct IssuanceEvidence {
     pub(crate) authorization: Option<Arc<crate::AuthorizationObservation>>,
     pub(crate) challenge: Option<Arc<crate::ChallengeObservation>>,
     pub(crate) primary: Option<crate::Primary>,
+    pub(crate) page: Option<crate::OrderPage>,
+    pub(crate) candidate: Option<crate::CandidateEvidence>,
 }
 
 redacted!(IssuanceEvidence);
 
 impl IssuanceEvidence {
+    /// Complete page to commit together with all distinct candidate charges.
+    #[must_use]
+    pub const fn page(&self) -> Option<&crate::OrderPage> {
+        self.page.as_ref()
+    }
+
+    /// Read-only listed order evidence. This never updates the original order record.
+    #[must_use]
+    pub const fn candidate(&self) -> Option<&crate::CandidateEvidence> {
+        self.candidate.as_ref()
+    }
+
     /// A complete unverified primary. Commit its protected artifact and the reverse
     /// fetch association before marking a path complete (design §10.1).
     #[must_use]
@@ -148,16 +161,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 )
                 .ok_or(FailureKind::InvalidResponse)?,
         };
-        let details = OrderDetails {
-            status: OrderStatus::observed(doc.status),
-            expires: doc.expires,
-            not_before: doc.not_before,
-            not_after: doc.not_after,
-            profile: doc.profile,
-            finalize: doc.finalize,
-            authorizations: doc.authorizations,
-            certificate: doc.certificate,
-        };
+        let (_, details, replaces, problem) = doc.into_parts();
         // A classic order never requests a replacement. An unsolicited echo cannot
         // establish predecessor authority (RFC 9773 §5 and design §9.2).
         // A missing echo or a newly forbidden routing target must not conceal a
@@ -167,7 +171,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Err(refuse(facts, conflict));
         }
-        if doc.replaces.is_some() {
+        if replaces.is_some() {
             return Err(refuse(facts, BindingConflict::Provisional));
         }
         if let Err(kind) = details.check(known.intent(), &self.routing, &self.limits) {
@@ -195,6 +199,6 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         });
         facts.order = Some(Arc::clone(&observation));
         let view = OrderView { observation, guard };
-        Ok(Decoded::confirmed(OrderSnapshot::observed(view, doc.error)))
+        Ok(Decoded::confirmed(OrderSnapshot::observed(view, problem)))
     }
 }
