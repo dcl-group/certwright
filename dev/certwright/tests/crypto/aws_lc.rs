@@ -6,9 +6,9 @@ use aws_lc_rs::{
     digest::SHA384,
     hmac::{self, HMAC_SHA256, HMAC_SHA384},
     signature::{
-        ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING,
-        ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaCurve, EcdsaKeyPair, EcdsaSignatureFormat,
-        EcdsaSigningAlgorithm, KeyPair, UnparsedPublicKey,
+        ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED,
+        ECDSA_P256_SHA256_FIXED_SIGNING, ECDSA_P384_SHA384_FIXED_SIGNING, EcdsaCurve, EcdsaKeyPair,
+        EcdsaSignatureFormat, EcdsaSigningAlgorithm, KeyPair, UnparsedPublicKey,
     },
 };
 use certwright::{
@@ -92,6 +92,30 @@ fn published_es256_segments_thumbprint_and_tampering() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn a_valid_der_signature_is_not_a_jose_candidate() {
+    // RFC 7515 Appendix A.3 and RFC 3279 §2.2.3. Re-encode this published signature
+    // as two DER INTEGERs. Only its S needs a sign octet. Verify the alternate encoding
+    // independently, then enforce the RFC 7518 §3.4 width at the portable boundary.
+    let key = AccountKey::from_jwk(&classic()["canonicalJwk"].to_string(), &AwsLcCrypto).unwrap();
+    let fixed = decode(SIGNATURE);
+    let der = [
+        &[0x30, 0x45, 0x02, 0x20][..],
+        &fixed[..32],
+        &[0x02, 0x21, 0x00],
+        &fixed[32..],
+    ]
+    .concat();
+    let verifier = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, key.public_key().key_bytes());
+    verifier.verify(INPUT, &der).unwrap();
+    assert_eq!(
+        Signature::try_from(der.as_slice()).unwrap_err(),
+        KeyError::SignatureLength
+    );
+    let truncated = Signature::try_from(&der[..64]).unwrap();
+    assert!(AwsLcCrypto.verify_es256(&key, INPUT, &truncated).is_err());
 }
 
 #[test]
@@ -217,10 +241,10 @@ fn long_keys_and_incompatible_or_unavailable_handles() {
     );
     let foreign = handle();
     assert!(!AwsLcCrypto.supports_eab(&foreign));
-    assert_eq!(
-        ready_result(AwsLcCrypto.hs256(&foreign, input)).unwrap_err(),
-        AdapterError::PolicyDenied
-    );
+    assert!(matches!(
+        ready_result(AwsLcCrypto.hs256(&foreign, input)),
+        Err(AdapterError::PolicyDenied)
+    ));
 }
 
 #[test]
@@ -239,10 +263,10 @@ fn provider_rejects_work_beyond_the_serialized_request_ceiling() {
         ready_result(signer.sign(&input)).unwrap_err(),
         AdapterError::BudgetExhausted
     );
-    assert_eq!(
-        ready_result(AwsLcCrypto.hs256(&bound, &input)).unwrap_err(),
-        AdapterError::BudgetExhausted
-    );
+    assert!(matches!(
+        ready_result(AwsLcCrypto.hs256(&bound, &input)),
+        Err(AdapterError::BudgetExhausted)
+    ));
     assert_eq!(
         AwsLcCrypto.verify_es256(signer.public().unwrap(), &input, &signature),
         Err(AdapterError::BudgetExhausted)

@@ -1,5 +1,6 @@
 //! Negative encoding cases for design §5.4. A malformed envelope must not reach the provider.
 
+use base64ct::{Base64UrlUnpadded, Encoding};
 use certwright::{
     AccountKey, AdapterError, AdapterResult, Crypto, Digest, KeyError, PublicKey, Signature,
 };
@@ -184,7 +185,6 @@ fn coordinate_width_alphabet_and_trailing_bits_are_canonical() {
     // Drop the actual leading zero octet, then canonically encode the remaining 31 bytes.
     let y = bytes(&fields["y"]);
     let mut buffer = [0; 42];
-    let short =
-        <base64ct::Base64UrlUnpadded as base64ct::Encoding>::encode(&y[1..], &mut buffer).unwrap();
+    let short = Base64UrlUnpadded::encode(&y[1..], &mut buffer).unwrap();
     invalid_jwk(&canonical.replace(fields["y"].as_str().unwrap(), short));
 }

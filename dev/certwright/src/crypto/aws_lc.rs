@@ -178,11 +178,11 @@ mod tests {
             buffer.fill(1);
             Err(Unspecified)
         });
-        assert_eq!(failed.unwrap_err(), AdapterError::Failed);
+        assert!(matches!(failed, Err(AdapterError::Failed)));
         let short = checked_mac(|buffer| {
             buffer.fill(1);
             Ok(&mut buffer[..31])
         });
-        assert_eq!(short.unwrap_err(), AdapterError::Failed);
+        assert!(matches!(short, Err(AdapterError::Failed)));
     }
 }

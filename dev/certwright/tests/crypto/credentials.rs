@@ -82,10 +82,10 @@ fn opaque_references_and_explicit_key_length_attestation() {
         assert!(binding.key::<Provisioned>().is_some());
         assert!(binding.key::<String>().is_none());
         assert!(!Answers.supports_eab(&binding));
-        assert_eq!(
-            ready_result(Answers.hs256(&binding, b"unused")).unwrap_err(),
-            AdapterError::PolicyDenied
-        );
+        assert!(matches!(
+            ready_result(Answers.hs256(&binding, b"unused")),
+            Err(AdapterError::PolicyDenied)
+        ));
     }
 }
 
