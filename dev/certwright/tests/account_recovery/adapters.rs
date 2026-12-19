@@ -202,6 +202,7 @@ fn identify(call: Call, origin: AttemptOrigin) -> Exchange {
 
 impl Signer for Inventory {
     fn public(&self) -> AdapterResult<&AccountKey> {
+        assert_ne!(self.initial, Role::Quarantined);
         Ok(&self.key)
     }
 
@@ -221,7 +222,9 @@ impl Registry for Inventory {
         claim: &AccountClaim,
     ) -> impl Future<Output = RegistryResult<AccountRole>> + Send {
         assert_eq!((scope, claim), (&self.scope, &self.claim));
-        ready(if let Some(url) = self.confirmed.get() {
+        ready(if self.initial == Role::Quarantined {
+            Err(RegistryError::KeyConflict)
+        } else if let Some(url) = self.confirmed.get() {
             Ok(AccountRole::Active(url.clone()))
         } else if self.initial != Role::Fresh || self.pin.get().is_some() {
             Ok(AccountRole::Pending)
@@ -412,6 +415,7 @@ impl Resolver for Loopback {
         limits: &Limits,
     ) -> impl Future<Output = AdapterResult<ResolvedAddresses>> + Send {
         assert!(host.eq("localhost"));
+        pipe::commit(Fact::Resolve);
         ready(ResolvedAddresses::complete([IP], limits))
     }
 }

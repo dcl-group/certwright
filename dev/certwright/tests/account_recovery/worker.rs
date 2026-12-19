@@ -5,9 +5,10 @@ use std::env;
 use certwright::{
     Account, AccountIdentity, AccountLookup, AccountOrigin, AccountRecord, AccountReference,
     AccountRole, AccountSnapshot, AccountStatus, AttemptSummary, Certainty, ContactDiscrepancy,
-    ContactUpdate, Contacts, DirectorySnapshot, Evidence, ExternalAssociation, FailureKind,
-    ListingCapability, Method, PendingAccount, PinId, ProvisionalAccountLocation, Purpose,
-    RecordId, RecordVersion, Registration, Registry, ReleaseKind, Stage, TermsConsent, Unconfirmed,
+    ContactUpdate, Contacts, DirectorySnapshot, Evidence, ExternalAssociation, Failure,
+    FailureKind, ListingCapability, Method, PendingAccount, PinId, ProvisionalAccountLocation,
+    Purpose, RecordId, RecordVersion, Registration, Registry, RegistryError, ReleaseKind, Stage,
+    TermsConsent, Unconfirmed,
 };
 use tokio::runtime::Builder;
 
@@ -81,10 +82,37 @@ async fn work(inventory: &Inventory, run: Run) {
     let client = inventory.client();
     let saved = (run == Run::Read).then(|| restore(&client, inventory));
     let discover = inventory.op(&client, run.directory());
+    if run == Run::Read {
+        // A restored record can only supply an unconfirmed view. Ask the scheduler
+        // before discovery, then exercise the typed update calls after the read.
+        assert!(!pipe::ask(Fact::Check(Call::Update)));
+        assert!(!pipe::ask(Fact::Check(Call::RepeatUpdate)));
+        assert!(pipe::ask(Fact::Check(Call::Read)));
+    } else if run == Run::Quarantined {
+        // A fresh client has no directory for a typed lookup. The caller must enforce
+        // the retained conflict before even sending the discovery request.
+        assert_eq!(inventory.initial, Role::Quarantined);
+        assert_eq!(
+            inventory
+                .account_role(&inventory.scope, &inventory.claim)
+                .await,
+            Err(RegistryError::KeyConflict)
+        );
+        assert!(!pipe::ask(Fact::Check(Call::EarlyLookup)));
+    }
     let result = client
         .directory(&discover, inventory.scope.directory())
-        .await
-        .unwrap();
+        .await;
+    if matches!(run, Run::Held | Run::Quarantined) {
+        denied(
+            &result.unwrap_err(),
+            run.directory(),
+            Certainty::NotApplicable,
+        );
+        assert!(client.cached_directory().unwrap().is_none());
+        return;
+    }
+    let result = result.unwrap();
     let [get] = result.evidence.attempts.as_slice() else {
         panic!("expected only discovery")
     };
@@ -93,23 +121,7 @@ async fn work(inventory: &Inventory, run: Run) {
     assert_eq!(get.effect, Certainty::NotApplicable);
     let directory = result.value;
     if let Some(saved) = saved {
-        let identity = AccountIdentity::new(&directory, inventory, inventory, &inventory.claim);
-        let account = Account::new(&identity, &saved);
-        let reply = client
-            .read_account(&inventory.op(&client, Call::Read), &account)
-            .await
-            .unwrap();
-        signed(
-            &reply.evidence,
-            Call::Read,
-            Some(200),
-            Certainty::NotApplicable,
-        );
-        snapshot(inventory, &reply.value, AccountOrigin::Read);
-        let contacts = reply.value.contacts().unwrap();
-        assert!(contacts.as_slice().eq(&[peer::CONTACT]));
-        assert!(!format!("{contacts:?}").contains(peer::CONTACT));
-        pipe::commit(Fact::Refreshed);
+        reconcile(&client, inventory, &directory, &saved).await;
     } else if matches!(run, Run::Lookup | Run::Miss | Run::Conflict) {
         lookup(&client, inventory, &directory, run).await;
     } else {
@@ -117,6 +129,68 @@ async fn work(inventory: &Inventory, run: Run) {
         // The parent kills this process while it is waiting for its reply. A returned
         // account is still uncommitted unless the caller sent the distinct confirmation.
         pipe::commit(Fact::Cut);
+    }
+}
+
+fn denied(failure: &Failure, call: Call, effect: Certainty) {
+    assert_eq!(failure.evidence.operation, call.operation());
+    assert_eq!(failure.kind, FailureKind::PolicyDenied);
+    assert_eq!(failure.effect, effect);
+    assert_eq!(failure.stage, Stage::Local);
+    assert!(failure.evidence.attempts.is_empty() && failure.evidence.decisive.is_none());
+    assert!(failure.evidence.journal.is_none());
+}
+
+fn replacement(client: &Host<'_>) -> ContactUpdate {
+    let contacts = Contacts::new(&[peer::CONTACT], client.limits()).unwrap();
+    ContactUpdate::replace(contacts).unwrap()
+}
+
+async fn reconcile(
+    client: &Host<'_>,
+    inventory: &Inventory,
+    directory: &DirectorySnapshot,
+    saved: &Unconfirmed,
+) {
+    assert_eq!(
+        inventory
+            .account_role(&inventory.scope, &inventory.claim)
+            .await
+            .unwrap(),
+        AccountRole::Active(inventory.account.clone())
+    );
+    let identity = AccountIdentity::new(directory, inventory, inventory, &inventory.claim);
+    let account = Account::new(&identity, saved);
+    let failure = client
+        .read_account(&inventory.op(client, Call::UnapprovedRead), &account)
+        .await
+        .unwrap_err();
+    denied(&failure, Call::UnapprovedRead, Certainty::NotApplicable);
+    let reply = client
+        .read_account(&inventory.op(client, Call::Read), &account)
+        .await
+        .unwrap();
+    signed(
+        &reply.evidence,
+        Call::Read,
+        Some(200),
+        Certainty::NotApplicable,
+    );
+    snapshot(inventory, &reply.value, AccountOrigin::Read);
+    let contacts = reply.value.contacts().unwrap();
+    assert!(contacts.as_slice().eq(&[peer::CONTACT]));
+    assert!(!format!("{contacts:?}").contains(peer::CONTACT));
+    pipe::commit(Fact::Refreshed);
+
+    // Only the fresh observation can supply the confirmed state for an update. Test
+    // the original intent and a new ID with the exact same valid replacement.
+    let confirmed = Account::new(&identity, reply.value.usable().unwrap());
+    for call in [Call::Update, Call::RepeatUpdate] {
+        let failure = client
+            .update_contacts(&inventory.op(client, call), &confirmed, replacement(client))
+            .await
+            .unwrap_err();
+        denied(&failure, call, Certainty::Unsent);
     }
 }
 
@@ -189,13 +263,15 @@ async fn register(
     if run == Run::Uncommitted {
         return;
     }
-    assert_eq!(run, Run::Update);
+    assert!(matches!(run, Run::Update | Run::LostUpdate));
     commit(client, inventory, Call::Register, &reply.value);
     let account = Account::new(&identity, reply.value.usable().unwrap());
-    let contacts = Contacts::new(&[peer::CONTACT], client.limits()).unwrap();
-    let update = ContactUpdate::replace(contacts).unwrap();
     let reply = client
-        .update_contacts(&inventory.op(client, Call::Update), &account, update)
+        .update_contacts(
+            &inventory.op(client, Call::Update),
+            &account,
+            replacement(client),
+        )
         .await
         .unwrap();
     signed(&reply.evidence, Call::Update, Some(200), Certainty::Unknown);
@@ -226,10 +302,7 @@ async fn refuse_replay(
             )
             .await
             .unwrap_err();
-        assert_eq!(failure.kind, FailureKind::PolicyDenied);
-        assert_eq!(failure.effect, Certainty::Unsent);
-        assert_eq!(failure.stage, Stage::Local);
-        assert!(failure.evidence.attempts.is_empty());
+        denied(&failure, call, Certainty::Unsent);
     }
 }
 
@@ -275,7 +348,26 @@ async fn lookup(client: &Host<'_>, inventory: &Inventory, directory: &DirectoryS
         assert_eq!(failure.effect, Certainty::NotApplicable);
         let row = signed(&failure.evidence, call, Some(200), Certainty::NotApplicable);
         assert!(row.body_bytes.is_none());
-        assert!(failure.evidence.provisional_account.is_some());
+        let different = failure.evidence.provisional_account.as_ref().unwrap();
+        assert_eq!(different.claim(), &inventory.claim);
+        assert_eq!(different.journal(), journal_id());
+        assert_eq!(different.operation(), call.operation());
+        assert_eq!(different.attempt(), row.id);
+        assert!(
+            different
+                .as_str()
+                .eq(&format!("{}{}", inventory.origin, peer::DIFFERENT))
+        );
+        // This client still has a current directory. Its own quarantine must refuse
+        // a new lookup locally, even before the application reports the conflict.
+        let denied = client
+            .lookup_account(&inventory.op(client, Call::EarlyLookup), &identity)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.kind, FailureKind::BindingMismatch);
+        assert_eq!(denied.stage, Stage::Local);
+        assert_eq!(denied.effect, Certainty::NotApplicable);
+        assert!(denied.evidence.attempts.is_empty() && denied.evidence.journal.is_none());
         pipe::commit(Fact::Conflict);
         return;
     }

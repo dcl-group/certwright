@@ -119,7 +119,7 @@ fn post(server: &MockServer, point: &[u8], call: Call, run: Run, remote: Remote)
     }
     .unwrap();
     match (call, run) {
-        (Call::Register, Run::Lost) => signed
+        (Call::Register, Run::Lost) | (Call::Update, Run::LostUpdate) => signed
             .effect()
             .pause_at(Barrier::AfterEffect)
             .unwrap()
@@ -214,9 +214,13 @@ pub(super) fn check(
         ));
     }
     match (exchange, run) {
-        (Exchange::Primary(Call::Register), Run::Lost | Run::Queued) => {
+        (Exchange::Primary(Call::Register), Run::Lost | Run::Queued)
+        | (Exchange::Primary(Call::Update), Run::LostUpdate) => {
             assert_eq!(event.outcome, Outcome::Abrupt);
-            assert_eq!(event.response_bytes, 0);
+            assert_eq!(
+                (event.status, event.response_bytes, event.body_bytes),
+                (None, 0, 0)
+            );
         }
         (Exchange::Primary(Call::Register), Run::Headers | Run::Truncated) => {
             assert_eq!(event.outcome, Outcome::Abrupt);

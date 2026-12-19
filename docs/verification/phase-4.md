@@ -36,7 +36,11 @@ The [recovery consumer](../../dev/certwright/tests/account_recovery.rs) keeps th
 key, inventory, journal and independent peer alive in a supervisor while workers terminate. The
 delayed-acceptance case models one verified submission waiting in a queue. An intervening negative
 lookup cannot authorize replay. A later hit must match the original location when known. An
-unconfirmed contact update permits a separate authenticated read. No automatic change follows.
+unconfirmed contact update permits a separate authenticated read. The peer also accepts an update
+and withholds its reply until the worker dies. The supervisor denies work during a synthetic
+60-second recovery hold. At expiry, only the separately approved reconciliation can read the
+account. Reusing the original operation or choosing another ID cannot repeat the change. A separate
+worker inherits quarantine on conflicting account locations.
 
 The [record tests](../../dev/certwright/tests/resume.rs) check exact URL, UTC, inventory and
 revision binding against independent caller inputs. Neither a saved status nor a retained Location

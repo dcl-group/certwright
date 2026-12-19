@@ -44,6 +44,7 @@ pub(super) enum Role {
     Pending,
     Located,
     Active,
+    Quarantined,
 }
 
 pub(super) struct Startup {
@@ -68,18 +69,27 @@ pub(super) fn start() -> Startup {
         Run::Uncommitted,
         Run::Queued,
         Run::Update,
+        Run::LostUpdate,
+        Run::Held,
         Run::Miss,
         Run::Lookup,
         Run::Conflict,
+        Run::Quarantined,
         Run::Read,
     ]
     .into_iter()
     .find(|r| *r as u8 == scenario)
     .unwrap();
-    let role = [Role::Fresh, Role::Pending, Role::Located, Role::Active]
-        .into_iter()
-        .find(|r| *r as u8 == state)
-        .unwrap();
+    let role = [
+        Role::Fresh,
+        Role::Pending,
+        Role::Located,
+        Role::Active,
+        Role::Quarantined,
+    ]
+    .into_iter()
+    .find(|r| *r as u8 == state)
+    .unwrap();
     let root = block(&mut input);
     let key = AccountKey::from_spki_der(&block(&mut input), &AwsLcCrypto).unwrap();
     let record = block(&mut input);

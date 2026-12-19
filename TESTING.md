@@ -165,7 +165,11 @@ independent peer while workers exit. The cases cover a lost response, an acknowl
 body delivery, truncation, loss before application commitment, a location conflict, acceptance after
 an intervening miss and a contact update with no echo. The delayed fixture models a queue that
 accepts one submission and exposes the account later. A miss never authorizes another registration.
-Reconcile contacts with one admitted read.
+Also kill a worker after the peer accepts a contact change but before any reply. Check the
+supervisor's 60-second recovery floor at restart, one second before expiry and at equality. Deny the
+original change and a second operation ID for the same change. Reconcile with one separately
+admitted read. For conflicting locations, verify continued quarantine in a fresh worker. Require
+each event to match its debit, TLS version and SNI, without session resumption.
 
 The supervisor's memory survives the worker. These checks cover no supervisor crash, power loss,
 storage authentication or concurrent production writers. Synchronous pipe acknowledgments belong
