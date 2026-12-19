@@ -272,6 +272,9 @@
   supplies an earlier expiry or an unknown status.
 - Clarified when a ready order can proceed without reading each authorization. Enforce known
   deadlines even when the issuer reuses an authorization from another order.
+- Keep the earliest expiry across overlapping authorization reads. Withdraw affected DNS approvals
+  and signed finalization plans. Require an independent refresh after an unknown status or malformed
+  authorization, even when its response was delayed.
 - Recheck shared search and download credit before nonce acquisition and each signature. An
   exhausted grant now stops the admitted parent before fallback or signing.
 - Charge zero bytes after an acknowledged bodyless response settles, even when the status fails

@@ -36,6 +36,9 @@ struct Entry {
     // None is terminal. A temporary stop may be lifted by an independent read.
     eligible: Option<TriggerWindow>,
     expires: Option<SystemTime>,
+    // Earlier reads can finish after a refresh starts. Their deadlines
+    // still constrain that refresh, even if it supplies a later expiry.
+    overlap_expiry: Option<SystemTime>,
 }
 
 // All live decisions for this member share one marker. Keep only the latest
@@ -91,6 +94,7 @@ fn entry<'a>(
         state: State::Unseen,
         eligible: Some(TriggerWindow::default()),
         expires: None,
+        overlap_expiry: None,
     });
     rows.last_mut().ok_or(FailureKind::Observer)
 }
@@ -150,6 +154,7 @@ impl ValidationBook {
         if !matches!(row.state, State::Suspended) {
             row.state = State::Ineligible;
         }
+        row.overlap_expiry = None;
         row.authorization = Arc::new(());
         row.challenge = Arc::new(());
         let guard = reference
@@ -172,15 +177,34 @@ impl ValidationBook {
         if mismatch || facts.stops_issuance() {
             row.stop();
         }
-        if !live || mismatch {
+        if mismatch {
             return Err(FailureKind::BindingMismatch);
         }
         row.name = Some(facts.name().clone());
-        row.expiration(facts.expires());
+        if !live {
+            // A superseded response can restrict other operations, but
+            // cannot publish a handle or restore permission (design §7.2).
+            row.overlap_expiry = earlier(row.overlap_expiry, facts.expires());
+            if let Some(end) = facts.expires()
+                && row.expires.is_none_or(|current| end < current)
+            {
+                row.expiration(end);
+            }
+            if facts.suspends_issuance() {
+                row.suspend();
+            }
+            return Err(FailureKind::BindingMismatch);
+        }
+        let expiry = facts
+            .expires()
+            .map(|end| row.overlap_expiry.map_or(end, |late| end.min(late)));
+        if let Some(end) = expiry {
+            row.expiration(end);
+        }
         if facts.suspends_issuance() {
             row.suspend();
         } else if facts.status() == &AuthorizationStatus::Valid {
-            row.state = State::Valid(facts.expires().ok_or(FailureKind::InvalidResponse)?);
+            row.state = State::Valid(expiry.ok_or(FailureKind::InvalidResponse)?);
         } else {
             row.state = State::Ineligible;
         }
@@ -194,15 +218,9 @@ impl ValidationBook {
         ))
     }
 
-    pub(super) fn suspend(
-        &self,
-        guard: &Guard,
-        reference: &AuthorizationRef,
-    ) -> Result<(), FailureKind> {
+    pub(super) fn suspend(&self, reference: &AuthorizationRef) -> Result<(), FailureKind> {
         let mut rows = self.entries()?;
-        if guard.live() {
-            entry(&mut rows, reference.order(), reference.url())?.suspend();
-        }
+        entry(&mut rows, reference.order(), reference.url())?.suspend();
         Ok(())
     }
 
@@ -218,11 +236,11 @@ impl ValidationBook {
         if details.is_some_and(|details| details.status() == &ChallengeStatus::Invalid) {
             row.stop();
         }
-        if !live {
-            return Err(FailureKind::BindingMismatch);
-        }
         if details.is_some_and(|item| matches!(item.status(), ChallengeStatus::Unknown(_))) {
             row.suspend();
+        }
+        if !live {
+            return Err(FailureKind::BindingMismatch);
         }
         row.challenge = Arc::new(());
         if row.eligible.is_none() {
@@ -234,21 +252,27 @@ impl ValidationBook {
 
 impl Entry {
     fn suspend(&mut self) {
+        // A read already in flight cannot reconcile the new observation.
+        // Withdraw any outstanding finalization plan as well as DNS approvals.
+        self.authorization = Arc::new(());
         self.state = State::Suspended;
         if let Some(window) = &mut self.eligible {
             *window = TriggerWindow::default();
         }
     }
 
-    fn expiration(&mut self, expires: Option<SystemTime>) {
-        // A missing optional field never removes an existing bound (design §7.2).
-        if let Some(end) = expires {
-            self.expires = Some(end);
-            if let Some(window) = &mut self.eligible
-                && window.through.is_some_and(|prior| end < prior)
-            {
-                *window = TriggerWindow::default();
-            }
+    fn expiration(&mut self, end: SystemTime) {
+        self.expires = Some(end);
+        if let State::Valid(known) = &mut self.state
+            && end < *known
+        {
+            *known = end;
+            self.authorization = Arc::new(());
+        }
+        if let Some(window) = &mut self.eligible
+            && window.through.is_some_and(|prior| end < prior)
+        {
+            *window = TriggerWindow::default();
         }
     }
 

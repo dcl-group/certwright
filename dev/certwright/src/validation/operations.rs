@@ -52,22 +52,23 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         &self,
         plan: &IssuePlan,
         reference: &AuthorizationRef,
-        reply: Representation<'_>,
+        mut reply: Representation<'_>,
     ) -> Result<Decoded<AuthorizationSnapshot>, FailureKind> {
         if reply.head.status() != 200 {
             return Err(FailureKind::InvalidResponse);
         }
-        let result = self.checked_authorization(plan, reference, reply);
-        if matches!(
-            result,
-            Err(FailureKind::InvalidResponse
-                | FailureKind::Unsupported
-                | FailureKind::BindingMismatch)
-        ) {
-            self.validations.suspend(
-                plan.guard.as_ref().ok_or(FailureKind::BindingMismatch)?,
-                reference,
-            )?;
+        let result = self.checked_authorization(plan, reference, &mut reply);
+        // A fully checked but superseded observation has already been
+        // reconciled by the book. A malformed body has no such observation.
+        if reply.facts.authorization.is_none()
+            && matches!(
+                result,
+                Err(FailureKind::InvalidResponse
+                    | FailureKind::Unsupported
+                    | FailureKind::BindingMismatch)
+            )
+        {
+            self.validations.suspend(reference)?;
         }
         result
     }
@@ -76,7 +77,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         &self,
         plan: &IssuePlan,
         reference: &AuthorizationRef,
-        reply: Representation<'_>,
+        reply: &mut Representation<'_>,
     ) -> Result<Decoded<AuthorizationSnapshot>, FailureKind> {
         let mut document = wire::authorization(reply.body, &self.limits)?;
         let intent = reference.order().reference().intent();
@@ -120,8 +121,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 .map(ChallengeDetails::observed)
                 .collect(),
         });
-        let journal = reply.facts;
-        journal.authorization = Some(Arc::clone(&observed));
+        reply.facts.authorization = Some(Arc::clone(&observed));
         let selected = choice
             .map(|(at, token)| {
                 observed

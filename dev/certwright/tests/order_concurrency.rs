@@ -10,6 +10,8 @@ use certwright::{
     Purpose, ReadyOrder, Stage,
 };
 
+#[path = "order_concurrency/authorization.rs"]
+mod authorization;
 #[path = "order_concurrency/expiry.rs"]
 mod expiry;
 #[path = "order_concurrency/observer.rs"]

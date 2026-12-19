@@ -125,6 +125,14 @@ decision. An unknown authorization status, unknown selected challenge status or 
 authorization pauses triggers until a successful authorization refresh. This refresh never restores
 the old approval. See the [window decision](16-decisions.md#1620-dns-approval-windows).
 
+Overlapping reads of one authorization can complete in either order. Only the most recently started
+read can supply a live handle. Check the identifier and retain terminal failures and the earliest
+reported expiry across both responses. A delayed response cannot extend that deadline. Withdraw a
+pending finalization plan if its authorization window shrinks. After an unknown status or malformed
+authorization require a new read started after that observation. An already outstanding read cannot
+lift the suspension. A fresh, independent read may establish a new explicit deadline. Keep the
+issuer's actual fields in the attempt even when the effective window is shorter.
+
 | Authorization                           | Action                                                                               |
 | --------------------------------------- | ------------------------------------------------------------------------------------ |
 | pending                                 | Require one unambiguous DNS-01 choice to present. Ignore unrelated challenge types.  |

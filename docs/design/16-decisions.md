@@ -493,6 +493,15 @@ another order shares the member. Recompute the material, confirm propagation and
 time remains. Never repeat an uncertain trigger. Observers across processes must compare the current
 set, terminal facts and stored deadlines at admission and dispatch. No marker is serialized.
 
+The [authorization expiry](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.4) and
+[state transitions](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.6) constrain both DNS work
+and finalization. Ordering concurrent replies is a local decision. Ignoring every superseded reply
+can lose an earlier expiry or a reason to suspend. Accepting every reply as current could revive a
+stale permission. Keep the earliest overlapping deadline per member and invalidate finalization
+plans that used a longer authorization window. An ambiguous observation requires a separate refresh,
+even if a concurrent read then succeeds. This adds one optional timestamp per member and may cost
+another read. It changes no stored record or public type.
+
 ## 16.21 Ready orders and unread authorizations
 
 Follow the issuer's [order status](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) when an

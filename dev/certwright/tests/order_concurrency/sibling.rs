@@ -3,10 +3,100 @@
 use std::pin::pin;
 
 use certwright::{
-    AuthorizationStatus, Certainty, FailureKind, OrderStatus, Purpose, Signer, Stage,
+    AuthorizationSnapshot, AuthorizationStatus, Certainty, ChallengeStatus, FailureKind,
+    OrderSnapshot, OrderStatus, Purpose, Signer, Stage,
 };
 
-use super::peer::{APEX, Cut, WILDCARD, with_account};
+use super::peer::{APEX, Bound, Cut, Peer, WILDCARD, with_account};
+
+fn pending_apex(
+    p: &Peer,
+    account: &Bound<'_>,
+    order: &OrderSnapshot,
+) -> (AuthorizationSnapshot, String) {
+    let [apex, _] = order.authorizations() else {
+        panic!("expected two authorizations")
+    };
+    let challenge = format!(
+        r#"{{"type":"dns-01","url":"{}","status":"pending","token":"private-apex-token_12345X"}}"#,
+        p.url("/challenge/apex")
+    );
+    let pending = format!(
+        r#"{{"identifier":{{"type":"dns","value":"leaf.test"}},"status":"pending","challenges":[{challenge}]}}"#
+    );
+    p.post(APEX, "BA", "", &pending, Some("BQ"));
+    let selected = p
+        .run(p.client.read_authorization(&p.op(), account, apex))
+        .unwrap();
+    (selected.value, challenge)
+}
+
+#[test]
+fn a_delayed_unknown_challenge_pauses_siblings_after_a_parent_refresh() {
+    with_account(11, &[3, 5], |p, account| {
+        let order = p.create(account, &OrderStatus::Pending);
+        let [_, wildcard] = order.authorizations() else {
+            panic!("expected two authorizations")
+        };
+        let (apex, _) = pending_apex(p, account, &order);
+        let challenge = format!(
+            r#"{{"type":"dns-01","url":"{}","status":"pending","token":"synthetic-star-token_123"}}"#,
+            p.url("/challenge/star")
+        );
+        let pending = format!(
+            r#"{{"identifier":{{"type":"dns","value":"leaf.test"}},"wildcard":true,"status":"pending","challenges":[{challenge}]}}"#
+        );
+        p.post(WILDCARD, "BQ", "", &pending, Some("Bg"));
+        let parent = p
+            .run(p.client.read_authorization(&p.op(), account, wildcard))
+            .unwrap();
+        p.post(
+            "/challenge/star",
+            "Bg",
+            "",
+            &challenge.replace("pending", "unrecognized"),
+            None,
+        );
+        let op = p.op();
+        let mut read = pin!(p.client.read_challenge(
+            &op,
+            account,
+            parent.value.challenge().unwrap()
+        ));
+        p.park(Cut::Body, read.as_mut());
+        p.nonce("Bw");
+        p.post(WILDCARD, "Bw", "", &pending, Some("CA"));
+        p.run(p.client.read_authorization(&p.op(), account, wildcard))
+            .unwrap();
+        let material = || {
+            p.client
+                .dns01(&p.op(), p.signer.public().unwrap(), &order, &apex)
+        };
+        let held = material().unwrap().value;
+        let value = held.value().to_owned();
+        let late = p.run(read).unwrap_err();
+        assert_eq!(late.kind, FailureKind::BindingMismatch);
+        let row = late.evidence.decisive_attempt().unwrap();
+        assert!(matches!(
+            row.issuance.challenge().unwrap().details().status(),
+            ChallengeStatus::Unknown(_)
+        ));
+        assert_eq!(material().unwrap_err().kind, FailureKind::BindingMismatch);
+        p.post(WILDCARD, "CA", "", &pending, None);
+        p.run(p.client.read_authorization(&p.op(), account, wildcard))
+            .unwrap();
+        assert_eq!(
+            held.approve("_acme-challenge.leaf.test", &value)
+                .unwrap_err(),
+            FailureKind::BindingMismatch
+        );
+        material()
+            .unwrap()
+            .value
+            .approve("_acme-challenge.leaf.test", &value)
+            .unwrap();
+    });
+}
 
 // RFC 8555 §§7.1.4–6, 7.5.1 and 8.4. The wildcard and apex have different authorizations.
 // An in-memory propagation decision is enough to reach the signing window. No DNS I/O.
@@ -75,23 +165,13 @@ fn sibling(document: &str, status: &AuthorizationStatus, expected: Expected) {
     with_account(requests, effects, |p, account| {
         let snapshot = p.create(account, &OrderStatus::Pending);
         let order = &snapshot;
-        let [apex, wildcard] = order.authorizations() else {
+        let [_, wildcard] = order.authorizations() else {
             panic!("expected two authorizations")
         };
-        let challenge = format!(
-            r#"{{"type":"dns-01","url":"{}","status":"pending","token":"private-apex-token_12345X"}}"#,
-            p.url("/challenge/apex")
-        );
-        let pending = format!(
-            r#"{{"identifier":{{"type":"dns","value":"leaf.test"}},"status":"pending","challenges":[{challenge}]}}"#
-        );
-        p.post(APEX, "BA", "", &pending, Some("BQ"));
-        let selected = p
-            .run(p.client.read_authorization(&p.op(), account, apex))
-            .unwrap();
+        let (selected, challenge) = pending_apex(p, account, order);
         let material = p
             .client
-            .dns01(&p.op(), p.signer.public().unwrap(), order, &selected.value)
+            .dns01(&p.op(), p.signer.public().unwrap(), order, &selected)
             .unwrap()
             .value;
         let observed = material.value().to_owned();
@@ -139,7 +219,7 @@ fn sibling(document: &str, status: &AuthorizationStatus, expected: Expected) {
         assert!(attempt.status.is_none() && attempt.body_grant.is_none());
         let next = p
             .client
-            .dns01(&p.op(), p.signer.public().unwrap(), order, &selected.value);
+            .dns01(&p.op(), p.signer.public().unwrap(), order, &selected);
         if matches!(expected, Expected::Reapprove) {
             let fresh = next
                 .unwrap()
