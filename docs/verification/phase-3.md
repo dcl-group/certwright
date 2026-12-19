@@ -41,6 +41,8 @@ cargo test --frozen -p certwright --features aws-lc-rs --test crypto --test name
 cargo test --frozen -p certwright-mock --test signed
 python3 -I -B scripts/test_consumer_contract.py 1.99.0
 python3 -I -B scripts/test_consumer_contract.py 1.100.1
+python3 -I -B scripts/test_provider_consumer.py 1.99.0
+python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
 python3 -I -B scripts/test_signed_peer.py 1.99.0
 python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
 ```
@@ -54,8 +56,11 @@ additional OpenSSL comparison use the
 
 - [Public key checks](../../dev/certwright/tests/crypto.rs) compare JWK and canonical SPKI forms. A
   JWK thumbprint and a key inventory fingerprint have different types and digest inputs.
-  [Provider tests](../../dev/certwright/tests/crypto/aws_lc.rs) cover the bundled implementation.
-  The credential supplier is responsible for the original HMAC key length and provisioning.
+  [Provider tests](../../dev/certwright/tests/crypto/aws_lc.rs) cover the bundled implementation. A
+  [separate application](../../dev/scripts/provider_consumer.rs) uses ephemeral P-256 and HS256
+  handles with both extracted packages. It tests the concrete constructors, signing and verification
+  without starting a server. The credential supplier is responsible for the original HMAC key length
+  and provisioning.
 - [JOSE checks](../../dev/certwright/src/jose/tests.rs) compare the exact protected target,
   exclusive key reference, signing input and unpadded flattened output. They cover a zero-byte
   POST-as-GET, literal braces, fixed-width ES256, an inner HS256 binding and the complete request

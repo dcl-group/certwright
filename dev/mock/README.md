@@ -42,8 +42,10 @@ effect. A raw script continues to work without signing assumptions.
    original ES256 segments, key identity, HTTP authority, target and media type. A zero-byte
    POST-as-GET payload and `{}` are different.
 3. For an external account binding, include the inner JWS in the expected payload and append
-   `expect_eab`. Provision a separate synthetic AWS-LC HS256 handle for each step. Attest its actual
-   decoded key length, at least 32 bytes. Keep the handle outside the script's diagnostics.
+   `expect_eab`. Declare a direct `aws-lc-rs` dependency resolving to this crate's version (tested
+   with `1.20.0`, defaults off and `aws-lc-sys` enabled). Supply an owned synthetic
+   `aws_lc_rs::hmac::Key` for `HMAC_SHA256`. Attest its actual decoded key length, at least 32
+   bytes. Keep the handle outside the script's diagnostics.
 4. To model [badNonce](https://www.rfc-editor.org/rfc/rfc8555#section-6.5), give the first signed
    step a complete HTTP 400 problem and `issue_nonce` with the new value. Omit `effect`. Queue a
    second signed step for that exact replacement and the same payload. Call `effect` on the

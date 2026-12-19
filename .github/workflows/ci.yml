@@ -37,7 +37,7 @@ jobs:
       - run: cargo +1.100.1 fmt --all --check
       - run: |
           rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs \
-            scripts/consumer.rs scripts/csr_interop.rs certwright/tests/support/signed_peer.rs
+            scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs certwright/tests/support/signed_peer.rs
       - run: cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
       - run: cargo +1.100.1 doc --workspace --locked --all-features --no-deps
         env:
@@ -54,6 +54,10 @@ jobs:
           check_client --no-default-features
           check_client --no-default-features --features aws-lc-rs
           check_client --no-default-features --features https
+      - name: Check the external provider consumer with strict lints
+        run: |
+          cargo +1.100.1 fetch --locked
+          python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
       - name: Lint and run the private signing tests with the pinned compiler
         run: python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
 
@@ -80,6 +84,8 @@ jobs:
         run: python3 scripts/verify.py ${{ matrix.toolchain }}
       - name: Check the minimal client's public Rust contract
         run: python3 -I -B scripts/test_consumer_contract.py ${{ matrix.toolchain }}
+      - name: Exercise the concrete provider with both extracted packages
+        run: python3 -I -B scripts/test_provider_consumer.py ${{ matrix.toolchain }}
       - name: Exercise the signed wire path on loopback
         run: python3 -I -B scripts/test_signed_peer.py ${{ matrix.toolchain }}
 

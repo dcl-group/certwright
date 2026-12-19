@@ -94,6 +94,12 @@ ES256 key to the signer. An `EabHandle` binds an external account ID and opaque 
 one registration target, scope and pending key. The provisioner must check the original decoded
 secret length before constructing the handle.
 
+To call `AwsLcSigner::new` or supply the bundled provider's HMAC key, declare `aws-lc-rs` as a
+direct dependency of the application. Resolve the same version as this crate. This build uses
+`1.20.0` with default features disabled and `aws-lc-sys` enabled. Pass a `signature::EcdsaKeyPair`
+for `ECDSA_P256_SHA256_FIXED_SIGNING` and an `Arc<aws_lc_rs::hmac::Key>` for `HMAC_SHA256`,
+respectively. Provision the keys outside this library.
+
 ## Check a certificate request locally
 
 Parse the approved names with `DnsNames::parse`. Require ASCII input and use the exact same checked

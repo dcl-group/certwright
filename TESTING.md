@@ -20,13 +20,15 @@ npm run format:check
 npm run vectors
 cd dev
 cargo +1.100.1 fmt --all --check
-rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs certwright/tests/support/signed_peer.rs
+rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs certwright/tests/support/signed_peer.rs
 cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
 python3 scripts/verify.py 1.99.0
 python3 scripts/verify.py stable
 python3 -I -B scripts/test_consumer_contract.py 1.99.0
 python3 -I -B scripts/test_consumer_contract.py stable
+python3 -I -B scripts/test_provider_consumer.py 1.99.0
+python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
 python3 -I -B scripts/test_signed_peer.py 1.99.0
 python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint
 cargo +1.99.0 deny --locked check
@@ -101,6 +103,13 @@ client, compiles a positive Rust 2024 consumer, then checks 95 distinct invalid 
 isolation. The runner checks the primary diagnostic, including the code where available. A failure
 to build a dependency cannot count as a rejection. Review diagnostic changes when upgrading Rust.
 The check uses the archive's lockfile and accepts a clean checkout or an exported source tree.
+
+The [provider consumer](dev/scripts/test_provider_consumer.py) builds a third application with both
+freshly extracted crates and a direct AWS-LC dependency. It checks the registry versions and
+checksums against the archives, and the client's standalone provider feature independently of the
+mock's transport. The [application](dev/scripts/provider_consumer.rs) provisions ephemeral keys,
+signs and verifies a local input, checks the credential binding and constructs a signed mock step.
+The signed peer runner separately verifies wire behavior.
 
 For uncommitted local changes only, append `--allow-dirty` to each `verify.py` invocation. This mode
 is a preview. Require a clean checkout for release evidence. The metadata check runs locally.
