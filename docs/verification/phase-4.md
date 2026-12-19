@@ -25,7 +25,9 @@ terms to one observation. The
 policy change during signing, dispatch or retry. A separate
 [loopback check](../../dev/certwright/tests/support/signed_peer.rs) uses a simulated durable
 observer. It requires one exact external binding across five rejected signatures and an accepted
-sixth POST. The verifier parses independently. Both sides use AWS-LC for those exchanges. See
+sixth POST. A separate continuation checks the subsequent KID partition and a pin-free contact
+update after a single nonce rejection. The peer accepts exactly one change. The verifier parses
+independently. Both sides use AWS-LC for those exchanges. See
 [the commands](../../TESTING.md#loopback-https-and-worker-loss).
 
 ## Worker loss

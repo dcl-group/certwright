@@ -529,3 +529,107 @@ fn an_unusable_optional_location_preserves_the_bound_account_and_contact_echo() 
         });
     }
 }
+
+// Design `3.2 and 4.1. A stop at settlement cannot change the observed CA effect.
+// The test journal commits the matching result before suppressing the acknowledgment.
+#[test]
+fn interrupted_settlement_preserves_the_observed_contact_effect() {
+    use super::journal::Stop;
+    use std::sync::Arc;
+    for (body, effect) in [
+        (r#"{"status":"valid","contact":[]}"#, Certainty::Confirmed),
+        (VALID, Certainty::Unknown),
+    ] {
+        for (lose, stop) in [(true, false), (false, true), (true, true)] {
+            both(5, &[3, 5], |p| {
+                let directory = p.discover("");
+                let created = p.create(&directory);
+                let identity = p.identity(&directory);
+                let account = Account::new(&identity, created.usable().unwrap());
+                let signal = Arc::new(Stop::default());
+                let cancel = Arc::clone(&signal);
+                p.at_post_settlement(lose, move |stage, failure| {
+                    assert_eq!(stage, Stage::Validated);
+                    assert_eq!(failure, None);
+                    if stop {
+                        cancel.request();
+                    }
+                });
+                p.nonce("Ag");
+                p.queue(p.kid("Ag", CLEAR, &Reply::json(200, body)).effect());
+                let mut op = p.op();
+                op.cancellation = signal.as_ref();
+                let error = p
+                    .run(p.client.update_contacts(
+                        &op,
+                        &account,
+                        ContactUpdate::clear(p.client.scope()),
+                    ))
+                    .unwrap_err();
+                let reason = if lose {
+                    FailureKind::Observer
+                } else {
+                    FailureKind::Cancelled
+                };
+                assert_eq!((error.kind, error.effect), (reason, effect));
+                assert_eq!(error.evidence.cancellation_requested, stop);
+                let row = error.evidence.decisive_attempt().unwrap();
+                assert_eq!(
+                    (row.stage, row.effect, row.settled),
+                    (Stage::Validated, effect, !lose)
+                );
+                assert_eq!(row.purpose, Purpose::UpdateContacts);
+                assert!(row.dispatched() && row.handed_off() && row.headers_recorded);
+                assert_eq!(row.body_bytes, Some(body.len()));
+            });
+        }
+    }
+}
+
+// RFC 8555 `7.1.2 and 7.3.2. The echoed contacts describe this update. Status
+// separately controls whether the caller can submit a subsequent change.
+#[test]
+fn a_contact_echo_cannot_reactivate_a_disabled_account() {
+    for (status, echo, effect) in [
+        ("deactivated", r#","contact":[]"#, Certainty::Confirmed),
+        ("revoked", "", Certainty::Unknown),
+        ("future", r#","contact":[]"#, Certainty::Confirmed),
+    ] {
+        both(5, &[3, 5], |p| {
+            let directory = p.discover("");
+            let created = p.create(&directory);
+            let identity = p.identity(&directory);
+            let old = created.usable().unwrap().clone();
+            let account = Account::new(&identity, &old);
+            let body = format!(r#"{{"status":"{status}"{echo}}}"#);
+            p.nonce("Ag");
+            p.queue(p.kid("Ag", CLEAR, &Reply::json(200, &body)).effect());
+            let update = || {
+                p.run(p.client.update_contacts(
+                    &p.op(),
+                    &account,
+                    ContactUpdate::clear(p.client.scope()),
+                ))
+            };
+            let observed = update().unwrap();
+            post(&observed.evidence, Purpose::UpdateContacts, 200, effect);
+            assert!(observed.value.status().as_str().eq(status));
+            assert_eq!(
+                observed.value.origin(),
+                if echo.is_empty() {
+                    AccountOrigin::UpdateUnconfirmed(ContactDiscrepancy::Missing)
+                } else {
+                    AccountOrigin::Updated
+                }
+            );
+            assert!(created.usable().is_none() && observed.value.usable().is_none());
+            let before = p.identities();
+            local(
+                &update().unwrap_err(),
+                FailureKind::BindingMismatch,
+                Certainty::Unsent,
+            );
+            assert_eq!(p.identities(), before);
+        });
+    }
+}

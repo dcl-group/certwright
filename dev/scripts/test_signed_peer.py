@@ -125,6 +125,7 @@ def main():
             TARGET + name + ": test"
             for name in (
                 "empty_paths_preserve_signed_bytes_and_wait_for_the_receipt",
+                "public_contact_change_retries_only_the_rejected_kid_request",
                 "public_registration_binds_the_original_credential_on_the_sixth_post",
                 "rejection_and_eab_over_both_tls_versions",
                 "the_sixth_post_can_succeed_but_a_lower_budget_still_wins",

@@ -207,8 +207,11 @@ and each new outer signature, counts requests and records synthetic effects. Als
 chunked transfer across independently sized writes. Count allocations, admissions, debits and
 settlements separately. A separate public registration spends eight credits on one HEAD, one GET and
 six signed POSTs. It requires exact reflection of the external binding, one remote effect and a
-separate caller commitment of the account URL. The observer simulates durable acknowledgments. No
-order or certificate is created.
+separate caller commitment of the account URL. Continue on a separate run with the confirmed
+account. Spend three more credits on a nonce HEAD, a contact update rejected with badNonce and one
+newly authorized update using the rejection's nonce. Verify the KID and exact contact payload, no
+reservation on either attempt, and exactly one contact change. The observer simulates durable
+acknowledgments. No order or certificate is created.
 
 For signed interruption tests, run
 `cargo test -p certwright --locked --lib exchange::tests::signing::recovery` from the same
