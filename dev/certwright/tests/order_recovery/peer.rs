@@ -1,0 +1,239 @@
+//! Independent, exact HTTP and JWS expectations (RFC 8555 §§6.2–6.5 and 7.4).
+
+use certwright_mock::{Barrier, Event, MockServer, Outcome, Step};
+
+use super::{CREATION, Call, Exchange, Run, WAIT, fixture::ORIGINAL};
+
+// RFC 8555 §§6.4 and 7.1.1–3. Preserve escape spelling, duplicate query keys and order.
+pub(super) const DIR: &str = "/directory";
+pub(super) const NONCE: &str = "/nonce";
+pub(super) const ACCOUNT: &str = "/accts/1?i=%2F&i=%2f";
+pub(super) const NEW: &str = "/new-order?x=%2b";
+pub(super) const ORDER: &str = "/orders/%31?view=%2B&view=%2b";
+pub(super) const AUTHORIZATION: &str = "/authz/1";
+pub(super) const CHALLENGE: &str = "/challenges/%31?token=%2F&token=%2f";
+
+// Synthetic literal token (RFC 8555 §8.4). Its length is 1 mod 4, valid for a token.
+pub(super) const TOKEN: &str = "RjU80vqbI81BhMAQ8X_0u45zt";
+pub(super) const FINALIZE: &str = "/finalize/1?csr=%2f&csr=%2F";
+
+// RFC 8555 §§7.1.3 and 7.4. No client codec constructs the expected payload.
+const CREATE: &str = r#"{"identifiers":[{"type":"dns","value":"restart.test"}]}"#;
+
+fn step(server: &MockServer, method: &str, path: &str, head: &str, body: &str) -> Step {
+    // RFC 9110 §§7.6.1 and 12.5.3, local single-use HTTP/1.1 policy.
+    Step::new(
+        method,
+        &server.authority(),
+        path,
+        head.as_bytes(),
+        body.as_bytes(),
+    )
+    .unwrap()
+    .timeout(WAIT)
+    .unwrap()
+    .expect_sni("localhost")
+    .unwrap()
+    .expect_header("connection", b"close")
+    .unwrap()
+    .expect_header("accept-encoding", b"identity")
+    .unwrap()
+    .await_client_close()
+}
+
+fn order(origin: &str, status: &str, conflict: bool) -> String {
+    // RFC 8555 §§7.1.3, 7.1.6 and 7.4. Model a stale ready read after an accepted
+    // submission. The response alone cannot rule out a delayed effect (design §10.3).
+    let name = if conflict {
+        "other.test"
+    } else {
+        "restart.test"
+    };
+    format!(
+        r#"{{"status":"{status}","expires":"2030-01-01T00:00:00Z","identifiers":[{{"type":"dns","value":"{name}"}}],"authorizations":["{origin}{AUTHORIZATION}"],"finalize":"{origin}{FINALIZE}"}}"#
+    )
+}
+
+// RFC 8555 §§7.1.4–5 and 7.5.1. The first reconciliation can still see pending
+// everywhere. The next one sees processing at the same challenge URL.
+fn challenge(origin: &str, processing: bool) -> String {
+    let status = if processing { "processing" } else { "pending" };
+    format!(
+        r#"{{"type":"dns-01","url":"{origin}{CHALLENGE}","status":"{status}","token":"{TOKEN}"}}"#
+    )
+}
+
+fn authorization(origin: &str, processing: bool) -> String {
+    let challenge = challenge(origin, processing);
+    format!(
+        r#"{{"identifier":{{"type":"dns","value":"restart.test"}},"status":"pending","expires":"2029-01-01T00:00:00Z","challenges":[{challenge}]}}"#
+    )
+}
+
+fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
+    let origin = server.origin();
+    let kid = format!("{origin}{ACCOUNT}");
+    let status = if run.pending_order() {
+        "pending"
+    } else {
+        "ready"
+    };
+    // RFC 8555 §§6.3, 7.1.2 and 7.4. Account contacts change independently of order
+    // permissions. Neither the order read nor the account refresh may carry JSON.
+    let (path, payload, body, slot) = match x.1 {
+        Call::Refresh => (
+            ACCOUNT,
+            String::new(),
+            format!(
+                r#"{{"status":"valid","contact":["mailto:worker{}@example.invalid"]}}"#,
+                x.0
+            ),
+            1_u8,
+        ),
+        Call::Create => (NEW, CREATE.to_owned(), order(&origin, status, false), 2),
+        Call::Read => (
+            ORDER,
+            String::new(),
+            order(
+                &origin,
+                status,
+                matches!(run, Run::Conflict | Run::QuarantineCut),
+            ),
+            2,
+        ),
+        Call::Submit => (
+            FINALIZE,
+            format!(r#"{{"csr":"{}"}}"#, ORIGINAL.encoded),
+            order(&origin, "processing", false),
+            3,
+        ),
+        Call::Authorization => (
+            AUTHORIZATION,
+            String::new(),
+            authorization(&origin, false),
+            3,
+        ),
+        Call::Challenge => (
+            CHALLENGE,
+            String::new(),
+            challenge(&origin, run == Run::ReconcileProcessing),
+            4,
+        ),
+        Call::RecheckAuthorization => (
+            AUTHORIZATION,
+            String::new(),
+            authorization(&origin, run == Run::ReconcileProcessing),
+            5,
+        ),
+        // RFC 8555 §§7.5.1 and 8.4. Exactly two bytes, unlike either read.
+        Call::Acknowledge => (CHALLENGE, "{}".to_owned(), challenge(&origin, true), 4),
+        _ => panic!("unexpected signed operation"),
+    };
+    let location = if x == CREATION && !matches!(run, Run::Missing | Run::MissingHead) {
+        format!("Location: {origin}{ORDER}\r\n")
+    } else {
+        String::new()
+    };
+    // RFC 8555 §§6.5 and 7.2. Distinct test-only nonces, starting cold per process.
+    let nonce = format!("n{:02x}{slot}", x.0);
+    let next = format!("n{:02x}{}", x.0, slot.checked_add(1).unwrap());
+    let code = if x == CREATION { 201 } else { 200 };
+    let head = format!(
+        "HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nReplay-Nonce: {next}\r\n{location}Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let response = step(server, "POST", path, &head, &body)
+        .issue_nonce(&next)
+        .unwrap()
+        .expect_kid(
+            &format!("{origin}{path}"),
+            point,
+            &kid,
+            &nonce,
+            payload.as_bytes(),
+        )
+        .unwrap();
+    let response = if matches!(x.1, Call::Create | Call::Submit | Call::Acknowledge) {
+        response.effect()
+    } else {
+        response
+    };
+    let response = if run.pause() == Some((x, Barrier::AfterEffect)) {
+        response
+    } else {
+        response.status(code).unwrap()
+    };
+    if let Some((cut, at)) = run.pause()
+        && x == cut
+    {
+        response.pause_at(at).unwrap().disconnect_at(at).unwrap()
+    } else if x == CREATION && run == Run::Truncated {
+        response.disconnect_at(Barrier::AfterBody(1)).unwrap()
+    } else {
+        response
+    }
+}
+
+pub(super) fn enqueue(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> usize {
+    let response = match x.1 {
+        Call::Discover => {
+            // RFC 8555 §7.1.1. No discovery response nonce.
+            let origin = server.origin();
+            let body = format!(
+                r#"{{"newNonce":"{origin}{NONCE}","newAccount":"{origin}/new-account","newOrder":"{origin}{NEW}"}}"#
+            );
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            step(server, "GET", DIR, &head, &body)
+                .expect_body(&[])
+                .unwrap()
+                .status(200)
+                .unwrap()
+        }
+        Call::Nonce => {
+            // RFC 8555 §7.2. Only a fresh HEAD can supply the first nonce to each worker.
+            let nonce = format!("n{:02x}1", x.0);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nCache-Control: no-store\r\nReplay-Nonce: {nonce}\r\n\r\n"
+            );
+            step(server, "HEAD", NONCE, &head, "")
+                .expect_body(&[])
+                .unwrap()
+                .status(200)
+                .unwrap()
+                .issue_nonce(&nonce)
+                .unwrap()
+        }
+        _ => post(server, point, run, x),
+    };
+    server
+        .enqueue(response.purpose(u16::from_be_bytes([x.0, x.1 as u8])))
+        .unwrap()
+}
+
+pub(super) fn done(server: &MockServer, id: usize, run: Run, x: Exchange) -> Event {
+    let event = server.wait_done(id, WAIT).unwrap();
+    assert_eq!(event.id, id);
+    assert_eq!(event.purpose.to_be_bytes(), [x.0, x.1 as u8]);
+    assert!(event.request && event.request_bytes > 0);
+    assert_eq!(
+        event.effect,
+        matches!(x.1, Call::Create | Call::Submit | Call::Acknowledge)
+    );
+    if let Some((cut, at)) = run.pause()
+        && x == cut
+    {
+        assert_eq!(event.outcome, Outcome::Abrupt);
+        assert_eq!(event.body_bytes, 0);
+        assert_eq!(event.response_bytes == 0, at == Barrier::AfterEffect);
+    } else if x == CREATION && run == Run::Truncated {
+        assert_eq!(event.outcome, Outcome::Abrupt);
+        assert_eq!(event.body_bytes, 1);
+    } else {
+        assert_eq!(event.outcome, Outcome::ClientClosed);
+        assert_eq!(event.body_bytes == 0, x.1 == Call::Nonce);
+    }
+    event
+}

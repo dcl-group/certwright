@@ -1,0 +1,366 @@
+//! Authoritative state in the supervisor, independent of the worker and peer.
+//! One immutable provider, active account and order intent. All calls are serial. Each
+//! transition finishes before the corresponding worker receives a decision.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::{Duration, UNIX_EPOCH},
+};
+
+use certwright::{Digest, KeyFingerprint, ObservationId, OrderReference, PinId, Target};
+use zeroize::Zeroizing;
+
+use super::{
+    BUDGET, CREATION, Call, Exchange, Fact, SUBMISSION,
+    fixture::{Bindings, Csr, ORIGINAL, authorization_expiry, expiry},
+    peer,
+    pipe::Channel,
+    validation::Validation,
+};
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct OrderRow {
+    pub source: ObservationId,
+    pending: bool,
+    revision: u64,
+    order: Target,
+    finalize: Target,
+    authorization: Target,
+}
+
+struct Pin {
+    id: PinId,
+    digest: Digest,
+    leaf: KeyFingerprint,
+}
+
+// Independent of the latest observation. A reread must never clear or replace this owner.
+struct Owner {
+    exchange: Exchange,
+    view: OrderRow,
+    csr: Zeroizing<Vec<u8>>,
+    in_flight: bool,
+}
+
+pub(super) struct Ledger {
+    pub bindings: Bindings,
+    pub facts: Vec<Fact>,
+    pub utc: u64,
+    pub hold_until: u64,
+    pub location: Option<OrderReference>,
+    pub quarantine: Option<ObservationId>,
+    pub latest: Option<OrderRow>,
+    pub validation: Validation,
+    approved: BTreeSet<Exchange>,
+    reserved: BTreeMap<Exchange, Pin>,
+    owner: Option<Owner>,
+}
+
+impl Ledger {
+    pub fn new(bindings: Bindings) -> Self {
+        Self {
+            bindings,
+            facts: Vec::new(),
+            utc: 1_800_000_000,
+            hold_until: 0,
+            location: None,
+            quarantine: None,
+            latest: None,
+            validation: Validation::default(),
+            approved: BTreeSet::new(),
+            reserved: BTreeMap::new(),
+            owner: None,
+        }
+    }
+
+    pub fn debits(&self) -> impl Iterator<Item = Exchange> + '_ {
+        self.facts.iter().filter_map(|fact| match fact {
+            Fact::Debit(x, _) => Some(*x),
+            _ => None,
+        })
+    }
+
+    pub fn settled(&self, x: Exchange) -> bool {
+        self.facts
+            .iter()
+            .any(|f| matches!(f, Fact::Settle(seen, ..) if *seen == x))
+    }
+
+    pub fn approved_location(&self) -> Option<&OrderReference> {
+        self.location.as_ref().filter(|known| {
+            self.quarantine.is_none()
+                && self
+                    .debits()
+                    .any(|x| x.observation() == known.intent().creation())
+        })
+    }
+
+    pub fn approve_read(&mut self, x: Exchange) {
+        assert!(matches!(
+            x.1,
+            Call::Read | Call::Authorization | Call::Challenge | Call::RecheckAuthorization
+        ));
+        assert!(self.approved_location().is_some() && self.settled(Exchange(x.0, Call::Refresh)));
+        assert!(self.approved.insert(x));
+    }
+
+    pub fn commit(&mut self, channel: &mut Channel, fact: Fact) {
+        channel.expect(fact);
+        self.facts.push(fact);
+        channel.reply(true);
+    }
+
+    pub fn allocate(&mut self, channel: &mut Channel, x: Exchange) -> bool {
+        let fact = Fact::Allocate(x);
+        channel.expect(fact);
+        if x.submission() {
+            let csr = Csr::for_exchange(x);
+            channel.check(csr.digest().as_bytes());
+            channel.check(csr.leaf().as_bytes());
+        }
+        let allowed = self.utc >= self.hold_until && !self.facts.contains(&fact);
+        if allowed {
+            self.facts.push(fact);
+        }
+        channel.reply(allowed);
+        allowed
+    }
+
+    fn pin(&mut self, channel: &mut Channel, x: Exchange) {
+        channel.expect(Fact::Pin(x));
+        let csr = Csr::for_exchange(x);
+        assert_ne!(csr.leaf(), self.bindings.account.claim().fingerprint());
+        let pin = Pin {
+            id: x.pin(),
+            digest: csr.digest(),
+            leaf: csr.leaf(),
+        };
+        assert!(self.reserved.insert(x, pin).is_none());
+        self.facts.push(Fact::Pin(x));
+        channel.reply(true);
+    }
+
+    fn check_pin(&self, x: Exchange) {
+        let pin = self.reserved.get(&x).unwrap();
+        let csr = Csr::for_exchange(x);
+        assert_eq!(pin.id, x.pin());
+        assert_eq!(pin.digest, csr.digest());
+        assert_eq!(pin.leaf, csr.leaf());
+    }
+
+    fn check_ready(&self, channel: &mut Channel, x: Exchange) -> &OrderRow {
+        self.check_pin(x);
+        let view = self.latest.as_ref().unwrap();
+        assert!(!view.pending);
+        channel.check(view.source.journal().as_bytes());
+        channel.check(view.source.attempt().as_bytes());
+        channel.check(&view.revision.to_be_bytes());
+        channel.check(view.order.as_str().as_bytes());
+        channel.check(view.finalize.as_str().as_bytes());
+        channel.check(&Csr::for_exchange(x).der());
+        assert_eq!(self.approved_location().unwrap().url(), &view.order);
+        assert!(
+            UNIX_EPOCH
+                .checked_add(Duration::from_secs(self.utc))
+                .unwrap()
+                < expiry()
+        );
+        view
+    }
+
+    // Recheck the same resource and account prerequisites at debit. No approved read can
+    // borrow a different intent, survive quarantine or transfer ownership to a new CSR.
+    fn eligible(&self, channel: &mut Channel, x: Exchange) -> bool {
+        assert!(self.facts.contains(&Fact::Allocate(x)));
+        assert!(!self.debits().any(|seen| seen == x));
+        assert!(!self.facts.contains(&Fact::Fenced(x)));
+        let spent = self
+            .debits()
+            .filter(|other| other.operation() == x.operation())
+            .count();
+        assert!(u32::try_from(spent).unwrap() < BUDGET);
+        assert!(self.utc >= self.hold_until);
+        if !matches!(x.1, Call::Discover | Call::Nonce | Call::Refresh) {
+            assert!(self.settled(Exchange(x.0, Call::Refresh)));
+        }
+        match x.1 {
+            Call::Discover => true,
+            Call::Refresh => self.settled(Exchange(x.0, Call::Discover)),
+            Call::Nonce => self
+                .facts
+                .contains(&Fact::Admit(Exchange(x.0, Call::Refresh))),
+            Call::Create => !self.debits().any(|seen| seen.1 == Call::Create),
+            Call::Unapproved | Call::Read => {
+                let known = self.location.as_ref().unwrap();
+                channel.check(known.intent().creation().journal().as_bytes());
+                channel.check(known.intent().creation().attempt().as_bytes());
+                channel.check(known.url().as_str().as_bytes());
+                self.approved.contains(&x) && self.approved_location().is_some()
+            }
+            Call::Submit | Call::OtherLeaf => {
+                let view = self.check_ready(channel, x);
+                self.owner.as_ref().is_none_or(|owner| {
+                    owner.exchange == x
+                        && !owner.in_flight
+                        && owner.view == *view
+                        && owner.csr.as_slice() == Csr::for_exchange(x).der()
+                })
+            }
+            Call::Authorization
+            | Call::RecheckAuthorization
+            | Call::Challenge
+            | Call::UnapprovedAck
+            | Call::Acknowledge => {
+                let order = self.latest.as_ref().unwrap();
+                assert!(order.pending);
+                assert_eq!(&order.order, self.approved_location().unwrap().url());
+                channel.check(order.source.attempt().as_bytes());
+                let now = UNIX_EPOCH
+                    .checked_add(Duration::from_secs(self.utc))
+                    .unwrap();
+                assert!(now < expiry() && now < authorization_expiry());
+                if matches!(x.1, Call::Authorization | Call::RecheckAuthorization) {
+                    channel.check(order.authorization.as_str().as_bytes());
+                    self.approved.contains(&x)
+                } else {
+                    let allowed = self
+                        .validation
+                        .eligible(channel, x, self.bindings.account.url());
+                    allowed && (x.1 != Call::Challenge || self.approved.contains(&x))
+                }
+            }
+            Call::Resume | Call::Material => panic!("a local operation cannot be admitted"),
+        }
+    }
+
+    pub fn prepare(&mut self, channel: &mut Channel, x: Exchange) -> bool {
+        assert!(self.allocate(channel, x));
+        if x.submission() {
+            self.pin(channel, x);
+        }
+        let fact = Fact::Admit(x);
+        channel.expect(fact);
+        let granted = self.eligible(channel, x);
+        if granted {
+            if x.submission() {
+                assert!(self.owner.is_none());
+                self.owner = Some(Owner {
+                    exchange: x,
+                    view: self.latest.clone().unwrap(),
+                    csr: Zeroizing::new(Csr::for_exchange(x).der()),
+                    in_flight: false,
+                });
+            }
+            if matches!(x.1, Call::Acknowledge | Call::UnapprovedAck) {
+                self.validation.claim(x, self.bindings.account.url());
+            }
+            self.facts.push(fact);
+        }
+        channel.reply(granted);
+        if !granted {
+            assert!(!self.debits().any(|seen| seen == x));
+            self.commit(channel, Fact::Fenced(x));
+            if matches!(x.1, Call::Acknowledge | Call::UnapprovedAck) {
+                self.validation.refused(x);
+            }
+            if x.submission() {
+                channel.expect(Fact::Release(x));
+                assert_ne!(self.owner.as_ref().unwrap().exchange, x);
+                self.check_pin(x);
+                self.reserved.remove(&x).unwrap();
+                self.facts.push(Fact::Release(x));
+                channel.reply(true);
+            }
+        }
+        granted
+    }
+
+    pub fn debit(&mut self, channel: &mut Channel, x: Exchange) {
+        let fact = Fact::Debit(x, x.grant());
+        channel.expect(fact);
+        assert!(self.facts.contains(&Fact::Admit(x)));
+        assert!(self.eligible(channel, x));
+        if x.submission() {
+            let owner = self.owner.as_mut().unwrap();
+            assert_eq!(owner.exchange, x);
+            owner.in_flight = true;
+        }
+        if matches!(x.1, Call::Acknowledge | Call::UnapprovedAck) {
+            self.validation.dispatch(x);
+        }
+        self.facts.push(fact);
+        channel.reply(true);
+    }
+
+    pub fn headers(&mut self, channel: &mut Channel, x: Exchange, located: bool) {
+        let fact = Fact::Headers(x, if x == CREATION { 201 } else { 200 }, located);
+        channel.expect(fact);
+        if located {
+            assert_eq!(x, CREATION);
+            assert!(self.location.is_none());
+            let target = channel.target(&self.bindings);
+            self.location = Some(self.bindings.located(&target));
+        }
+        self.facts.push(fact);
+        channel.reply(true);
+    }
+
+    pub fn quarantine(&mut self, channel: &mut Channel, observing: Exchange) {
+        let fact = Fact::Quarantine(observing, CREATION);
+        channel.expect(fact);
+        let creation = self.approved_location().unwrap().intent().creation();
+        assert_ne!(observing.observation(), creation);
+        channel.check(creation.journal().as_bytes());
+        channel.check(creation.attempt().as_bytes());
+        channel.check(observing.id().as_bytes());
+        assert!(self.debits().any(|x| x == observing));
+        assert!(!self.settled(observing));
+        self.quarantine = Some(creation);
+        self.facts.push(fact);
+        // The supervisor can now cut the worker before acknowledging this commit.
+    }
+
+    pub fn save(&mut self, channel: &mut Channel, x: Exchange, pending: bool) {
+        // Each fresh client publishes its first local revision. The observing attempt
+        // distinguishes the new snapshot from an earlier worker's revision 1.
+        let fact = Fact::Save(x, 1, pending);
+        channel.expect(fact);
+        assert!(self.settled(x));
+        let view = OrderRow {
+            source: x.observation(),
+            pending,
+            revision: 1,
+            order: channel.target(&self.bindings),
+            finalize: channel.target(&self.bindings),
+            authorization: channel.target(&self.bindings),
+        };
+        assert_eq!(&view.order, self.approved_location().unwrap().url());
+        assert_eq!(view.finalize, self.bindings.target(peer::FINALIZE));
+        assert_eq!(
+            view.authorization,
+            self.bindings.target(peer::AUTHORIZATION)
+        );
+        if let Some(prior) = &self.latest {
+            assert_ne!(prior.source, view.source);
+            assert_eq!(prior.order, view.order);
+            assert_eq!(prior.finalize, view.finalize);
+            assert_eq!(prior.authorization, view.authorization);
+        }
+        self.latest = Some(view);
+        self.facts.push(fact);
+        channel.reply(true);
+    }
+
+    pub fn assert_owner(&self) {
+        let owner = self.owner.as_ref().unwrap();
+        assert!(owner.in_flight);
+        assert_eq!(owner.exchange, SUBMISSION);
+        assert_eq!(owner.view.source, CREATION.observation());
+        assert_eq!(&owner.view.order, self.approved_location().unwrap().url());
+        assert!(owner.csr.as_slice() == ORIGINAL.der());
+        assert_eq!(self.reserved.len(), 1);
+        self.check_pin(SUBMISSION);
+        assert!(!self.settled(SUBMISSION));
+        assert!(!self.facts.contains(&Fact::Release(SUBMISSION)));
+    }
+}

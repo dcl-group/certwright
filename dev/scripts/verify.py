@@ -680,7 +680,7 @@ def verify_pair(output, roots, package, cargo, locked):
     consumer = output / name
     tests = consumer / "tests"
     tests.mkdir(parents=True)
-    suites = ("accounts", "account_recovery")
+    suites = ("accounts", "account_recovery", "order_recovery")
     for suite in suites:
         directory = WORKSPACE / CLIENT / "tests"
         shutil.copyfile(directory / f"{suite}.rs", tests / f"{suite}.rs")
@@ -726,7 +726,7 @@ def verify_pair(output, roots, package, cargo, locked):
     )
     flags = [flag for suite in suites for flag in ("--test", suite)]
     args = ("test", "--frozen", "--all-features", *flags)
-    # A missing feature or accidental cfg must not turn either suite into a zero-test pass.
+    # A missing feature or accidental cfg must not turn a required suite into a zero-test pass.
     names = set(
         cargo(*args, "--", "--list", cwd=consumer, capture=True).decode().splitlines()
     )
@@ -736,9 +736,12 @@ def verify_pair(output, roots, package, cargo, locked):
             "lookup::an_exact_parent_problem_requires_settlement_and_keeps_the_pending_role: test",
             "a_miss_before_acceptance_cannot_authorize_another_registration: test",
             "an_unconfirmed_update_is_reconciled_by_one_explicit_authenticated_read: test",
+            "an_accepted_dns01_trigger_survives_fresh_reads_and_new_propagation_evidence: test",
+            "a_later_ready_read_cannot_release_an_interrupted_csr_submission: test",
+            "losing_the_quarantine_reply_cannot_restore_the_original_location: test",
         }
         <= names,
-        "Expected the public account and worker suites",
+        "Expected the public workflow and recovery suites",
     )
     print("Checking public workflows against both extracted packages", flush=True)
     cargo(*args, cwd=consumer)
@@ -869,6 +872,8 @@ def main():
             "accounts",
             "--test",
             "account_recovery",
+            "--test",
+            "order_recovery",
         )
 
         dirty_flag = ["--allow-dirty"] if options.allow_dirty else []
