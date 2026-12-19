@@ -161,6 +161,7 @@ pub struct AttemptSummary {
     pub stage: Stage,
     pub status: Option<u16>,
     pub metadata: Option<ReceiptMetadata>,
+    pub problem: Option<Arc<Problem>>,
     pub effect: Certainty,
     pub rejection: Option<Rejection>,
 }
@@ -184,7 +185,7 @@ pub struct Failure {
     pub kind: FailureKind,
     pub stage: Stage,
     pub effect: Certainty,
-    pub problem: Option<Problem>,
+    pub problem: Option<Arc<Problem>>,
     pub evidence: Evidence,
 }
 

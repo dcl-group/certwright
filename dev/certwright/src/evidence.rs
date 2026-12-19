@@ -1,6 +1,6 @@
 //! Observations are descriptive. No value returned here grants authority to send.
 
-use std::{error::Error, fmt, time::Duration};
+use std::{error::Error, fmt, sync::Arc, time::Duration};
 
 use crate::{
     AttemptId, AttemptOrigin, CancelSignal, Certainty, CorrelationToken, Deadline, FailureKind,
@@ -90,6 +90,10 @@ pub struct AttemptSummary {
     pub status: Option<u16>,
     /// Bounded header evidence even when a later step failed.
     pub metadata: Option<Receipt>,
+    /// Complete, validated ACME problem for this attempt only. All remote text is untrusted.
+    /// This stays with a nonce child or a rejected predecessor even when another attempt
+    /// determines the result. Inspect the status and operation before acting on it.
+    pub problem: Option<Arc<Problem>>,
     /// Effect on the intended mutation. Always [`Certainty::NotApplicable`] on a directory read.
     pub effect: Certainty,
     /// A definitive refusal, including on loss of its journal acknowledgment.
@@ -141,6 +145,7 @@ impl AttemptSummary {
             stage: Stage::Allocated,
             status: None,
             metadata: None,
+            problem: None,
             effect,
             rejection: None,
             headers_recorded: false,
@@ -193,13 +198,13 @@ impl Evidence {
         self.attempts.iter().find(|attempt| attempt.id == id)
     }
 
-    pub(crate) fn failure(self, kind: FailureKind, problem: Option<Problem>) -> Failure {
+    pub(crate) fn failure(self, kind: FailureKind) -> Failure {
         let attempt = self.decisive_attempt();
         Failure {
             kind,
             stage: attempt.map_or(Stage::Local, |a| a.stage),
             effect: attempt.map_or(Certainty::NotApplicable, |a| a.effect),
-            problem: problem.map(Box::new),
+            problem: attempt.and_then(|a| a.problem.clone()),
             evidence: Box::new(self),
         }
     }
@@ -214,8 +219,9 @@ pub struct Failure {
     pub stage: Stage,
     /// Mutation certainty, independent of failure classification and HTTP status.
     pub effect: Certainty,
-    /// Validated remote problem, if any. Its text is untrusted and may contain private values.
-    pub problem: Option<Box<Problem>>,
+    /// Shared view of the decisive attempt's validated problem, if present. Its text is untrusted.
+    /// Inspect [`AttemptSummary::problem`] for other attempts, including nonce acquisitions.
+    pub problem: Option<Arc<Problem>>,
     /// The same operation and attempt evidence available on success.
     pub evidence: Box<Evidence>,
 }

@@ -219,3 +219,61 @@ fn the_decisive_attempt_changes_only_if_parent_cleanup_failed() {
         }
     }
 }
+
+// RFC 8555 §6.7.1 and design §3.2. The failing transaction and the problem may have
+// different owners. The parent must never inherit the child's ACME classification.
+#[test]
+fn parent_cleanup_failure_preserves_the_problem_on_the_nonce_get_only() {
+    const DETAIL: &[u8] = br#"{
+        "type":"urn:synthetic:child","status":403,"detail":"private-marker",
+        "subproblems":[{"type":"urn:synthetic:name","identifier":{"type":"dns","value":"name.invalid"}}]
+    }"#;
+    for (failure, reason) in [
+        (Some((Mark::Close, 1)), FailureKind::Observer),
+        (Some((Mark::Release, 1)), FailureKind::Registry),
+        (None, FailureKind::Acme),
+    ] {
+        let h = setup(
+            Log {
+                failure,
+                ..Log::default()
+            },
+            vec![
+                Reply::head(405, None),
+                Reply {
+                    status: 403,
+                    bytes: DETAIL,
+                    ..Reply::get(None)
+                },
+            ],
+        );
+        let result = h.register(1, 3).unwrap_err();
+        let [parent, head, get] = result.evidence.attempts.as_slice() else {
+            panic!("expected parent, HEAD and GET")
+        };
+        assert_eq!((result.kind, result.effect), (reason, Certainty::Unsent));
+        assert!(parent.problem.is_none() && head.problem.is_none());
+        assert_eq!(get.parent, Some(parent.id));
+        assert_eq!(get.method, Method::Get);
+        assert!(get.headers_recorded && get.settled);
+        let remote = get.problem.as_ref().unwrap();
+        assert_eq!(remote.status(), Some(403));
+        assert_eq!(remote.problem_type(), "urn:synthetic:child");
+        let id = remote.subproblems()[0].identifier().unwrap();
+        assert!(id.kind() == "dns" && id.value() == "name.invalid");
+        let rendered = format!("{result:?} {:?}", result.evidence);
+        assert!(!rendered.contains("private-marker") && !rendered.contains("name.invalid"));
+        if failure.is_some() {
+            assert_eq!(result.evidence.decisive, Some(parent.id));
+            assert!(result.problem.is_none());
+        } else {
+            assert_eq!(result.evidence.decisive, Some(get.id));
+            assert!(
+                result
+                    .problem
+                    .as_ref()
+                    .is_some_and(|p| std::ptr::eq(p.as_ref(), remote.as_ref()))
+            );
+        }
+    }
+}

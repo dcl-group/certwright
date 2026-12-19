@@ -9,8 +9,8 @@ use std::{
 use crate::{
     AdapterError, AdapterResult, AttemptSummary, BodyLimits, Certainty, Client, Clock,
     ContentCoding, Deadline, DirectoryData, Evidence, ExclusionWitness, FailureKind, Method,
-    Observed, OperationContext, Outcome, PinBinding, Problem, Purpose, Receipt, ReceiptMetadata,
-    Rejection, RejectionEvidence, ReleaseProof, Stage, Transport, protocol,
+    Observed, OperationContext, Outcome, PinBinding, Purpose, Receipt, ReceiptMetadata, Rejection,
+    RejectionEvidence, ReleaseProof, Stage, Transport, protocol,
     transport::{self, Opened, RequestSpec},
 };
 
@@ -52,7 +52,6 @@ struct Exchange<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> {
 
 struct Attempt {
     summary: AttemptSummary,
-    problem: Option<Problem>,
     witness: Option<ExclusionWitness>,
     release: Option<ReleaseProof>,
     nonce: Option<(crate::nonce::Nonce, Duration)>,
@@ -66,7 +65,6 @@ impl Attempt {
     fn new(plan: &Plan, effect: Certainty) -> Self {
         Self {
             summary: AttemptSummary::allocated(plan, effect),
-            problem: None,
             witness: None,
             release: None,
             nonce: None,
@@ -132,7 +130,7 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
         Ok(exchange) => exchange,
         Err(kind) => {
             evidence.sample_stop(op);
-            let mut failure = evidence.failure(kind, None);
+            let mut failure = evidence.failure(kind);
             failure.effect = effect;
             return Err(failure);
         }
@@ -146,7 +144,7 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
     evidence.sample_stop(op);
     match result {
         Ok(value) => Ok(Observed { value, evidence }),
-        Err(kind) => Err(evidence.failure(kind, attempt.problem)),
+        Err(kind) => Err(evidence.failure(kind)),
     }
 }
 
@@ -651,7 +649,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             && status == 400
             && problem.status_matches(status)
             && problem.problem_type() == "urn:ietf:params:acme:error:badNonce";
-        attempt.problem = Some(problem);
+        // Keep ownership on the HTTP attempt through a retry or a later cleanup failure.
+        attempt.summary.problem = Some(Arc::new(problem));
         if rejected {
             let evidence = attempt.summary.rejection.insert(RejectionEvidence {
                 reason: Rejection::BadNonce,

@@ -71,6 +71,13 @@ fn the_durable_retry_uses_the_error_nonce_after_release_and_new_admission() {
     assert_eq!(first.effect, Certainty::Rejected);
     assert_eq!(first.rejection.unwrap().reason, Rejection::BadNonce);
     assert!(first.rejection.unwrap().acknowledged && first.settled);
+    assert!(
+        first
+            .problem
+            .as_ref()
+            .is_some_and(|p| p.problem_type() == "urn:ietf:params:acme:error:badNonce")
+    );
+    assert!(child.problem.is_none() && second.problem.is_none());
     assert_eq!(child.parent, Some(first.id));
     assert_eq!(child.method, Method::Head);
     assert!(child.pin.is_none());

@@ -171,7 +171,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     ) -> Outcome<DirectorySnapshot> {
         let sequence = self
             .begin(op, url)
-            .map_err(|kind| Evidence::local(op).failure(kind, None))?;
+            .map_err(|kind| Evidence::local(op).failure(kind))?;
         let Observed {
             value,
             mut evidence,
@@ -180,7 +180,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         evidence.sample_stop(op);
         match result {
             Ok(value) => Ok(Observed { value, evidence }),
-            Err(kind) => Err(evidence.failure(kind, None)),
+            Err(kind) => Err(evidence.failure(kind)),
         }
     }
 

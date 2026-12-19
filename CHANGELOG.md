@@ -164,3 +164,5 @@
   request. A late acknowledgment cannot restart the lifetime.
 - Reported a changed or closed reservation as `InvalidBinding` even when the key role also became
   ineligible. A fresh incompatible claim still reports `KeyConflict`.
+- Retained a validated ACME problem on each `AttemptSummary`. `Failure::problem` now shares the
+  decisive attempt's problem via `Arc`, including when other attempts also have problems.

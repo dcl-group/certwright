@@ -115,6 +115,13 @@ Neither requires parsing an error message. Preserve ACME problem type identifier
 subproblems and affected identifiers, including unknown types under limits. Keep hostile detail and
 instance URLs outside ordinary formatting. Unknown resource states block progression.
 
+Attach a validated problem to the originating `AttemptSummary`. Keep it through a later successful
+retry or a parent cleanup failure. `Failure::problem` shares only the decisive attempt's problem.
+For example, if fencing a registration fails after its nonce GET returned a complete problem, the
+registration is decisive and the problem stays on the GET. This prevents a caller from treating a
+child's response as a rejection of the requested mutation. A shared, immutable projection avoids
+copying sensitive text. Body, subproblem and attempt ceilings apply independently.
+
 Parse a single Content-Type under
 [RFC 9110 §8.3.1](https://www.rfc-editor.org/rfc/rfc9110#section-8.3.1). Compare type, subtype and
 parameter names case-insensitively. For application/json and application/problem+json allow no

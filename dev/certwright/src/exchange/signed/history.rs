@@ -2,14 +2,13 @@
 
 use crate::{
     AttemptOrigin, Certainty, Evidence, FailureKind, JournalId, Observed, OperationContext,
-    Outcome, Plan, Problem,
+    Outcome, Plan,
 };
 
 use super::super::Attempt;
 
 pub(super) struct History {
     pub(super) evidence: Evidence,
-    problem: Option<Problem>,
     effect: Certainty,
     limit: u32,
 }
@@ -18,7 +17,6 @@ impl History {
     pub(super) fn new(op: &OperationContext<'_>, effect: Certainty) -> Self {
         Self {
             evidence: Evidence::local(op),
-            problem: None,
             effect,
             limit: op.attempt_limit,
         }
@@ -60,7 +58,6 @@ impl History {
         self.evidence.attempts.push(attempt.summary.clone());
         if !matches!(plan.origin(), AttemptOrigin::NonceFor(_)) {
             self.evidence.decisive = Some(plan.attempt());
-            self.problem = None;
         }
         Ok(attempt)
     }
@@ -81,9 +78,6 @@ impl History {
         if decisive {
             self.evidence.decisive = Some(id);
         }
-        if self.evidence.decisive == Some(id) {
-            self.problem = attempt.problem;
-        }
         *row = attempt.summary;
         Ok(())
     }
@@ -100,7 +94,7 @@ impl History {
                 evidence: self.evidence,
             }),
             Err(kind) => {
-                let mut failure = self.evidence.failure(kind, self.problem);
+                let mut failure = self.evidence.failure(kind);
                 failure.effect = self.effect;
                 Err(failure)
             }
