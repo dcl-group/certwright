@@ -37,6 +37,11 @@ const COMMIT: Duration = Duration::from_secs(5);
 const EXCHANGE: Duration = Duration::from_secs(20);
 const OPERATION: Duration = Duration::from_secs(40);
 const SECRET: &str = "private-marker";
+// RFC 8555 §7.1.1. These exact local URLs form one executable endpoint revision.
+const ENDPOINTS: &[u8] = br#"{
+    "newNonce":"https://ca.example/nonce","newAccount":"https://ca.example/account",
+    "newOrder":"https://ca.example/order"
+}"#;
 const TARGET: &str = "https://ca.example/directory?x=%2f&x=%2F&private-marker";
 const OPAQUE: &[u8] = b"private-marker-opaque-input";
 const COMPLETE: &[u8] = br#"{"test":true}"#;

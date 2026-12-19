@@ -9,9 +9,9 @@ use std::{
 
 use crate::{
     AccountClaim, AdapterError, AdapterResult, AttemptId, AttemptSummary, CancelSignal, Clock,
-    CorrelationToken, Deadline, DeadlineError, Deferral, ExclusionWitness, FailureKind, JournalId,
-    Method, OperationContext, OperationId, PinBinding, PinIntent, Purpose, Receipt, Rejection,
-    Scope, Target, clock::Time,
+    CorrelationToken, Deadline, DeadlineError, Deferral, DirectorySnapshot, ExclusionWitness,
+    FailureKind, JournalId, Method, OperationContext, OperationId, PinBinding, PinIntent, Purpose,
+    Receipt, Rejection, Scope, Target, clock::Time,
 };
 
 // Never format a callback's target, correlation token, identity or scheduling policy.
@@ -235,7 +235,7 @@ pub struct Plan {
     pub(super) journal: JournalId,
     pub(super) attempt: AttemptId,
     pub(super) origin: AttemptOrigin,
-    pub(super) revision: Option<u64>,
+    pub(super) directory: Option<DirectorySnapshot>,
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_url: Option<Target>,
     pub(super) binding: Option<PinBinding>,
@@ -280,7 +280,9 @@ impl Plan {
     /// Executable endpoint revision used to select this target, absent for discovery.
     #[must_use]
     pub fn endpoint_revision(&self) -> Option<u64> {
-        self.revision
+        self.directory
+            .as_ref()
+            .map(DirectorySnapshot::endpoint_revision)
     }
 
     /// Owner of the account key for a signed request. Protect the record from disclosure.
@@ -521,6 +523,13 @@ impl DispatchRequest<'_> {
         }
         let limit = allowance.min(plan.body_limit);
         let time = self.permit.request.time;
+        if plan
+            .directory
+            .as_ref()
+            .is_some_and(|snapshot| !snapshot.live())
+        {
+            return Dispatch::unsent(plan, FailureKind::BindingMismatch);
+        }
         if let Err(error) = time.check_permit(plan.deadline(), self.stop) {
             return Dispatch::unsent(plan, error);
         }
@@ -538,6 +547,7 @@ impl DispatchRequest<'_> {
             return self.exhausted();
         }
         Dispatch::Recorded(DispatchReceipt {
+            directory: plan.directory.clone(),
             key: Arc::downgrade(&plan.key),
             body_limit: limit,
         })
@@ -599,6 +609,7 @@ impl Dispatch {
 /// }
 /// ```
 pub struct DispatchReceipt {
+    directory: Option<DirectorySnapshot>,
     pub(super) key: Weak<()>,
     body_limit: usize,
 }
@@ -606,6 +617,14 @@ pub struct DispatchReceipt {
 redacted!(DispatchReceipt);
 
 impl DispatchReceipt {
+    pub(crate) fn check_endpoints(&self) -> Result<(), FailureKind> {
+        if self.directory.as_ref().is_none_or(DirectorySnapshot::live) {
+            Ok(())
+        } else {
+            Err(FailureKind::BindingMismatch)
+        }
+    }
+
     /// Exact byte allowance the journal must record with the debit.
     #[must_use]
     pub fn body_limit(&self) -> usize {

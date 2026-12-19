@@ -125,6 +125,9 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         conditions: Conditions,
     ) -> Result<Self, FailureKind> {
         client.time.check(&op.deadline, op.cancellation)?;
+        if let Some(selected) = &conditions.directory {
+            client.current_for(selected)?;
+        }
         let pin = conditions.intent(op, spec)?;
         let journal = client.observer.namespace();
         if conditions
@@ -175,7 +178,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             attempt: allocation.attempt,
             binding,
             origin: conditions.origin,
-            revision: conditions.revision,
+            directory: conditions.directory,
             claim: conditions.claim,
             account_url: conditions.account_url,
             operation: op.operation,
@@ -423,6 +426,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             payload,
             body_limit: receipt.body_limit(),
         };
+        receipt.check_endpoints()?;
         let (request, key) = transport::prepare(client, self.op, deadline, &spec, receipt);
         let received = client
             .time
@@ -432,6 +436,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                     return Err(FailureKind::Observer);
                 }
                 client.time.check(deadline, self.op.cancellation)?;
+                request.check_endpoints()?;
                 attempt.summary.stage = Stage::PossibleWrite;
                 client
                     .transport

@@ -98,7 +98,7 @@ fn child<'a>(
         &spec,
         Conditions {
             origin: AttemptOrigin::NonceFor(parent),
-            revision: Some(12),
+            directory: Some(client.install_fixture(super::ENDPOINTS).unwrap()),
             ..Conditions::default()
         },
     ))
@@ -126,7 +126,7 @@ fn two_nonce_debits_exhaust_the_parent_even_when_the_ledger_checks_last() {
             &spec,
             Conditions {
                 claim: Some(claim(op.scope)),
-                revision: Some(12),
+                directory: Some(client.install_fixture(super::ENDPOINTS).unwrap()),
                 ..Conditions::default()
             },
         ))

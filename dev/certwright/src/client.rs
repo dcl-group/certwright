@@ -2,7 +2,7 @@
 
 use std::{
     fmt,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, SystemTime},
 };
 
@@ -194,19 +194,30 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
             .map_err(crate::AdapterError::transport_kind)
     }
 
-    fn begin(&self, op: &OperationContext<'_>, url: &DirectoryUrl) -> Result<u64, FailureKind> {
+    pub(crate) fn check_context(&self, op: &OperationContext<'_>) -> Result<(), FailureKind> {
         if op.attempt_limit == 0 || op.commit_timeout.is_zero() || op.commit_timeout > MAX_INTERVAL
         {
             return Err(FailureKind::InvalidInput);
         }
-        if op.scope != self.scope() || url != self.scope().directory() {
+        if op.scope != self.scope() {
             return Err(FailureKind::BindingMismatch);
         }
         self.time.check(&op.deadline, op.cancellation)?;
-        self.check_transport()?;
+        self.check_transport()
+    }
+
+    fn begin(&self, op: &OperationContext<'_>, url: &DirectoryUrl) -> Result<u64, FailureKind> {
+        if url != self.scope().directory() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        self.check_context(op)?;
         self.routing
             .authorize(Purpose::Directory, url.target(), &self.limits)
             .map_err(|_| FailureKind::PolicyDenied)?;
+        self.next_sequence()
+    }
+
+    fn next_sequence(&self) -> Result<u64, FailureKind> {
         let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
         state.issued = state
             .issued
@@ -229,6 +240,15 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         else {
             return Err(FailureKind::InvalidResponse);
         };
+        self.install(sequence, data, head.observed_at())
+    }
+
+    fn install(
+        &self,
+        sequence: u64,
+        data: DirectoryData,
+        observed_at: SystemTime,
+    ) -> Result<DirectorySnapshot, FailureKind> {
         let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
         if sequence <= state.published {
             return Err(FailureKind::PolicyDenied);
@@ -241,26 +261,57 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
                 .checked_add(1)
                 .ok_or(FailureKind::BudgetExhausted)?,
         };
+        // The publication is the sole strong owner. A retained snapshot or dispatch
+        // receipt cannot keep an earlier endpoint map live, even if its URLs return.
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|s| s.endpoint_revision() != revision)
+        {
+            state.endpoints = Arc::new(());
+        }
         let snapshot = DirectorySnapshot(Arc::new(Snapshot {
+            endpoints: Arc::downgrade(&state.endpoints),
             scope: self.scope().clone(),
             revision,
-            observed_at: head.observed_at(),
+            observed_at,
             data,
         }));
         state.published = sequence;
         state.current = Some(snapshot.clone());
         Ok(snapshot)
     }
+
+    pub(crate) fn current_for(
+        &self,
+        selected: &DirectorySnapshot,
+    ) -> Result<DirectorySnapshot, FailureKind> {
+        self.cached_directory()?
+            .filter(|current| {
+                Weak::ptr_eq(&current.0.endpoints, &selected.0.endpoints)
+                    && current.endpoint_revision() == selected.endpoint_revision()
+                    && selected.scope() == self.scope()
+            })
+            .ok_or(FailureKind::BindingMismatch)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_fixture(&self, bytes: &[u8]) -> Result<DirectorySnapshot, FailureKind> {
+        let data = crate::protocol::directory(bytes, &self.routing, &self.limits)?;
+        self.install(self.next_sequence()?, data, SystemTime::UNIX_EPOCH)
+    }
 }
 
 #[derive(Default)]
 struct Publication {
+    endpoints: Arc<()>,
     issued: u64,
     published: u64,
     current: Option<DirectorySnapshot>,
 }
 
 struct Snapshot {
+    endpoints: Weak<()>,
     scope: Scope,
     revision: u64,
     observed_at: SystemTime,
@@ -272,6 +323,10 @@ struct Snapshot {
 pub struct DirectorySnapshot(Arc<Snapshot>);
 
 impl DirectorySnapshot {
+    pub(crate) fn live(&self) -> bool {
+        self.0.endpoints.strong_count() != 0
+    }
+
     /// Provider configuration under which this observation was obtained.
     #[must_use]
     pub fn scope(&self) -> &Scope {

@@ -21,10 +21,10 @@ pub(super) fn claim(scope: &Scope) -> AccountClaim {
     )
 }
 
-fn registration(op: &OperationContext<'_>) -> Conditions {
+fn registration(f: &Fixture, op: &OperationContext<'_>) -> Conditions {
     Conditions {
         claim: Some(claim(op.scope)),
-        revision: Some(12),
+        directory: Some(f.client.install_fixture(super::ENDPOINTS).unwrap()),
         registration: true,
         ..Conditions::default()
     }
@@ -143,12 +143,12 @@ fn exercise_release(
         &f.client,
         &op,
         &request(op.scope),
-        registration(&op),
+        registration(&f, &op),
     ))
     .unwrap();
     let plan = &exchange.plan;
     assert_eq!(plan.origin(), AttemptOrigin::Initial);
-    assert_eq!(plan.endpoint_revision(), Some(12));
+    assert_eq!(plan.endpoint_revision(), Some(1));
     assert_eq!(plan.claim(), Some(&claim));
     assert!(plan.account_url().is_none());
     let binding = plan.binding().unwrap();
@@ -195,7 +195,7 @@ fn a_foreign_or_missing_witness_is_fenced_without_a_write() {
             &f.client,
             &op,
             &request(op.scope),
-            registration(&op),
+            registration(&f, &op),
         ))
         .unwrap();
         let binding = exchange.plan.binding().unwrap();
@@ -225,7 +225,7 @@ fn child_and_retry_origins_do_not_share_authority() {
     let op = f.operation();
     let parent = AttemptId::new([55; 16]).unwrap();
     let child = AttemptOrigin::NonceFor(parent);
-    let mut invalid = registration(&op);
+    let mut invalid = registration(&f, &op);
     invalid.origin = child;
     let mut spec = request(op.scope);
     spec.method = Method::Head;
@@ -236,7 +236,7 @@ fn child_and_retry_origins_do_not_share_authority() {
     );
     let conditions = Conditions {
         origin: child,
-        revision: Some(12),
+        directory: Some(f.client.install_fixture(super::ENDPOINTS).unwrap()),
         ..Conditions::default()
     };
     assert!(conditions.intent(&op, &spec).unwrap().is_none());
@@ -251,7 +251,7 @@ fn child_and_retry_origins_do_not_share_authority() {
     };
     let retry = Conditions {
         origin: AttemptOrigin::RetryOf(parent),
-        revision: Some(12),
+        directory: Some(f.client.install_fixture(super::ENDPOINTS).unwrap()),
         claim: Some(claim(op.scope)),
         account_url: Some(account.clone()),
         leaf: Some(leaf),
@@ -280,4 +280,99 @@ fn child_and_retry_origins_do_not_share_authority() {
     );
     assert_eq!(request.csr_digest(), Digest::new([10; 32]));
     f.idle();
+}
+
+// Design §6.1. Counters are local to the issuing client. Only the live endpoint map authorizes work.
+#[test]
+fn retained_snapshots_cannot_restore_an_old_or_foreign_endpoint_map() {
+    let f = Fixture::new(Script::default());
+    let other = Fixture::new(Script::default());
+    let original = f.client.install_fixture(super::ENDPOINTS).unwrap();
+    let foreign = other.client.install_fixture(super::ENDPOINTS).unwrap();
+    assert_eq!(original.endpoint_revision(), foreign.endpoint_revision());
+    assert!(matches!(
+        f.client.current_for(&foreign),
+        Err(FailureKind::BindingMismatch)
+    ));
+    let same = f.client.install_fixture(super::ENDPOINTS).unwrap();
+    assert!(f.client.current_for(&original).is_ok());
+    let changed = f
+        .client
+        .install_fixture(
+            br#"{
+        "newNonce":"https://ca.example/changed","newAccount":"https://ca.example/account",
+        "newOrder":"https://ca.example/order"
+    }"#,
+        )
+        .unwrap();
+    assert!(!original.live() && !same.live() && changed.live());
+    let back = f.client.install_fixture(super::ENDPOINTS).unwrap();
+    assert!(!changed.live() && back.live());
+    assert!(matches!(
+        f.client.current_for(&original),
+        Err(FailureKind::BindingMismatch)
+    ));
+    assert_eq!(back.endpoint_revision(), 3);
+    drop(f);
+    assert!(!back.live());
+    assert!(foreign.live());
+}
+
+#[test]
+fn refresh_during_dispatch_preserves_any_debit_and_prevents_handoff() {
+    // Design sections 4.1 and 6.1. Invalidate the selected map on either side of the debit.
+    for cut in [
+        Event::Before(Transaction::Dispatch),
+        Event::Committed(Transaction::Dispatch),
+    ] {
+        let f = Fixture::new(Script {
+            pause: Some(cut),
+            ..Script::default()
+        });
+        let op = f.operation();
+        let authority = registration(&f, &op);
+        let registration = drive(Exchange::allocate(
+            &f.client,
+            &op,
+            &request(op.scope),
+            authority,
+        ))
+        .unwrap();
+        let mut attempt = Attempt::new(&registration.plan, Certainty::Unsent);
+        attempt.witness = Some(
+            registration
+                .plan
+                .binding()
+                .unwrap()
+                .witness(PinId::new([1; 16]).unwrap()),
+        );
+        {
+            let mut work = std::pin::pin!(registration.run(&mut attempt, OPAQUE, |_| Ok(())));
+            assert!(super::poll(work.as_mut()).is_pending());
+            f.client
+                .install_fixture(
+                    br#"{
+                "newNonce":"https://ca.example/changed","newAccount":"https://ca.example/account",
+                "newOrder":"https://ca.example/order"
+            }"#,
+                )
+                .unwrap();
+            f.control.release();
+            assert_eq!(drive(work), Err(FailureKind::BindingMismatch));
+        }
+        let debited = cut == Event::Committed(Transaction::Dispatch);
+        assert_eq!(attempt.summary.settled, debited);
+        assert_eq!(attempt.summary.effect, Certainty::Unsent);
+        assert_eq!(f.control.count(Event::Debit), usize::from(debited));
+        assert_eq!(f.control.count(Event::Start), 0);
+        assert_eq!(
+            attempt.release.unwrap().kind(),
+            if debited {
+                ReleaseKind::Settled
+            } else {
+                ReleaseKind::Fenced
+            }
+        );
+        f.idle();
+    }
 }

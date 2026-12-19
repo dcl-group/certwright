@@ -10,7 +10,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct Conditions {
     pub(super) origin: AttemptOrigin,
-    pub(super) revision: Option<u64>,
+    pub(super) directory: Option<crate::DirectorySnapshot>,
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_url: Option<Target>,
     pub(super) registration: bool,

@@ -117,7 +117,7 @@ pub struct Dispatched<'a> {
     limits: &'a Limits,
     routing: &'a RoutingPolicy,
     client: &'a dyn ExchangeCheck,
-    _receipt: DispatchReceipt,
+    receipt: DispatchReceipt,
     cancel: &'a dyn CancelSignal,
     deadline: &'a Deadline,
 }
@@ -194,6 +194,8 @@ impl Dispatched<'_> {
     ///
     /// Stop immediately on cancellation, deadline expiry or a mismatched domain.
     pub fn check(&self) -> AdapterResult<()> {
+        self.check_endpoints()
+            .map_err(|_| AdapterError::PolicyDenied)?;
         self.client
             .check(self.deadline, self.cancel)
             .map_err(|kind| match kind {
@@ -201,6 +203,10 @@ impl Dispatched<'_> {
                 FailureKind::Deadline => AdapterError::Deadline,
                 _ => AdapterError::PolicyDenied,
             })
+    }
+
+    pub(crate) fn check_endpoints(&self) -> Result<(), FailureKind> {
+        self.receipt.check_endpoints()
     }
 
     /// Binds the effective URL, reliable HTTP status, **every** exposed final field occurrence
@@ -445,7 +451,7 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
         limits: &client.limits,
         routing: &client.routing,
         client,
-        _receipt: receipt,
+        receipt,
         cancel: op.cancellation,
         deadline,
     };

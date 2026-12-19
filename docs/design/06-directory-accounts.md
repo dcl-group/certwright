@@ -62,6 +62,13 @@ published, the superseded call returns PolicyDenied with its exchange evidence. 
 never clears a valid snapshot. These counters belong to one client. Never use their numeric values
 to compare different clients or restore a journal.
 
+Each client owns a live marker for its current endpoint map. A snapshot holds a weak reference. An
+unchanged map keeps this marker. A change drops the only strong reference to the old marker. The
+client checks the issuing directory at allocation, at the debit decision and before handoff.
+Transport checks include the same marker before writes. An old address returning under a later
+revision cannot revive an earlier decision. This process-local check complements the journal's
+cross-worker generation check. It conveys no consent or account authority.
+
 ## 6.2 Account outcomes
 
 See [RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3).

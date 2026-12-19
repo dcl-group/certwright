@@ -121,3 +121,5 @@
   retries to their original attempts.
 - Shared volatile operation credit across an admitted parent and its separately observed nonce HEAD
   and GET. Refused unsigned children without a live, matching parent.
+- Bound the dispatch decision and transport checks to the live endpoint map. A replaced map stays
+  invalid even when the previous URLs return.
