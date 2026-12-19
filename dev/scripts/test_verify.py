@@ -25,6 +25,7 @@ from verify import (
     read_toml,
     runnable_cases,
     verify_archive,
+    verify_client_examples,
     verify_declarations,
     verify_lock,
     verify_policy,
@@ -218,6 +219,20 @@ class MockPolicy(unittest.TestCase):
         )
         self.assertNotIn("dev-dependencies", manifest)
         self.assertNotIn("build-dependencies", manifest)
+
+    def test_client_examples_keep_their_minimum_features(self):
+        names = {"account", "minimal", "scheduler", "restart"}
+        examples = {"directory": {}}
+        examples.update({n: {"required-features": ["aws-lc-rs"]} for n in names})
+        verify_client_examples(examples)
+        for name in examples:
+            altered = examples.copy()
+            del altered[name]
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "example"):
+                verify_client_examples(altered)
+            altered[name] = {"required-features": ["https"]}
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "example"):
+                verify_client_examples(altered)
 
     def test_isolate_outputs_and_intermediate_artifacts(self):
         shared = self.dev.parent / "shared"

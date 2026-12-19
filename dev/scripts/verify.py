@@ -542,6 +542,19 @@ def verify_mock_consumer(root, package, cargo, locked):
     cargo("test", "--frozen", *flags, cwd=consumer)
 
 
+def verify_client_examples(examples):
+    """Keep all promised examples runnable without the HTTPS dependency closure."""
+    require(
+        "directory" in examples and not examples["directory"].get("required-features"),
+        "Expected the no-feature discovery example",
+    )
+    for name in sorted(OTHER_OFFLINE_EXAMPLES):
+        require(
+            name in examples and examples[name].get("required-features") == ["aws-lc-rs"],
+            f"Expected the provider-only {name} example",
+        )
+
+
 def verify_archive(archive, package, output, cargo, workspace_lock):
     """Check the allowlist before extracting regular files outside the workspace."""
     name = f"{package['name']}-{package['version']}"
@@ -630,12 +643,7 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
         relative = Path(target["src_path"]).relative_to(source)
         require((root / relative).is_file(), f"Missing example in {name}")
     if package["name"] == CLIENT:
-        require(
-            "directory" in examples
-            and "account" in examples
-            and examples["account"].get("required-features") == ["aws-lc-rs"],
-            "The client must ship discovery and provider-only account examples",
-        )
+        verify_client_examples(examples)
 
     print(
         f"Checking {name} with {len(files)} files and {len(examples)} example targets",
@@ -701,6 +709,14 @@ def verify_pair(output, roots, package, cargo, locked):
         "finalization",
         "revocation",
         "parallel_orders",
+        "restart",
+        "trust_rotation",
+    )
+    # Exercise the shipped application modules, including the private store and signer.
+    # Only the peer, issuer, launcher and assertions come from repository tests.
+    restart = roots[CLIENT] / "examples/restart"
+    shutil.copytree(
+        restart, consumer / "examples/restart", ignore=shutil.ignore_patterns("main.rs")
     )
     for suite in suites:
         directory = WORKSPACE / CLIENT / "tests"
@@ -723,7 +739,7 @@ def verify_pair(output, roots, package, cargo, locked):
             f'{dependency} = {{ path = "../{path}", default-features = false }}\n'
         )
     declared = read_toml(roots[CLIENT] / "Cargo.toml")["dependencies"]
-    for dependency in ("aws-lc-rs", "base64ct", "serde_json", "tokio", "zeroize"):
+    for dependency in ("aws-lc-rs", "base64ct", "rustls", "serde_json", "tokio", "zeroize"):
         spec = declared[dependency]
         require(
             spec["default-features"] is False, "Unexpected test dependency defaults"
@@ -938,6 +954,21 @@ def verify_pair(output, roots, package, cargo, locked):
             "alternates::retry::only_durable_acknowledgment_and_fresh_credit_allow_the_same_alternate_to_retry: test",
             "alternates::shared_destinations_preserve_both_incoming_edges_and_one_fetch: test",
             "alternates::unusable_link_lists_never_leave_partial_authority: test",
+            "acknowledged_revocation_or_an_uncertain_write_never_submits_twice: test",
+            "cancelled_before_handoff_keeps_the_http_debit_and_returns_only_unused_bytes: test",
+            "explicit_roots_and_connector_policies_are_scoped_at_one_directory: test",
+            "independent_decisions_check_original_leaf_and_trust_configuration_before_io: test",
+            "lost_dispatch_reply_requires_a_positive_recovery_floor_and_forfeits_the_grant: test",
+            "only_a_committed_primary_satisfies_a_new_worker: test",
+            "providers_at_one_url_keep_confirmations_keys_and_nonces_separate: test",
+            "restart_worker: test",
+            "revocation::a_new_approval_can_follow_only_a_proven_unsent_revocation: test",
+            "revocation::only_a_settled_terminal_refusal_closes_the_recovered_job: test",
+            "rotating_back_to_the_original_roots_cannot_revive_a_signed_permit: test",
+            "rotation_cancels_a_recorded_update_before_handoff_and_keeps_its_debit: test",
+            "service::vault::tests::a_reordered_or_modified_record_cannot_supply_history: test",
+            "service::vault::tests::only_the_current_writer_can_advance_the_exact_file_boundary: test",
+            "spending_the_last_download_attempt_or_reaching_expiry_stops_before_discovery: test",
         }
         <= names,
         "Expected the public workflow and recovery suites",
@@ -1083,6 +1114,10 @@ def main():
             "revocation",
             "--test",
             "parallel_orders",
+            "--test",
+            "restart",
+            "--test",
+            "trust_rotation",
             "--test",
             "orders",
         )
