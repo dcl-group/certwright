@@ -1,0 +1,565 @@
+//! Replay and debit controls in RFC 8555 sections 6.5 and 7.2 and design sections 4.1 and 5.2.
+
+use std::{
+    pin::pin,
+    sync::{Arc, atomic::Ordering::SeqCst},
+};
+
+use crate::{
+    Certainty, EabHandle, FailureKind, Method, NonceStatus, Receipt, Rejection, ReleaseKind, Stage,
+    Target, VolatileObserver,
+};
+
+use super::{
+    Access, Fixture, Log, Mark, Reply, SECOND, Script, Zeroizing, drive, journal_id, registration,
+    scenario, setup,
+};
+
+use Mark::{
+    Admit, Allocate, Body, Close, Debit, Head, Mac, Reject, Release, Reserve, Settle, Sign, Verify,
+};
+
+fn fresh() -> Reply {
+    Reply::head(200, Some("AA"))
+}
+
+#[test]
+fn the_durable_retry_uses_the_error_nonce_after_release_and_new_admission() {
+    let h = setup(
+        Log::default(),
+        vec![
+            fresh(),
+            Reply::rejection("AA", Some("AQ")),
+            Reply::success("AQ", None),
+        ],
+    );
+    let result = h.register(1, 3).unwrap();
+    let events = h.log.marks.lock().unwrap();
+    assert_eq!(
+        *events,
+        [
+            Allocate,
+            Reserve,
+            Admit,
+            Allocate,
+            Admit,
+            Debit,
+            Head,
+            Settle,
+            Sign,
+            Verify,
+            Debit,
+            Mark::Write,
+            Head,
+            Body,
+            Reject,
+            Settle,
+            Release,
+            Allocate,
+            Reserve,
+            Admit,
+            Sign,
+            Verify,
+            Debit,
+            Mark::Write,
+            Head,
+            Body,
+            Settle,
+            Release
+        ]
+    );
+    let [first, child, second] = result.evidence.attempts.as_slice() else {
+        panic!("expected three attempts");
+    };
+    assert_eq!(first.effect, Certainty::Rejected);
+    assert_eq!(first.rejection.unwrap().reason, Rejection::BadNonce);
+    assert!(first.rejection.unwrap().acknowledged && first.settled);
+    assert_eq!(child.parent, Some(first.id));
+    assert_eq!(child.method, Method::Head);
+    assert!(child.pin.is_none());
+    assert_eq!(second.retry_of, Some(first.id));
+    assert_eq!(second.effect, Certainty::Confirmed);
+    assert_eq!(result.evidence.decisive, Some(second.id));
+    assert_ne!(
+        first.pin.as_ref().unwrap().id,
+        second.pin.as_ref().unwrap().id
+    );
+    for a in [first, second] {
+        assert_eq!(a.pin.as_ref().unwrap().released, Some(ReleaseKind::Settled));
+    }
+}
+
+#[test]
+fn two_credits_leave_no_post_signature_or_reusable_value_after_fallback() {
+    for head in [
+        Reply::head(405, Some("BA")),
+        Reply::head(501, None),
+        Reply::head(200, None),
+        Reply::head(204, Some("A")),
+    ] {
+        let h = setup(
+            Log::default(),
+            vec![
+                head,
+                Reply::get(Some("AA")),
+                fresh(),
+                Reply::success("AA", None),
+            ],
+        );
+        let failure = h.register(1, 2).unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.effect),
+            (FailureKind::BudgetExhausted, Certainty::Unsent)
+        );
+        assert_eq!(failure.evidence.attempts.len(), 3);
+        assert_eq!(h.log.count(Debit), 2);
+        assert_eq!(h.log.count(Sign), 0);
+        assert_eq!(h.log.count(Release), 1);
+        assert_eq!(h.log.count(Close), 1);
+        h.register(2, 2).unwrap();
+        assert_eq!(h.log.count(Debit), 4);
+        assert_eq!(h.log.count(Sign), 1);
+    }
+}
+
+#[test]
+fn missing_no_store_is_diagnostic_and_duplicate_fields_allow_one_fallback() {
+    let head = Reply {
+        stored: true,
+        extra: &[("Replay-Nonce", b"AQ")],
+        ..fresh()
+    };
+    let get = Reply {
+        stored: true,
+        ..Reply::get(Some("Ag"))
+    };
+    let h = setup(
+        Log::default(),
+        vec![
+            head,
+            get,
+            Reply::success("Ag", Some("Aw")),
+            Reply::success("Aw", None),
+        ],
+    );
+    let result = h.register(1, 3).unwrap();
+    let [_, head, get] = result.evidence.attempts.as_slice() else {
+        panic!("missing attempt");
+    };
+    for (a, status) in [(head, NonceStatus::Multiple), (get, NonceStatus::Valid)] {
+        let Some(Receipt::Headers(metadata)) = a.metadata.as_ref() else {
+            panic!("missing head");
+        };
+        assert_eq!(metadata.nonce_status(), status);
+        assert!(!metadata.no_store());
+    }
+    let cached = h.register(2, 1).unwrap();
+    assert_eq!(cached.evidence.attempts.len(), 1);
+    assert_eq!(h.log.count(Debit), 4);
+}
+
+#[test]
+fn a_rejection_alone_never_creates_a_retry_or_substitute_fetch() {
+    for replacement in [None, Some("A"), Some("AA"), Some("AB")] {
+        let h = setup(
+            Log::default(),
+            vec![fresh(), Reply::rejection("AA", replacement)],
+        );
+        let failure = h.register(1, 8).unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.effect),
+            (FailureKind::Acme, Certainty::Rejected)
+        );
+        assert_eq!(h.log.count(Sign), 1);
+        assert_eq!(h.log.count(Reject), 1);
+        assert_eq!(h.log.count(Release), 1);
+    }
+    let h = setup(
+        Log::default(),
+        vec![
+            fresh(),
+            Reply::rejection("AA", Some("AQ")),
+            Reply::rejection("AQ", Some("AA")),
+        ],
+    );
+    let failure = h.register(1, 8).unwrap_err();
+    assert_eq!(failure.effect, Certainty::Rejected);
+    assert_eq!(h.log.count(Sign), 2);
+}
+
+#[test]
+fn an_ephemeral_journal_stops_on_the_first_definitive_rejection() {
+    let scope = Fixture::new(Script::default()).client.scope().clone();
+    let h = scenario(
+        Log::default(),
+        vec![fresh(), Reply::rejection("AA", Some("AQ"))],
+        |_, claim| VolatileObserver::for_account(journal_id(), scope, claim.clone()).unwrap(),
+    );
+    let failure = h.register(1, 8).unwrap_err();
+    assert_eq!(failure.effect, Certainty::Rejected);
+    assert!(
+        failure
+            .evidence
+            .decisive_attempt()
+            .unwrap()
+            .rejection
+            .unwrap()
+            .acknowledged
+    );
+    assert_eq!(h.log.count(Sign), 1);
+    assert_eq!(h.log.count(Release), 1);
+}
+
+#[test]
+fn a_warm_nonce_never_replaces_the_sixth_rejection() {
+    let mut replies = vec![fresh()];
+    for (prior, next) in [
+        ("AA", "AQ"),
+        ("AQ", "Ag"),
+        ("Ag", "Aw"),
+        ("Aw", "BA"),
+        ("BA", "BQ"),
+        ("BQ", "Bg"),
+    ] {
+        replies.push(Reply::rejection(prior, Some(next)));
+    }
+    let h = setup(Log::default(), replies);
+    let failure = h.register(1, u32::MAX).unwrap_err();
+    assert_eq!(failure.effect, Certainty::Rejected);
+    assert_eq!(h.log.count(Sign), 6);
+    assert_eq!(h.log.count(Reject), 6);
+    assert_eq!(h.log.count(Release), 6);
+    assert_eq!(h.log.count(Debit), 7);
+}
+
+#[test]
+fn lookup_has_no_side_effect_even_on_a_fresh_unclassified_key() {
+    let h = setup(Log::default(), vec![]);
+    let failure = drive(h.submit(
+        1,
+        2,
+        Access::Lookup {
+            payload: br#"{"onlyReturnExisting":true}"#,
+        },
+    ))
+    .unwrap_err();
+    assert_eq!(failure.kind, FailureKind::KeyConflict);
+    assert!(failure.evidence.attempts.is_empty());
+    assert_eq!(h.log.public.load(SeqCst), 0);
+    assert_eq!(h.log.count(Reserve), 0);
+}
+
+#[test]
+fn bound_access_rechecks_the_exact_registered_account_and_uses_a_separate_partition() {
+    let h = setup(
+        Log::default(),
+        vec![
+            fresh(),
+            Reply::success("AA", Some("AQ")),
+            Reply::head(204, Some("Ag")),
+            Reply::success("Ag", None),
+        ],
+    );
+    h.register(1, 2).unwrap();
+    let target = |s| Target::parse(s, h.client.limits()).unwrap();
+    let kid = target("https://ca.example/id");
+    h.registry
+        .isolated
+        .record_confirmation(h.client.scope(), &h.claim, &kid)
+        .unwrap();
+    let previous = h.log.public.load(SeqCst);
+    let other = target("https://ca.example/elsewhere");
+    let wrong = drive(h.submit(
+        2,
+        2,
+        Access::Account {
+            kid: &other,
+            payload: b"{}",
+        },
+    ))
+    .unwrap_err();
+    assert_eq!(wrong.kind, FailureKind::KeyConflict);
+    assert_eq!(h.log.public.load(SeqCst), previous);
+    drive(h.submit(
+        3,
+        2,
+        Access::Account {
+            kid: &kid,
+            payload: b"{}",
+        },
+    ))
+    .unwrap();
+    assert_eq!(h.log.count(Sign), 2);
+    assert_eq!(h.log.count(Reserve), 1);
+    assert_eq!(h.log.count(Debit), 4);
+}
+
+#[test]
+fn credential_scope_and_embedded_binding_are_stable_across_retries() {
+    let h = setup(
+        Log::default(),
+        vec![
+            fresh(),
+            Reply::rejection("AA", Some("AQ")),
+            Reply::success("AQ", None),
+        ],
+    );
+    let make = |target| {
+        EabHandle::new(
+            h.client.scope().clone(),
+            target,
+            h.claim.fingerprint(),
+            "synthetic-id",
+            Arc::new(()),
+            32,
+            h.client.limits(),
+        )
+        .unwrap()
+    };
+    let wrong = make(h.directory.data().new_order().clone());
+    let failure = drive(h.submit(
+        1,
+        3,
+        Access::Register {
+            external: Some(&wrong),
+            encode: &registration,
+        },
+    ))
+    .unwrap_err();
+    assert_eq!(failure.kind, FailureKind::BindingMismatch);
+    assert_eq!(h.log.count(Mac), 0);
+    assert_eq!(h.log.count(Admit), 0);
+    let handle = make(h.directory.data().new_account().clone());
+    let encode = |inner: Option<&[u8]>| {
+        let inner = inner.ok_or(FailureKind::InvalidInput)?;
+        let mut bytes = Zeroizing::new(br#"{"externalAccountBinding":"#.to_vec());
+        bytes.extend_from_slice(inner);
+        bytes.push(b'}');
+        Ok(bytes)
+    };
+    drive(h.submit(
+        2,
+        3,
+        Access::Register {
+            external: Some(&handle),
+            encode: &encode,
+        },
+    ))
+    .unwrap();
+    assert_eq!(h.log.count(Mac), 1);
+    assert_eq!(h.log.count(Sign), 2);
+    assert_eq!(h.log.count(Release), 2);
+}
+
+#[test]
+fn interrupted_journal_or_inventory_work_never_produces_an_extra_post() {
+    for (failure, reason, signatures) in [
+        ((Allocate, 1), FailureKind::Observer, 0),
+        ((Reserve, 1), FailureKind::Registry, 0),
+        ((Admit, 1), FailureKind::Observer, 0),
+        ((Allocate, 2), FailureKind::Observer, 0),
+        ((Admit, 2), FailureKind::Observer, 0),
+        ((Debit, 1), FailureKind::Observer, 0),
+        ((Head, 1), FailureKind::Observer, 0),
+        ((Settle, 1), FailureKind::Observer, 0),
+        ((Sign, 1), FailureKind::Signer, 1),
+        ((Verify, 1), FailureKind::Crypto, 1),
+        ((Debit, 2), FailureKind::Observer, 1),
+        ((Head, 2), FailureKind::Observer, 1),
+        ((Reject, 1), FailureKind::Observer, 1),
+        ((Settle, 2), FailureKind::Observer, 1),
+        ((Release, 1), FailureKind::Registry, 1),
+        ((Allocate, 3), FailureKind::Observer, 1),
+        ((Reserve, 2), FailureKind::Registry, 1),
+        ((Admit, 3), FailureKind::Observer, 1),
+    ] {
+        let h = setup(
+            Log {
+                failure: Some(failure),
+                ..Log::default()
+            },
+            vec![fresh(), Reply::rejection("AA", Some("AQ"))],
+        );
+        let error = h.register(1, 8).unwrap_err();
+        assert_eq!(error.kind, reason, "{failure:?}");
+        assert_eq!(h.log.count(Sign), signatures);
+        assert!(h.log.count(Debit) <= 2);
+        if matches!(failure, (Reject, 1) | (Settle | Debit | Head, 2)) {
+            assert_eq!(h.log.count(Release), 0);
+        }
+        if matches!(
+            failure,
+            (Reject | Release, 1) | (Settle | Reserve, 2) | (Allocate | Admit, 3)
+        ) {
+            assert_eq!(error.effect, Certainty::Rejected);
+        }
+    }
+}
+
+#[test]
+fn a_stop_while_the_signer_is_pending_closes_the_parent_and_discards_the_checkout() {
+    let h = setup(
+        Log {
+            pending: true,
+            ..Log::default()
+        },
+        vec![fresh()],
+    );
+    let mut work = pin!(h.submit(
+        1,
+        2,
+        Access::Register {
+            external: None,
+            encode: &registration
+        }
+    ));
+    assert!(super::super::poll(work.as_mut()).is_pending());
+    assert_eq!(h.log.count(Sign), 1);
+    h.log.control.cancel();
+    let error = drive(work).unwrap_err();
+    assert_eq!(
+        (error.kind, error.effect),
+        (FailureKind::Cancelled, Certainty::Unsent)
+    );
+    assert_eq!(h.log.count(Close), 1);
+    assert_eq!(h.log.count(Release), 1);
+    assert_eq!(h.log.count(Debit), 1);
+    assert_eq!(h.log.count(Verify), 0);
+}
+
+#[test]
+fn expired_or_stopped_signature_cannot_dispatch() {
+    for (stop, delay, reason) in [
+        (
+            Some(Sign),
+            std::time::Duration::ZERO,
+            FailureKind::Cancelled,
+        ),
+        (None, SECOND, FailureKind::PermitExpired),
+    ] {
+        let h = setup(
+            Log {
+                stop,
+                signer_delay: delay,
+                ..Log::default()
+            },
+            vec![fresh()],
+        );
+        let failure = h.register(1, 2).unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.effect, failure.stage),
+            (reason, Certainty::Unsent, Stage::Signed)
+        );
+        assert_eq!(h.log.count(Debit), 1);
+        assert_eq!(h.log.count(Sign), 1);
+        assert_eq!(h.log.count(Close), 1);
+        assert_eq!(h.log.count(Release), 1);
+    }
+}
+
+#[test]
+fn no_retry_uses_the_nonce_from_an_incomplete_or_unrelated_response() {
+    for reply in [
+        Reply {
+            lost: true,
+            ..Reply::rejection("AA", Some("AQ"))
+        },
+        Reply {
+            status: 403,
+            ..Reply::rejection("AA", Some("AQ"))
+        },
+        Reply {
+            bytes: br#"{"type":"urn:other"}"#,
+            ..Reply::rejection("AA", Some("AQ"))
+        },
+        Reply {
+            bytes: br#"{"type":"urn:ietf:params:acme:error:badNonce","status":403}"#,
+            ..Reply::rejection("AA", Some("AQ"))
+        },
+        Reply {
+            extra: &[("transfer-encoding", b"gzip")],
+            ..Reply::rejection("AA", Some("AQ"))
+        },
+    ] {
+        let h = setup(Log::default(), vec![fresh(), reply]);
+        let failure = h.register(1, 8).unwrap_err();
+        assert_eq!(failure.effect, Certainty::Unknown);
+        assert_eq!(h.log.count(Sign), 1);
+        assert_eq!(h.log.count(Reject), 0);
+        assert_eq!(h.log.count(Release), 0);
+        let blocked = h.register(2, 8).unwrap_err();
+        assert!(matches!(blocked.kind, FailureKind::Deferred(_)));
+        assert_eq!(h.log.count(Debit), 2);
+    }
+}
+
+#[test]
+fn uncertain_or_ineligible_acquisitions_do_not_fall_back() {
+    for (head, kind) in [
+        (Reply::head(429, Some("AA")), FailureKind::RateLimited),
+        (Reply::head(503, None), FailureKind::Unavailable),
+        (Reply::head(404, None), FailureKind::InvalidResponse),
+        (Reply::head(302, Some("AA")), FailureKind::InvalidResponse),
+        (
+            Reply {
+                extra: &[("content-encoding", b"gzip")],
+                ..fresh()
+            },
+            FailureKind::InvalidResponse,
+        ),
+        (
+            Reply {
+                extra: &[("content-length", b"2"), ("content-length", b"3")],
+                ..fresh()
+            },
+            FailureKind::InvalidResponse,
+        ),
+    ] {
+        let h = setup(Log::default(), vec![head]);
+        let failure = h.register(1, 8).unwrap_err();
+        assert_eq!((failure.kind, failure.effect), (kind, Certainty::Unsent));
+        assert_eq!(
+            failure.evidence.decisive_attempt().unwrap().method,
+            Method::Head
+        );
+        assert_eq!(h.log.count(Debit), 1);
+        assert_eq!(h.log.count(Sign), 0);
+        assert_eq!(h.log.count(Release), 1);
+    }
+    for get in [
+        Reply::get(None),
+        Reply::get(Some("bad=")),
+        Reply {
+            status: 200,
+            ..Reply::get(Some("AA"))
+        },
+    ] {
+        let h = setup(Log::default(), vec![Reply::head(200, None), get]);
+        let failure = h.register(1, 8).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::InvalidResponse);
+        assert_eq!(
+            failure.evidence.decisive_attempt().unwrap().method,
+            Method::Get
+        );
+        assert_eq!(h.log.count(Debit), 2);
+        assert_eq!(h.log.count(Sign), 0);
+    }
+}
+
+#[test]
+fn repeated_allocation_fails_before_debit() {
+    let h = setup(
+        Log {
+            repeat_id: true,
+            ..Log::default()
+        },
+        vec![],
+    );
+    let failure = h.register(1, 2).unwrap_err();
+    assert_eq!(
+        (failure.kind, failure.effect),
+        (FailureKind::Observer, Certainty::Unsent)
+    );
+    assert_eq!(h.log.count(Debit), 0);
+    assert_eq!(h.log.count(Sign), 0);
+}

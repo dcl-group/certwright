@@ -123,3 +123,6 @@
   and GET. Refused unsigned children without a live, matching parent.
 - Bound the dispatch decision and transport checks to the live endpoint map. A replaced map stays
   invalid even when the previous URLs return.
+- Connected the bounded JOSE encoder, nonce pool and registry to the private exchange path.
+  Automatic retries require durable badNonce acknowledgment, settlement and any required pin
+  release.

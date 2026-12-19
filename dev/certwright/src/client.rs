@@ -27,6 +27,7 @@ pub struct Client<T: Transport, O: Observer, C: Clock, K = ()> {
     pub(crate) routing: RoutingPolicy,
     pub(crate) identity: TransportIdentity,
     pub(crate) slots: exchange::Slots,
+    pub(crate) nonces: crate::nonce::Pool,
     pub(crate) framing: FramingPolicy,
     publication: Mutex<Publication>,
 }
@@ -60,6 +61,7 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             observer,
             time: Time::new(clock),
             slots: exchange::Slots::new(limits.concurrency()),
+            nonces: crate::nonce::Pool::new(&limits),
             limits,
             routing,
             identity,
@@ -83,6 +85,7 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             routing: self.routing,
             identity: self.identity,
             slots: self.slots,
+            nonces: self.nonces,
             framing: self.framing,
             publication: self.publication,
         }
@@ -261,6 +264,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
                 .checked_add(1)
                 .ok_or(FailureKind::BudgetExhausted)?,
         };
+        self.nonces.publish(revision)?;
         // The publication is the sole strong owner. A retained snapshot or dispatch
         // receipt cannot keep an earlier endpoint map live, even if its URLs return.
         if state
@@ -323,6 +327,10 @@ struct Snapshot {
 pub struct DirectorySnapshot(Arc<Snapshot>);
 
 impl DirectorySnapshot {
+    pub(crate) fn same_observation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     pub(crate) fn live(&self) -> bool {
         self.0.endpoints.strong_count() != 0
     }

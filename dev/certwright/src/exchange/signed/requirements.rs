@@ -1,0 +1,215 @@
+//! Validate all local prerequisites before acquiring a nonce or using a reserved replacement.
+
+use super::{
+    super::{Attempt, Conditions, Exchange, Permit},
+    Access, Flow, Partition, State,
+};
+use crate::{
+    AttemptOrigin, Clock, Crypto, Deadline, FailureKind, Observer, Purpose, Registry, Signer,
+    Transport, jose,
+};
+
+impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
+    Flow<'_, T, O, C, K, S, G>
+{
+    fn approved(&self) -> Result<(), FailureKind> {
+        let client = self.client;
+        let r = &self.request;
+        client.check_context(self.op)?;
+        let current = client.current_for(r.directory)?;
+        client
+            .routing
+            .authorize(r.purpose, r.target, &client.limits)
+            .map_err(|_| FailureKind::PolicyDenied)?;
+        let data = current.data();
+        match &r.access {
+            Access::Register { external, .. } => {
+                if r.purpose != Purpose::NewAccount
+                    || data.new_account() != r.target
+                    || !current.same_observation(r.directory)
+                {
+                    return Err(FailureKind::BindingMismatch);
+                }
+                if let Some(handle) = external {
+                    handle
+                        .check_binding(
+                            self.op.scope,
+                            r.target,
+                            r.claim.fingerprint(),
+                            &client.limits,
+                        )
+                        .map_err(|_| FailureKind::BindingMismatch)?;
+                    if !client.crypto().supports_eab(handle) {
+                        return Err(FailureKind::Unsupported);
+                    }
+                } else if data.external_account_required() {
+                    return Err(FailureKind::InvalidInput);
+                }
+            }
+            Access::Lookup { .. }
+                if r.purpose == Purpose::NewAccount && data.new_account() == r.target => {}
+            Access::Account { .. }
+                if r.purpose == Purpose::NewOrder && data.new_order() == r.target => {}
+            Access::Lookup { .. } | Access::Account { .. } => {
+                return Err(FailureKind::BindingMismatch);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn start(&self) -> Result<State<'_>, FailureKind> {
+        self.approved()?;
+        let original = self.account().await?;
+        let r = &self.request;
+        let crypto = self.client.crypto();
+        let key = r.signer.public().map_err(|_| FailureKind::Signer)?;
+        crypto
+            .validate_key(key.public_key())
+            .map_err(|_| FailureKind::Crypto)?;
+        let fingerprint = key.fingerprint(crypto).map_err(|_| FailureKind::Crypto)?;
+        if fingerprint != r.claim.fingerprint() {
+            return Err(FailureKind::KeyConflict);
+        }
+        let partition = match r.access {
+            Access::Account { .. } => Partition::Account(r.claim.clone()),
+            Access::Lookup { .. } | Access::Register { .. } => Partition::Pending(fingerprint),
+        };
+        let session = self
+            .client
+            .nonces
+            .begin(r.directory.endpoint_revision(), partition)?;
+        let state = State {
+            key,
+            original,
+            session,
+            origin: AttemptOrigin::Initial,
+            registration: None,
+        };
+        if !matches!(r.access, Access::Register { .. }) {
+            self.input(&state)?.preflight(&self.client.limits)?;
+        }
+        Ok(state)
+    }
+
+    pub(super) fn conditions(&self, origin: AttemptOrigin) -> Conditions {
+        let r = &self.request;
+        Conditions {
+            origin,
+            directory: Some(r.directory.clone()),
+            claim: Some(r.claim.clone()),
+            account_url: match r.access {
+                Access::Account { kid, .. } => Some(kid.clone()),
+                _ => None,
+            },
+            registration: matches!(r.access, Access::Register { .. }),
+            leaf: None,
+        }
+    }
+
+    pub(super) async fn authorize(
+        &self,
+        state: &State<'_>,
+        deadline: &Deadline,
+    ) -> Result<(), FailureKind> {
+        self.client.time.check(deadline, self.op.cancellation)?;
+        if self.account().await? != state.original {
+            return Err(FailureKind::KeyConflict);
+        }
+        self.local(state, deadline)
+    }
+
+    fn local(&self, state: &State<'_>, deadline: &Deadline) -> Result<(), FailureKind> {
+        self.client.time.check(deadline, self.op.cancellation)?;
+        self.approved()?;
+        let current = self
+            .request
+            .signer
+            .public()
+            .map_err(|_| FailureKind::Signer)?;
+        if current != state.key {
+            return Err(FailureKind::Signer);
+        }
+        self.client.time.check(deadline, self.op.cancellation)
+    }
+
+    pub(super) async fn recheck(
+        &self,
+        exchange: &Exchange<'_, T, O, C, K>,
+        attempt: &Attempt,
+        state: &State<'_>,
+        permit: &Permit<'_>,
+    ) -> Result<(), FailureKind> {
+        self.client
+            .time
+            .check(&permit.expiry, self.op.cancellation)
+            .map_err(|e| exchange.permit_error(e))?;
+        self.revalidate(exchange, attempt, state.original.as_ref())
+            .await?;
+        self.local(state, &permit.expiry)
+            .map_err(|e| exchange.permit_error(e))
+    }
+
+    pub(super) async fn prepare_registration(
+        &self,
+        state: &mut State<'_>,
+        permit: &Permit<'_>,
+    ) -> Result<(), FailureKind> {
+        let r = &self.request;
+        let Access::Register { external, encode } = r.access else {
+            return Ok(());
+        };
+        if state.registration.is_some() {
+            // RFC 8555 §6.5. Keep the same payload and inner MAC for the whole retry chain.
+            return Ok(());
+        }
+        let inner = if let Some(handle) = external {
+            let client = self.client;
+            let work = async {
+                jose::eab(
+                    client.crypto(),
+                    handle,
+                    self.op.scope,
+                    r.target,
+                    state.key,
+                    &client.limits,
+                )
+                .await
+            };
+            Some(
+                client
+                    .time
+                    .wait(&permit.expiry, self.op.cancellation, work)
+                    .await??,
+            )
+        } else {
+            None
+        };
+        self.local(state, &permit.expiry)?;
+        state.registration = Some(encode(inner.as_ref().map(|value| value.as_slice()))?);
+        Ok(())
+    }
+
+    pub(super) fn input<'a>(
+        &'a self,
+        state: &'a State<'_>,
+    ) -> Result<jose::Input<'a>, FailureKind> {
+        let (authorization, payload) = match self.request.access {
+            Access::Lookup { payload } => (jose::Authorization::Jwk, payload),
+            Access::Register { .. } => (
+                jose::Authorization::Jwk,
+                state
+                    .registration
+                    .as_ref()
+                    .ok_or(FailureKind::InvalidInput)?
+                    .as_slice(),
+            ),
+            Access::Account { kid, payload } => (jose::Authorization::Kid(kid), payload),
+        };
+        Ok(jose::Input {
+            target: self.request.target,
+            key: state.key,
+            authorization,
+            payload,
+        })
+    }
+}

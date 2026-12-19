@@ -1,0 +1,279 @@
+//! Signed operation sequencing (design sections 4.1, 5.2 and 5.5).
+//! The journal simulates acknowledgments. The real provider and peer are tested independently.
+
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+
+use zeroize::Zeroizing;
+
+use crate::{
+    AccountClaim, AccountKey, AdapterError, AdapterResult, Certainty, Client, CorrelationToken,
+    Crypto, Digest, DirectorySnapshot, EabHandle, FailureKind, IsolatedRegistry, JournalId, Limits,
+    OperationContext, OperationId, Outcome, PublicKey, Purpose, RoutingPolicy, Signature, Signer,
+    exchange::signed::{self, Access, Request},
+};
+
+use super::{
+    Control, ENDPOINTS, Fixture, ManualClock, OPERATION, SECOND, Script, delay, drive,
+    reservations::claim,
+};
+
+mod cases;
+mod journal;
+mod wire;
+
+use self::wire::{Reply, Wire};
+
+// RFC 7515 Appendix A.3. Only public material is used in this fixture.
+const JWK: &str = concat!(
+    r#"{"crv":"P-256","kty":"EC","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","#,
+    r#""y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}"#,
+);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Mark {
+    Allocate,
+    Reserve,
+    Admit,
+    Debit,
+    Sign,
+    Verify,
+    Write,
+    Mac,
+    Head,
+    Body,
+    Reject,
+    Settle,
+    Release,
+    Close,
+}
+
+#[derive(Default)]
+struct Log {
+    marks: Mutex<Vec<Mark>>,
+    failure: Option<(Mark, usize)>,
+    stop: Option<Mark>,
+    volatile: bool,
+    repeat_id: bool,
+    signer_delay: Duration,
+    control: Arc<Control>,
+    public: AtomicUsize,
+    pending: bool,
+}
+
+impl Log {
+    fn count(&self, mark: Mark) -> usize {
+        self.marks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| **m == mark)
+            .count()
+    }
+
+    fn note(&self, mark: Mark) -> AdapterResult<()> {
+        self.marks.lock().unwrap().push(mark);
+        if self.stop == Some(mark) {
+            self.control.cancel();
+        }
+        if self.failure == Some((mark, self.count(mark))) {
+            return Err(AdapterError::Failed);
+        }
+        Ok(())
+    }
+}
+
+struct Key {
+    public: AccountKey,
+    log: Arc<Log>,
+}
+
+struct Provider(Arc<Log>);
+
+impl Crypto for Provider {
+    fn sha256(&self, _: &[u8]) -> AdapterResult<Digest> {
+        Ok(Digest::new([8; 32]))
+    }
+    fn validate_key(&self, _: &PublicKey) -> AdapterResult<()> {
+        Ok(())
+    }
+    fn verify_es256(&self, _: &AccountKey, _: &[u8], signature: &Signature) -> AdapterResult<()> {
+        self.0.note(Mark::Verify)?;
+        assert!(signature.as_bytes().eq(&[12; 64]));
+        Ok(())
+    }
+    fn supports_eab(&self, handle: &EabHandle) -> bool {
+        handle.key::<()>().is_some()
+    }
+    fn hs256(
+        &self,
+        _: &EabHandle,
+        _: &[u8],
+    ) -> impl Future<Output = AdapterResult<[u8; 32]>> + Send {
+        std::future::ready(self.0.note(Mark::Mac).map(|()| [9; 32]))
+    }
+}
+
+impl Signer for Key {
+    fn public(&self) -> AdapterResult<&AccountKey> {
+        self.log.public.fetch_add(1, SeqCst);
+        Ok(&self.public)
+    }
+
+    async fn sign(&self, _: &[u8]) -> AdapterResult<Signature> {
+        self.log.note(Mark::Sign)?;
+        if self.log.pending {
+            std::future::pending::<()>().await;
+        }
+        if !self.log.signer_delay.is_zero() {
+            self.log.control.advance_to(self.log.signer_delay);
+        }
+        Ok(Signature::new([12; 64]))
+    }
+}
+
+struct Inventory {
+    isolated: IsolatedRegistry,
+    log: Arc<Log>,
+}
+
+struct Journal(Arc<Log>);
+
+type Host<O> = Client<Wire, O, ManualClock, Provider>;
+
+struct Scenario<O: crate::Observer> {
+    client: Host<O>,
+    directory: DirectorySnapshot,
+    key: Key,
+    claim: AccountClaim,
+    registry: Inventory,
+    log: Arc<Log>,
+}
+
+fn journal_id() -> JournalId {
+    JournalId::new([1; 16]).unwrap()
+}
+
+fn setup(log: Log, replies: Vec<Reply>) -> Scenario<Journal> {
+    scenario(log, replies, |log, _| Journal(log))
+}
+
+fn scenario<O: crate::Observer>(
+    log: Log,
+    replies: Vec<Reply>,
+    observer: impl FnOnce(Arc<Log>, &AccountClaim) -> O,
+) -> Scenario<O> {
+    let source = Fixture::new(Script::default());
+    let scope = source.client.scope().clone();
+    let claim = claim(&scope);
+    let log = Arc::new(log);
+    let observer = observer(log.clone(), &claim);
+    let registry = Inventory {
+        isolated: IsolatedRegistry::new(scope.clone(), claim.clone(), journal_id(), delay())
+            .unwrap(),
+        log: log.clone(),
+    };
+    let provider = Provider(log.clone());
+    let key = Key {
+        public: AccountKey::from_jwk(JWK, &provider).unwrap(),
+        log: log.clone(),
+    };
+    let client = Client::new(
+        Wire {
+            queue: Mutex::new(VecDeque::from(replies)),
+            log: log.clone(),
+        },
+        observer,
+        ManualClock(log.control.clone()),
+        Limits::new(SECOND, OPERATION)
+            .unwrap()
+            .with_concurrency(1)
+            .unwrap(),
+        RoutingPolicy::new(scope),
+        source.client.identity.clone(),
+    )
+    .with_crypto(provider);
+    let directory = client.install_fixture(ENDPOINTS).unwrap();
+    Scenario {
+        client,
+        directory,
+        key,
+        claim,
+        registry,
+        log,
+    }
+}
+
+impl<O: crate::Observer> Scenario<O> {
+    async fn submit(&self, id: u128, credit: u32, access: Access<'_>) -> Outcome<()> {
+        let op = OperationContext {
+            scope: self.client.scope(),
+            operation: OperationId::new(id.to_be_bytes()).unwrap(),
+            correlation: &CorrelationToken::new("signing").unwrap(),
+            deadline: self.client.deadline_after(OPERATION).unwrap(),
+            cancellation: self.log.control.as_ref(),
+            attempt_limit: credit,
+            commit_timeout: SECOND,
+        };
+        let (target, purpose, effect) = match &access {
+            Access::Register { .. } => (
+                self.directory.data().new_account(),
+                Purpose::NewAccount,
+                Certainty::Unsent,
+            ),
+            Access::Lookup { .. } => (
+                self.directory.data().new_account(),
+                Purpose::NewAccount,
+                Certainty::NotApplicable,
+            ),
+            Access::Account { .. } => (
+                self.directory.data().new_order(),
+                Purpose::NewOrder,
+                Certainty::Unsent,
+            ),
+        };
+        let request = Request {
+            directory: &self.directory,
+            claim: &self.claim,
+            signer: &self.key,
+            registry: &self.registry,
+            access,
+            target,
+            purpose,
+            effect,
+            body_limit: 1_024,
+        };
+        signed::execute(&self.client, &op, request, |head, bytes| {
+            if matches!(head.status(), 200 | 201) && bytes == b"{}" {
+                Ok(())
+            } else {
+                Err(FailureKind::InvalidResponse)
+            }
+        })
+        .await
+    }
+
+    fn register(&self, id: u128, credit: u32) -> Outcome<()> {
+        drive(self.submit(
+            id,
+            credit,
+            Access::Register {
+                external: None,
+                encode: &registration,
+            },
+        ))
+    }
+}
+
+fn registration(inner: Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>, FailureKind> {
+    if inner.is_some() {
+        return Err(FailureKind::InvalidInput);
+    }
+    Ok(Zeroizing::new(b"{}".to_vec()))
+}

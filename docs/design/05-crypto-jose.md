@@ -104,6 +104,24 @@ caller budget. Each dispatched HEAD, GET, POST or retry debits the budget. With 
 cold pool, HEAD plus fallback GET leaves zero POSTs and no reusable acquired nonce. A deadline,
 cancellation or smaller budget wins.
 
+### Implementation boundary
+
+The [private executor](../../dev/certwright/src/exchange/signed.rs) is shared by the controlled
+signing cases. It exposes no raw HTTP operation. The executor checks the current account and
+directory selection, obtains the attempt-specific reservation, acquires admission and prepares the
+payload. An inner EAB is computed once after admission and before nonce acquisition. On a retry the
+same payload remains in wiping storage. Before dispatch recheck the account, pin, nonce, permit and
+current routing policy, including after any wait for a slot. The unacknowledged case remains visible
+in [the evidence](03-semantics.md#32-result-contract).
+
+`ReceiptMetadata::nonce_status()` reports field syntax without retaining the value.
+`ReceiptMetadata::no_store()` records whether a well-formed Cache-Control list included a bare
+`no-store` directive. Invalid syntax makes this diagnostic false. The private pool limits active
+reservations across all operations to 1,024, separately from its 64 reusable entries. Retain the
+currently selected value and the operation's previously consumed values through settlement and
+release. Never return an abandoned checkout to the cache. Newly delivered cache entries are ordered
+by the original response time. A late settlement cannot make an older value younger.
+
 ## 5.3 Excluding account keys from certificates
 
 [RFC 8555 §11.1](https://www.rfc-editor.org/rfc/rfc8555#section-11.1) motivates a stricter local

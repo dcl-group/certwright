@@ -2,7 +2,7 @@
 
 use std::{fmt, time::SystemTime};
 
-use crate::{FramingPolicy, ResponseInfo, RetryAdvice, Scope, Target};
+use crate::{FramingPolicy, NonceStatus, ResponseInfo, RetryAdvice, Scope, Target};
 
 #[derive(Clone)]
 struct Facts {
@@ -58,6 +58,8 @@ pub struct ReceiptMetadata {
     scope: Scope,
     target: Target,
     info: Box<ResponseInfo>,
+    nonce: NonceStatus,
+    no_store: bool,
 }
 
 impl ReceiptMetadata {
@@ -80,11 +82,33 @@ impl ReceiptMetadata {
             scope,
             target,
             info: Box::new(info),
+            nonce: NonceStatus::Missing,
+            no_store: false,
         }
     }
 
     fn facts(&self) -> &Facts {
         &self.facts
+    }
+
+    pub(super) fn with_nonce(mut self, nonce: NonceStatus, no_store: bool) -> Self {
+        self.nonce = nonce;
+        self.no_store = no_store;
+        self
+    }
+
+    /// Final Replay-Nonce field syntax only. A valid field may still be stale or duplicated.
+    /// No response value or permission to replay is included (RFC 8555 §6.5.1).
+    #[must_use]
+    pub fn nonce_status(&self) -> NonceStatus {
+        self.nonce
+    }
+
+    /// Whether Cache-Control included an unparameterized no-store directive.
+    /// Its absence is diagnostic on nonce acquisition (RFC 8555 §7.2).
+    #[must_use]
+    pub fn no_store(&self) -> bool {
+        self.no_store
     }
 
     /// Exact provider, generation and directory at receipt, including on later body failure.

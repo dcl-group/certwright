@@ -16,6 +16,7 @@ use crate::{
 
 mod authority;
 mod reservation;
+pub(crate) mod signed;
 mod slots;
 mod volatile;
 
@@ -54,6 +55,7 @@ struct Attempt {
     problem: Option<Problem>,
     witness: Option<ExclusionWitness>,
     release: Option<ReleaseProof>,
+    nonce: Option<(crate::nonce::Nonce, Duration)>,
 }
 
 impl Attempt {
@@ -63,6 +65,7 @@ impl Attempt {
             problem: None,
             witness: None,
             release: None,
+            nonce: None,
         }
     }
 
@@ -467,11 +470,16 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             .open(received, utc, &client.routing, &client.limits)
             .map_err(AdapterError::transport_kind)?;
         let (head, stream, kind) = match opened {
-            Opened::Head(head, body, limits) => (
-                Receipt::Headers(head),
-                Some((body, limits)),
-                ObservationKind::Headers,
-            ),
+            Opened::Head(head, body, limits, nonce) => {
+                if self.plan.method() == Method::Post || self.plan.purpose() == Purpose::NewNonce {
+                    attempt.nonce = nonce.map(|value| (value, at));
+                }
+                (
+                    Receipt::Headers(head),
+                    Some((body, limits)),
+                    ObservationKind::Headers,
+                )
+            }
             Opened::FramingRefused(head) => (
                 Receipt::FramingRefused(head),
                 None,
@@ -518,6 +526,9 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                     head.info().content_coding(),
                     ContentCoding::Identity | ContentCoding::Missing
                 ) {
+                    return Err(FailureKind::InvalidResponse);
+                }
+                if method == Method::Get && attempt.nonce.is_none() {
                     return Err(FailureKind::InvalidResponse);
                 }
                 let value = decode(head, &[])?;

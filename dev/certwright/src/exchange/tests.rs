@@ -31,6 +31,7 @@ mod auxiliary;
 mod cuts;
 mod reservations;
 mod responses;
+mod signing;
 
 const SECOND: Duration = Duration::from_secs(1);
 const COMMIT: Duration = Duration::from_secs(5);

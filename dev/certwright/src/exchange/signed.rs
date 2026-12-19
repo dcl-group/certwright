@@ -1,0 +1,265 @@
+//! An operation signs only after admission. The HTTP path remains the same as for discovery.
+
+use zeroize::Zeroizing;
+
+use crate::{
+    AccountClaim, AccountKey, AttemptOrigin, Certainty, Client, Clock, Crypto, DirectorySnapshot,
+    Durability, EabHandle, FailureKind, JournalId, Method, Observer, OperationContext, Outcome,
+    Purpose, ReceiptMetadata, Registry, Rejection, Signer, Stage, Target, Transport,
+    nonce::{Partition, Session},
+    transport::RequestSpec,
+};
+
+use self::history::History;
+use super::{Attempt, Exchange, Permit};
+
+mod acquisition;
+mod history;
+mod inventory;
+mod requirements;
+
+// RFC 8555 §6.5 and design §5.2. One initial signature and at most five successors.
+const MAX_POSTS: u8 = 6;
+type Body = Zeroizing<Vec<u8>>;
+type Registration<'a> = dyn Fn(Option<&[u8]>) -> Result<Body, FailureKind> + Send + Sync + 'a;
+
+/// Selected by a typed operation only. No raw POST or signing service is public.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "typed account methods will construct these private variants"
+    )
+)]
+pub(crate) enum Access<'a> {
+    Lookup {
+        payload: &'a [u8],
+    },
+    Register {
+        external: Option<&'a EabHandle>,
+        encode: &'a Registration<'a>,
+    },
+    Account {
+        kid: &'a Target,
+        payload: &'a [u8],
+    },
+}
+
+pub(crate) struct Request<'a, S, G> {
+    pub(crate) directory: &'a DirectorySnapshot,
+    pub(crate) claim: &'a AccountClaim,
+    pub(crate) signer: &'a S,
+    pub(crate) registry: &'a G,
+    pub(crate) access: Access<'a>,
+    pub(crate) target: &'a Target,
+    pub(crate) purpose: Purpose,
+    pub(crate) effect: Certainty,
+    pub(crate) body_limit: usize,
+}
+
+struct Flow<'a, T: Transport, O: Observer, C: Clock, K, S, G> {
+    client: &'a Client<T, O, C, K>,
+    op: &'a OperationContext<'a>,
+    request: Request<'a, S, G>,
+    journal: JournalId,
+    durability: Durability,
+}
+
+struct State<'a> {
+    key: &'a AccountKey,
+    original: Option<Target>,
+    session: Session<'a>,
+    registration: Option<Body>,
+    origin: AttemptOrigin,
+}
+
+// Keep the executor private until the typed account operations own these entry points.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "typed account operations are the next consumer")
+)]
+pub(crate) async fn execute<
+    T: Transport,
+    O: Observer,
+    C: Clock,
+    K: Crypto,
+    S: Signer,
+    G: Registry,
+    R: Send,
+>(
+    client: &Client<T, O, C, K>,
+    op: &OperationContext<'_>,
+    request: Request<'_, S, G>,
+    decode: impl Fn(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Sync,
+) -> Outcome<R> {
+    let mut history = History::new(op, request.effect);
+    let flow = Flow {
+        client,
+        op,
+        request,
+        journal: client.observer.namespace(),
+        durability: client.observer.durability(),
+    };
+    let result = flow.run(&mut history, &decode).await;
+    history.finish(op, result)
+}
+
+impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
+    Flow<'_, T, O, C, K, S, G>
+{
+    async fn run<R: Send>(
+        &self,
+        history: &mut History,
+        decode: &(impl Fn(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Sync),
+    ) -> Result<R, FailureKind> {
+        let mut state = self.start().await?;
+        let r = &self.request;
+        for ordinal in 1..=MAX_POSTS {
+            history.credit()?;
+            self.authorize(&state, &self.op.deadline).await?;
+            let spec = RequestSpec {
+                method: Method::Post,
+                purpose: r.purpose,
+                target: r.target,
+                payload: &[],
+                body_limit: r.body_limit,
+            };
+            let exchange =
+                Exchange::allocate(self.client, self.op, &spec, self.conditions(state.origin))
+                    .await?;
+            let mut attempt = history.begin(self.journal, &exchange.plan, r.effect)?;
+            let result = self
+                .submit(&exchange, &mut attempt, &mut state, history, decode)
+                .await;
+            // Each confirmed closure gets one cleanup transaction even on cooperative stop.
+            let release = self.release(&exchange, &mut attempt).await;
+            let result = match (result, release) {
+                (Err(FailureKind::Observer), _) => Err(FailureKind::Observer),
+                (_, Err(kind)) => Err(kind),
+                (result, Ok(())) => result,
+            };
+            let status = attempt.summary.rejection;
+            let settled = attempt.summary.settled;
+            let nonce = attempt.nonce.take();
+            history.end(attempt, false)?;
+            if matches!(result, Err(FailureKind::Observer | FailureKind::Registry)) {
+                return result;
+            }
+            self.client
+                .time
+                .check(&self.op.deadline, self.op.cancellation)?;
+            if let Ok(value) = result {
+                // A missing, duplicated, stale or otherwise unusable optional response
+                // nonce cannot undo a verified resource. The pool fails closed on reuse.
+                if let Some((value, at)) = nonce {
+                    let _ = state
+                        .session
+                        .cache(value, at, self.client.time.clock().now());
+                }
+                return Ok(value);
+            }
+            if !matches!(result, Err(FailureKind::Acme))
+                || !settled
+                || !status
+                    .is_some_and(|fact| fact.reason == Rejection::BadNonce && fact.acknowledged)
+                || self.durability != Durability::Durable
+                || ordinal == MAX_POSTS
+            {
+                return result;
+            }
+            let Some((nonce, at)) = nonce else {
+                return result;
+            };
+            history.credit()?;
+            if state
+                .session
+                .reserve(nonce, at, self.client.time.clock().now())
+                .is_err()
+            {
+                return result;
+            }
+            state.origin = AttemptOrigin::RetryOf(exchange.plan.attempt());
+        }
+        Err(FailureKind::BudgetExhausted)
+    }
+
+    async fn submit<R: Send>(
+        &self,
+        exchange: &Exchange<'_, T, O, C, K>,
+        attempt: &mut Attempt,
+        state: &mut State<'_>,
+        history: &mut History,
+        decode: &(impl Fn(&ReceiptMetadata, &[u8]) -> Result<R, FailureKind> + Sync),
+    ) -> Result<R, FailureKind> {
+        let ready = self.prepare(exchange, attempt, state, history).await;
+        let (permit, payload) = match ready {
+            Ok(ready) => ready,
+            Err(reason) => return Err(exchange.close(attempt, reason).await),
+        };
+        let slot = match exchange.slot(&permit).await {
+            Ok(slot) => slot,
+            Err(reason) => return Err(exchange.close(attempt, reason).await),
+        };
+        // Slot contention can outlast the witness, role, nonce or admission.
+        let ready = self
+            .recheck(exchange, attempt, state, &permit)
+            .await
+            .and_then(|()| {
+                state
+                    .session
+                    .current(self.client.time.clock().now())
+                    .map(|_| ())
+            });
+        if let Err(reason) = ready {
+            drop(slot);
+            return Err(exchange.close(attempt, reason).await);
+        }
+        exchange.emit(slot, permit, attempt, &payload, decode).await
+    }
+
+    async fn prepare<'e>(
+        &self,
+        exchange: &'e Exchange<'_, T, O, C, K>,
+        attempt: &mut Attempt,
+        state: &mut State<'_>,
+        history: &mut History,
+    ) -> Result<(Permit<'e>, Body), FailureKind> {
+        self.reserve(exchange, attempt).await?;
+        self.authorize(state, &self.op.deadline).await?;
+        let permit = exchange.admit(&mut attempt.summary).await?;
+        self.recheck(exchange, attempt, state, &permit).await?;
+        self.prepare_registration(state, &permit)
+            .await
+            .map_err(|kind| exchange.permit_error(kind))?;
+        self.input(state)?.preflight(&self.client.limits)?;
+        self.recheck(exchange, attempt, state, &permit).await?;
+        if state.origin == AttemptOrigin::Initial
+            && !state.session.checkout(self.client.time.clock().now())?
+        {
+            self.acquire(exchange, attempt, state, history, &permit)
+                .await?;
+        }
+        history.credit()?;
+        self.recheck(exchange, attempt, state, &permit).await?;
+        let input = self.input(state)?;
+        let payload = self
+            .client
+            .time
+            .wait(&permit.expiry, self.op.cancellation, async {
+                let nonce = state.session.current(self.client.time.clock().now())?;
+                input
+                    .sign(
+                        self.client.crypto(),
+                        self.request.signer,
+                        nonce,
+                        &self.client.limits,
+                    )
+                    .await
+            })
+            .await
+            .map_err(|kind| exchange.permit_error(kind))??;
+        attempt.summary.stage = Stage::Signed;
+        self.recheck(exchange, attempt, state, &permit).await?;
+        Ok((permit, payload))
+    }
+}

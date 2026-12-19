@@ -459,7 +459,12 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
 }
 
 pub(crate) enum Opened<B> {
-    Head(ReceiptMetadata, B, Option<BodyLimits>),
+    Head(
+        ReceiptMetadata,
+        B,
+        Option<BodyLimits>,
+        Option<crate::nonce::Nonce>,
+    ),
     FramingRefused(RefusalReceipt),
 }
 
@@ -487,6 +492,9 @@ impl ResponseKey {
         };
         let target = &self.0.target;
         let info = protocol::inspect(&head.fields, target, routing, limits, self.0.purpose);
+        // RFC 8555 §§6.5.1 and 7.2. Only a trusted final head can supply this transient value.
+        let (nonce_status, nonce) = crate::nonce::parse(head.fields.values("replay-nonce"), limits);
+        let no_store = crate::nonce::no_store(head.fields.values("cache-control"));
         let metadata = ReceiptMetadata::new(
             framing,
             status,
@@ -495,8 +503,9 @@ impl ResponseKey {
             routing.scope().clone(),
             target.clone(),
             info,
-        );
-        Ok(Opened::Head(metadata, head.body, head.limits))
+        )
+        .with_nonce(nonce_status, no_store);
+        Ok(Opened::Head(metadata, head.body, head.limits, nonce))
     }
 }
 

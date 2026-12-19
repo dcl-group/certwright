@@ -1,0 +1,139 @@
+//! Trusted test adapters. Success of the journal methods models committed storage.
+
+use std::future::ready;
+
+use crate::{
+    AccountClaim, AccountRole, AdapterResult, Admission, AdmissionRequest, Allocation,
+    AllocationRequest, AttemptId, AttemptOrigin, CloseRequest, Dispatch, DispatchRequest,
+    Durability, ExclusionWitness, JournalId, Observation, ObservationKind, Observer, PinBinding,
+    PinReservation, Registry, RegistryError, RegistryId, RegistryResult, ReleaseProof, Scope,
+    Settlement, UnsentProof,
+};
+
+use super::{Inventory, Journal, Mark, journal_id};
+
+impl Observer for Journal {
+    fn namespace(&self) -> JournalId {
+        journal_id()
+    }
+    fn durability(&self) -> Durability {
+        if self.0.volatile {
+            Durability::Volatile
+        } else {
+            Durability::Durable
+        }
+    }
+
+    fn allocate(
+        &self,
+        request: AllocationRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Allocation>> + Send {
+        let result = self.0.note(Mark::Allocate).map(|()| {
+            let id = if self.0.repeat_id {
+                1
+            } else {
+                self.0.count(Mark::Allocate)
+            };
+            let origin = request.origin();
+            let pin = request.pin_intent().cloned();
+            if matches!(origin, AttemptOrigin::NonceFor(_)) {
+                assert!(pin.is_none());
+            }
+            let allocation = request
+                .allocated(AttemptId::new(u128::try_from(id).unwrap().to_be_bytes()).unwrap());
+            assert_eq!(allocation.binding().map(PinBinding::intent), pin.as_ref());
+            allocation
+        });
+        ready(result)
+    }
+
+    fn admit<'a>(
+        &self,
+        request: AdmissionRequest<'a>,
+    ) -> impl Future<Output = AdapterResult<Admission<'a>>> + Send {
+        assert!(request.plan().endpoint_revision().is_some());
+        ready(
+            self.0
+                .note(Mark::Admit)
+                .and_then(|()| request.grant_for(super::SECOND)),
+        )
+    }
+
+    fn dispatch(
+        &self,
+        request: DispatchRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Dispatch>> + Send {
+        let binding = request.plan().binding();
+        assert_eq!(binding, request.witness().map(ExclusionWitness::binding));
+        let grant = request.plan().body_limit();
+        let decision = request.record(grant);
+        if matches!(decision, Dispatch::Recorded(_)) {
+            ready(self.0.note(Mark::Debit).map(|()| decision))
+        } else {
+            ready(Ok(decision))
+        }
+    }
+
+    fn close_unsent(
+        &self,
+        request: CloseRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<UnsentProof>> + Send {
+        ready(self.0.note(Mark::Close).map(|()| request.closed()))
+    }
+
+    fn observe(&self, event: Observation<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
+        let mark = match event.kind() {
+            ObservationKind::Headers | ObservationKind::FramingRefused => Mark::Head,
+            ObservationKind::Rejected(_) => Mark::Reject,
+            ObservationKind::BodyLimit => return ready(Ok(())),
+        };
+        ready(self.0.note(mark))
+    }
+
+    fn settle(&self, settlement: Settlement<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
+        assert_eq!(settlement.plan().attempt(), settlement.attempt().id);
+        assert!(settlement.attempt().dispatched());
+        ready(self.0.note(Mark::Settle))
+    }
+}
+
+impl Registry for Inventory {
+    fn namespace(&self) -> RegistryId {
+        self.isolated.namespace()
+    }
+
+    async fn account_role(
+        &self,
+        scope: &Scope,
+        claim: &AccountClaim,
+    ) -> RegistryResult<AccountRole> {
+        self.isolated.account_role(scope, claim).await
+    }
+
+    async fn reserve_account_key(
+        &self,
+        claim: &AccountClaim,
+        binding: &PinBinding,
+    ) -> RegistryResult<PinReservation> {
+        let result = self.isolated.reserve_account_key(claim, binding).await?;
+        self.log
+            .note(Mark::Reserve)
+            .map_err(|_| RegistryError::Unavailable)?;
+        Ok(result)
+    }
+
+    async fn pin_csr_exclusion(&self, binding: &PinBinding) -> RegistryResult<PinReservation> {
+        self.isolated.pin_csr_exclusion(binding).await
+    }
+
+    async fn revalidate_pin(&self, witness: &ExclusionWitness) -> RegistryResult<()> {
+        self.isolated.revalidate_pin(witness).await
+    }
+
+    async fn release_pin(&self, binding: &PinBinding, proof: &ReleaseProof) -> RegistryResult<()> {
+        self.isolated.release_pin(binding, proof).await?;
+        self.log
+            .note(Mark::Release)
+            .map_err(|_| RegistryError::Unavailable)
+    }
+}

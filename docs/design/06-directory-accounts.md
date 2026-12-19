@@ -175,6 +175,11 @@ claim, registration target and exact payload, including any nested EAB. Follow t
 [registration pin rules](05-crypto-jose.md#role-identity-and-repeated-calls). Recheck consent and
 credential eligibility before retrying. A conflict or changed prerequisite stops the retry.
 
+The private registration path conservatively requires the same published directory observation
+through signing. A newer observation, even with unchanged executable endpoints, requires the caller
+to recheck registration inputs. This leaves an unchanged nonce partition intact. No automatic
+acceptance, discovery or fallback follows a failed check.
+
 ### Lost registration
 
 Reconcile only by separately admitted lookup with the original pending key. A 200 with a validated

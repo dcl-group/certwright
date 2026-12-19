@@ -27,10 +27,8 @@ mod exchange;
 #[cfg(feature = "https")]
 mod https;
 mod identity;
-#[cfg(test)]
 mod jose;
 mod names;
-#[cfg(test)]
 mod nonce;
 mod protocol;
 mod registry;
@@ -48,6 +46,7 @@ pub use exchange::*;
 pub use https::{HttpsBody, HttpsError, HttpsTransport, TokioClock};
 pub use identity::*;
 pub use names::{DnsName, DnsNameError, DnsNames};
+pub use nonce::NonceStatus;
 pub use protocol::*;
 pub use registry::*;
 pub use routing::*;
