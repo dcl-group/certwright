@@ -73,9 +73,9 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 2. Check each direct dependency and its default features before fetching locked dependencies. Check
    all targets and run tests under defaults, no defaults and all features. Run the client with the
    provider alone and with HTTPS, each without defaults. Include normal doctests. Rerun the minimal
-   library, account and issuance records, contact and approval tests and all five paired HTTPS
-   suites with `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together.
-   Cargo can activate these features when another dependency shares the same parser.
+   library, account and issuance records, contact and approval tests and all six paired HTTPS suites
+   with `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together. Cargo
+   can activate these features when another dependency shares the same parser.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
 3. Enforce the [license gate](dev/deny.toml) against unused exceptions. Check normal, build and
@@ -111,14 +111,14 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 6. Build a separate test application against **both** extracted packages. The main dependency is the
    client with HTTPS. Only its tests depend on the independent mock. Check both local dependency
    edges, exact source paths, provider selection, registry releases and checksums. Copy the account,
-   order, finalization and both worker suites to that application. Check required names before
-   running the tests, since an unavailable feature could otherwise select zero cases.
+   order, competing read, finalization and both worker suites to that application. Check required
+   names before running the tests, since an unavailable feature could otherwise select zero cases.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
-client and compiles a positive Rust 2024 consumer, including 19 checks for `Send` futures. It then
-compiles 400 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 139
-issuance cases, 27 resource record cases and 64 checkpoint cases. Of these, 60 import the locked
+client and compiles a positive Rust 2024 consumer, including 20 checks for `Send` futures. It then
+compiles 405 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 139
+issuance cases, 27 resource record cases and 69 checkpoint cases. Of these, 62 import the locked
 Serde metadata to exclude implicit serialization and deserialization of sensitive records, encoded
 bytes and active permissions. Each rejection needs the expected primary diagnostic, including the
 code where available. A dependency build failure cannot count as a rejection. Review diagnostic
@@ -136,7 +136,8 @@ restoration, authenticated refresh, contact replacement and a refusal after reti
 exchanges exercise [issuance and investigation](dev/scripts/provider_consumer/issuance.rs). The
 [checkpoint tests](dev/scripts/provider_consumer/checkpoints.rs) verify the original order,
 challenge, certificate, target digest, fetched body, cursor and budget joins without extra traffic.
-The signed peer runner separately verifies wire behavior.
+An explicit operation history must reproduce the same v1 bytes and match the original grant. The
+signed peer runner separately verifies wire behavior.
 
 For uncommitted local changes only, append `--allow-dirty` to each `verify.py` invocation. This mode
 is a preview. Require a clean checkout for release evidence. The metadata check runs locally.
@@ -185,7 +186,7 @@ Run the order suites from the same directory. Both workers and the standalone mo
 
 ```sh
 cargo test --locked -p certwright --test order_reference --test issuance_records
-cargo test --locked -p certwright --features https --test orders --test order_recovery --test finalization
+cargo test --locked -p certwright --features https --test orders --test order_recovery --test order_concurrency --test finalization
 ```
 
 - The [order suite](dev/certwright/tests/orders.rs) uses the public account, order, DNS-01, listing
@@ -194,7 +195,18 @@ cargo test --locked -p certwright --features https --test orders --test order_re
 - The [worker suite](dev/certwright/tests/order_recovery.rs) keeps the journal and peer alive,
   terminates the worker at a selected boundary, then starts another process. Preserve an observed
   Location or a quarantine. Reconcile a lost trigger and a lost finalization by reads. Neither a new
-  operation ID nor another ready view authorizes a duplicate effect.
+  operation ID nor another ready view authorizes a duplicate effect. Interrupt the header
+  acknowledgment for a conflicting Location or challenge parent. An older approval cannot restore
+  the withdrawn reference.
+- The [competing reads](dev/certwright/tests/order_concurrency.rs) pause delivery of two 200
+  responses after both header acknowledgments. Check both completion orders, the resulting
+  submission and download permissions, and the observer's retained evidence. Also hold an
+  acknowledgment signature while a sibling authorization fails.
+- The [directory refresh tests](dev/certwright/tests/orders/creation/refresh.rs) keep endpoint URLs
+  unchanged while replacing the published observation before or after a debit. Exercise both nonce
+  methods and the signed parent under each policy.
+- The [diagnostic check](dev/certwright/tests/orders/dns/diagnostics.rs) captures a caller's panic
+  in a child test process, verifies redaction and checks that the peer received no replay.
 - The [coordination suite](dev/certwright/tests/finalization.rs) tests two submitters, a change in
   ready revision, a rejected attempt with an exclusive successor, a failed release and lost
   acknowledgments. It models durable decisions in test memory. No production store is bundled.
