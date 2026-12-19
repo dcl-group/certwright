@@ -8,11 +8,66 @@ use certwright::{
 use certwright_mock::Barrier;
 
 use super::{
-    ACCOUNT, CREATE, ECHO, NEW_ORDER, ORDER, PROFILE, PROFILED, Peer, Reply, both, cold, head,
-    located,
+    ACCOUNT, CERTIFICATE, CREATE, ECHO, NEW_ORDER, ORDER, PROFILE, PROFILED, Peer, Reply, both,
+    cold, head, located,
     peer::{PROFILES, delay, local},
     post,
 };
+
+// RFC 8555 §§7.1.3, 7.1.6 and 7.4. Reconciling an unexpected valid
+// creation must preserve the issuer's terminal state through route denial.
+#[test]
+fn a_denied_certificate_preserves_the_creation_for_reconciliation_only() {
+    both(7, &[3, 5], |p, account| {
+        let denied = p.denied_certificate();
+        let body = p.order("valid", "").replace(&p.url(CERTIFICATE), &denied);
+        p.nonce("Aw");
+        p.queue(p.kid(NEW_ORDER, "Aw", CREATE, &located(&body)).effect());
+        let failure = p
+            .run(p.client.new_order(&p.op(), account, p.input()))
+            .unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.stage, failure.effect),
+            (
+                FailureKind::PolicyDenied,
+                Stage::BodyComplete,
+                Certainty::Unknown
+            )
+        );
+        assert_eq!(failure.creation_action(), CreationAction::ReconcileLocation);
+        let row = post(
+            &failure.evidence,
+            Purpose::NewOrder,
+            201,
+            Certainty::Unknown,
+        );
+        let saved = failure.evidence.provisional_order.as_ref().unwrap();
+        assert!(saved.details().is_none() && row.issuance.order().is_none());
+        assert_eq!(row.issuance.creation(), Some(saved.intent().creation()));
+        assert_eq!(
+            row.issuance.superseded_order().unwrap().status(),
+            &OrderStatus::Valid
+        );
+        // A different positive URL on an independent read is a binding conflict.
+        p.nonce("BA");
+        p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &p.order("valid", ""))));
+        let changed = p
+            .run(p.client.read_order(&p.op(), account, saved))
+            .unwrap_err();
+        assert_eq!(
+            changed.evidence.binding_conflict,
+            Some(BindingConflict::Confirmed)
+        );
+        let again = p
+            .run(p.client.read_order(&p.op(), account, saved))
+            .unwrap_err();
+        local(
+            &again,
+            FailureKind::BindingMismatch,
+            Certainty::NotApplicable,
+        );
+    });
+}
 
 // Design §10.1. Reconstruct the approved coordinates independently of the in-memory reference.
 // The same isolated journal survives this projection. No restart authority is inferred.

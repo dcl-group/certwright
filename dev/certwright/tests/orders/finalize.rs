@@ -105,6 +105,54 @@ fn the_original_signed_csr_can_yield_processing_or_immediate_issuance() {
     }
 }
 
+// RFC 8555 §§7.1.3, 7.1.6 and 7.4. A refused download route does not
+// disprove the first CSR submission or grant a second submission.
+#[test]
+fn a_denied_certificate_route_preserves_issuance_after_submission() {
+    both(7, &[3, 5, 7], |p, account| {
+        let created = p.created(account, "ready");
+        let held = created.ready().unwrap();
+        let der = signed(&leaf(), NAMES);
+        let body = p
+            .order("valid", "")
+            .replace(&p.url(CERTIFICATE), &p.denied_certificate());
+        p.nonce("BA");
+        p.queue(
+            p.kid(FINALIZE, "BA", &payload(&der), &Reply::json(200, &body))
+                .effect(),
+        );
+        let failure = p
+            .run(p.client.finalize_csr(&p.op(), account, &held, &der))
+            .unwrap_err();
+        assert_eq!(
+            (failure.kind, failure.stage, failure.effect),
+            (
+                FailureKind::PolicyDenied,
+                Stage::BodyComplete,
+                Certainty::Unknown
+            )
+        );
+        let row = post(
+            &failure.evidence,
+            Purpose::Finalize,
+            200,
+            Certainty::Unknown,
+        );
+        assert_eq!(
+            row.issuance.superseded_order().unwrap().status(),
+            &OrderStatus::Valid
+        );
+        assert!(row.issuance.order().is_none() && row.issuance.binding_conflict().is_none());
+        assert!(created.ready().is_none());
+        let prior = (p.identities(), p.signatures());
+        let stopped = p
+            .run(p.client.finalize_csr(&p.op(), account, &held, &der))
+            .unwrap_err();
+        local(&stopped, FailureKind::BindingMismatch, Certainty::Unsent);
+        assert_eq!((p.identities(), p.signatures()), prior);
+    });
+}
+
 // Design §§4.1 and 5.5. The single credit pays only for the HEAD. A new approved operation
 // must obtain both a new exclusion witness and another nonce before the one actual submission.
 #[test]

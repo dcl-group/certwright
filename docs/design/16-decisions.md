@@ -444,6 +444,13 @@ to enforce the order-wide submission fence. A terminal response can withdraw aut
 creating a new live snapshot. The application stores each reply as received. Only private comparison
 state accumulates constraints from more than one reply.
 
+Use the same evidence channel for an otherwise checked order when local routing policy prevents
+publication. The [terminal status](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.6) still
+applies when a certificate cannot be downloaded. Discarding the response could leave an older ready
+permission usable. Publishing it would grant handles for unapproved targets. Keeping its fields
+costs one comparison entry even on a newly located order. The observer must also consider these
+fields on a policy denial. The public types and stored record format are unchanged.
+
 Use the supplied and locally known comparison fields at the start of reads and finalization. Recheck
 positive bindings under the publication lock. A third response can arrive after a competing read
 supplied an additional bound, even though its own permission has not changed. Classify omission of

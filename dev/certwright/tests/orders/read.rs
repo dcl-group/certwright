@@ -456,6 +456,79 @@ fn an_interrupted_order_read_with_an_unexpected_location_suspends_the_prior_read
     }
 }
 
+// RFC 8555 §§7.1.3 and 7.1.6. A valid order is terminal even when the
+// caller has not enabled the origin that serves the issued certificate.
+#[test]
+fn a_denied_certificate_route_retires_ready_without_granting_a_download() {
+    for location_only in [false, true] {
+        both(9, &[3, 5], |p, account| {
+            let created = p.created(account, "ready");
+            let held = created.ready().unwrap();
+            let known = created.reference();
+            let saved = OrderReference::from_trusted(
+                known.intent().clone(),
+                known.url(),
+                &p.routes,
+                p.client.limits(),
+            )
+            .unwrap();
+            let reference = if location_only { &saved } else { known };
+            let denied = p.denied_certificate();
+            let body = p.order("valid", "").replace(&p.url(CERTIFICATE), &denied);
+            p.nonce("BA");
+            p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &body)));
+            let failure = p
+                .run(p.client.read_order(&p.op(), account, reference))
+                .unwrap_err();
+            assert_eq!(
+                (failure.kind, failure.stage, failure.effect),
+                (
+                    FailureKind::PolicyDenied,
+                    Stage::BodyComplete,
+                    Certainty::NotApplicable
+                )
+            );
+            assert_eq!(created.status(), &OrderStatus::Ready);
+            assert!(created.ready().is_none());
+            let row = post(
+                &failure.evidence,
+                Purpose::ReadOrder,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert!(row.headers_recorded && row.settled);
+            assert_eq!(row.issuance.creation(), Some(known.intent().creation()));
+            assert!(row.issuance.binding_conflict().is_none() && row.issuance.order().is_none());
+            let observed = row.issuance.superseded_order().unwrap();
+            assert_eq!(observed.status(), &OrderStatus::Valid);
+            assert!(
+                observed
+                    .certificate()
+                    .is_some_and(|url| url.as_str() == denied)
+            );
+            let prior = (p.identities(), p.signatures());
+            let stopped = p
+                .run(p.client.finalize_csr(&p.op(), account, &held, &[]))
+                .unwrap_err();
+            local(&stopped, FailureKind::BindingMismatch, Certainty::Unsent);
+            assert_eq!((p.identities(), p.signatures()), prior);
+
+            // Repeat the exact binding so the only disagreement is the status.
+            let old = p.order("ready", &format!(r#","certificate":"{denied}""#));
+            p.nonce("BQ");
+            p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &old)));
+            let reread = p
+                .run(p.client.read_order(&p.op(), account, &saved))
+                .unwrap_err();
+            assert_eq!(reread.kind, FailureKind::BindingMismatch);
+            assert_eq!(
+                reread.evidence.binding_conflict,
+                Some(BindingConflict::Provisional)
+            );
+        });
+    }
+}
+
 // RFC 8555 §7.1.6 and design §7.2. A delayed read must not revive DNS,
 // certificate or CSR authority, even when it uses a reference predating the last observation.
 #[test]

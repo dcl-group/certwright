@@ -47,6 +47,11 @@ locally. [Order tests](dev/certwright/tests/orders/creation.rs) compare the actu
 requested identifier set. An incorrect profile alone needs reconciliation. A confirmed set conflict
 requires quarantine even on HTTP 201.
 
+[Denied certificate routes](dev/certwright/tests/orders/read.rs) preserve terminal evidence while
+withholding the download handle.
+[Reversed settlements](dev/certwright/tests/order_concurrency/settlement.rs) check that a delayed
+ready transaction cannot reopen submission.
+
 On a [ready order](docs/design/07-orders-dns01.md#72-state-transitions) the client can submit a
 checked CSR without fetching every listed authorization.
 [TLS checks](dev/certwright/tests/orders/dns/eligibility.rs) cover an authorization reused by two

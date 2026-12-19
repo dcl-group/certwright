@@ -275,6 +275,8 @@
 - Keep the earliest expiry across overlapping authorization reads. Withdraw affected DNS approvals
   and signed finalization plans. Require an independent refresh after an unknown status or malformed
   authorization, even when its response was delayed.
+- Preserve checked order evidence when a required route is denied. A disallowed certificate origin
+  no longer leaves an earlier ready order eligible for submission.
 - Recheck shared search and download credit before nonce acquisition and each signature. An
   exhausted grant now stops the admitted parent before fallback or signing.
 - Charge zero bytes after an acknowledged bodyless response settles, even when the status fails

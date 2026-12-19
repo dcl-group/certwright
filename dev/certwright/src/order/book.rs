@@ -162,10 +162,11 @@ impl OrderBook {
         details: &Arc<OrderDetails>,
         checked: Result<(), Change>,
     ) -> Result<(u64, Guard, OrderReference), Change> {
-        // Do not allocate a row for an unusable creation. A positive mismatch
-        // against the original reference also needs no further comparison.
+        // A checked order can establish restrictions even if the client may
+        // not follow one of its links. Other unusable creations have no row.
+        let denied = matches!(checked, Err(Change::Local(FailureKind::PolicyDenied)));
         if let Err(change) = checked
-            && (expected.is_none()
+            && ((expected.is_none() && !denied)
                 || matches!(change, Change::Conflict(BindingConflict::Confirmed)))
         {
             return Err(change);
@@ -179,7 +180,9 @@ impl OrderBook {
         {
             return Err(Change::Conflict(BindingConflict::Confirmed));
         }
-        checked?;
+        if !denied {
+            checked?;
+        }
         // A concurrent reply can add fields without publishing a revision.
         // Confirmed omissions against the starting basis were checked above.
         // Keep a newly learned field for subsequent reads, without requiring
@@ -187,7 +190,8 @@ impl OrderBook {
         let prior = row.known.details();
         let profile_changed =
             prior.is_some_and(|old| old.selected_profile() != details.selected_profile());
-        if !account.live()
+        if denied
+            || !account.live()
             || expected.is_some_and(|guard| !guard.matches(&self.guard(row, account)))
             || prior.is_some_and(|old| old.compare(details).is_err())
         {
@@ -197,7 +201,15 @@ impl OrderBook {
                 row.current = Arc::new(());
             }
             row.retain(details);
-            return Err(Change::Superseded { profile_changed });
+            let reason = if denied {
+                FailureKind::PolicyDenied
+            } else {
+                FailureKind::BindingMismatch
+            };
+            return Err(Change::Unpublished {
+                profile_changed,
+                reason,
+            });
         }
         row.revision = row
             .revision
@@ -244,7 +256,10 @@ impl OrderBook {
 
 #[derive(Clone, Copy)]
 pub(super) enum Change {
-    Superseded { profile_changed: bool },
+    Unpublished {
+        profile_changed: bool,
+        reason: FailureKind,
+    },
     Conflict(BindingConflict),
     Local(FailureKind),
 }

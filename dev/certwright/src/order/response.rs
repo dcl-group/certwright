@@ -85,11 +85,12 @@ impl IssuanceEvidence {
             .or_else(|| self.candidate()?.error())
     }
 
-    /// Complete checked fields that lost the race to publish an order revision.
+    /// Checked fields that could not become a live revision because a competing
+    /// observation won publication or routing policy denied a required target.
     ///
     /// Commit these facts with the attempt, without installing a new snapshot. A
     /// processing or terminal result still blocks submission (design §§7.2 and 10.1).
-    /// A delayed response never supplies a live certificate or validation permission.
+    /// These fields never supply a live certificate or validation permission.
     /// Differing concurrent profile selections also carry a provisional conflict.
     /// Suspend use until a separate read reconciles the recorded selection.
     #[must_use]
@@ -233,12 +234,15 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             .publish(&known, plan.guard.as_ref(), &plan.active, &details, checked)
             .map_err(|change| match change {
                 Change::Conflict(conflict) => refuse(facts, conflict),
-                Change::Superseded { profile_changed } => {
+                Change::Unpublished {
+                    profile_changed,
+                    reason,
+                } => {
                     facts.superseded = Some(Arc::clone(&details));
                     if profile_changed {
                         facts.conflict = Some(BindingConflict::Provisional);
                     }
-                    FailureKind::BindingMismatch
+                    reason
                 }
                 Change::Local(error) => error,
             })?;

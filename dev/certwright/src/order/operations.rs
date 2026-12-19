@@ -61,6 +61,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     ///
     /// Fails for a missing binding, quarantine, inadmissible route, transport or observer
     /// failure, or an invalid order. A confirmed conflict withdraws local order permissions.
+    /// A denied link can still leave [checked evidence](crate::IssuanceEvidence::superseded_order)
+    /// that prevents submission. Never follow a link from that evidence.
     pub async fn read_order<S: Signer, G: Registry>(
         &self,
         op: &OperationContext<'_>,

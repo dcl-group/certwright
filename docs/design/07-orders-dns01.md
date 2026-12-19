@@ -36,7 +36,10 @@ the first trustworthy read. Require exact stability on reread as a local anti-su
 Quarantine changes before any CSR submission. Capture the latest known fields and the local
 permission in one step when a read starts. Compare both these fields and the supplied reference
 before returning a weaker echo or route error. Retaining an earlier provisional Location cannot
-erase a complete observation. A newly forbidden target is never followed. See
+erase a complete observation. A newly forbidden target is never followed. If an otherwise consistent
+order reports `valid` but the certificate origin is denied, keep the terminal status and exact
+certificate binding as [evidence](03-semantics.md#32-result-contract). Withdraw any earlier ready
+permission. The caller has no certificate handle from that response. See
 [RFC 8555 §7.1.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) and
 [§7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4).
 

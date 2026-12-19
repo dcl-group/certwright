@@ -121,6 +121,13 @@ no live view was returned. Two distinct server-selected profiles on concurrent f
 provisional conflict. Keep the delayed fields as well, suspend the winning view and require a
 separate read before use. A positive disagreement on an immutable target still takes precedence.
 
+When a structurally valid, correctly bound order names a target outside routing policy, return
+`FailureKind::PolicyDenied` and preserve its fields in `IssuanceEvidence::superseded_order()`. This
+applies to creation, an authenticated order read and finalization. Retain the checked status and
+positive bindings for reconciliation without publishing a snapshot or following the target. A denied
+route alone is no binding conflict. The attempt keeps its ordinary effect classification. See the
+[publication decision](16-decisions.md#1618-overlapping-order-reads).
+
 On an accepted HTTP 200 head for an existing order read or a finalization, compare a single usable
 Location with the exact original order URL. A different value is an independent provisional
 discrepancy. Withdraw the old views immediately, including when a later body is lost or malformed.

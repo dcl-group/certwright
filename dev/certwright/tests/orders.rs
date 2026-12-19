@@ -85,6 +85,14 @@ impl Peer {
         )
     }
 
+    // Same listener, distinct origin. No step authorizes a request there.
+    fn denied_certificate(&self) -> String {
+        let original = self.url(CERTIFICATE);
+        let denied = original.replacen("localhost", "127.0.0.1", 1);
+        assert!(!original.eq(&denied));
+        denied
+    }
+
     // The first KID operation starts cold despite the validated registration nonce.
     fn created(&self, account: &Bound<'_>, status: &str) -> OrderSnapshot {
         let body = self.order(status, "");

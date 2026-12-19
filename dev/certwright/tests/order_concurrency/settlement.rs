@@ -141,6 +141,68 @@ fn a_late_ready_settlement_cannot_reopen_an_invalid_order() {
     }
 }
 
+// RFC 8555 §§7.1.3, 7.1.6 and design §10.1. Commit the terminal fact
+// before the earlier ready transaction, with no route to the certificate.
+#[test]
+fn a_denied_download_route_still_closes_submission_across_reversed_settlements() {
+    for basis in [Basis::SameRevision, Basis::AfterPublication] {
+        both(&OrderStatus::Ready, 8, |p, account, start| {
+            let held = start.ready().unwrap();
+            let ready = p.body("ready");
+            let original = p.url(CERTIFICATE);
+            let denied = original.replacen("localhost", "127.0.0.1", 1);
+            assert!(!original.eq(&denied));
+            let issued = p.body("valid").replace(&original, &denied);
+            p.post(ORDER, "BA", "", &ready, None);
+            p.nonce("BQ");
+            p.post(ORDER, "BQ", "", &issued, None);
+            let a = p.op();
+            let b = p.op();
+            let mut first = pin!(p.client.read_order(&a, account, start.reference()));
+            let mut second = pin!(p.client.read_order(&b, account, start.reference()));
+            if matches!(basis, Basis::SameRevision) {
+                p.park(Cut::Body, first.as_mut());
+                p.park(Cut::Body, second.as_mut());
+            }
+            p.park(Cut::Settlement, first.as_mut());
+            let failed = p.run(second).unwrap_err();
+            assert_eq!(
+                (failed.kind, failed.stage, failed.effect),
+                (
+                    FailureKind::PolicyDenied,
+                    Stage::BodyComplete,
+                    Certainty::NotApplicable
+                )
+            );
+            cold(&failed.evidence);
+            let row = failed.evidence.decisive_attempt().unwrap();
+            assert!(row.settled && row.issuance.order().is_none());
+            let terminal = row.issuance.superseded_order().unwrap();
+            assert_eq!(terminal.status(), &OrderStatus::Valid);
+            assert!(
+                terminal
+                    .certificate()
+                    .is_some_and(|url| url.as_str() == denied)
+            );
+            let earlier = p.run(first);
+            let initial = settled(p, &earlier, a.operation, start.reference(), &ready, 2);
+            let older = &earlier.as_ref().unwrap().value;
+            published(initial, older);
+            assert!(older.ready().is_none() && start.ready().is_none());
+            p.withdrawn(account, &held);
+            let log = p.log.lock().unwrap();
+            let [(id, error, facts), (prior, None, _)] = log.results.as_slice() else {
+                panic!("expected terminal evidence followed by the ready settlement")
+            };
+            assert_eq!((*id, *prior), (row.id, initial.id));
+            assert_eq!(*error, Some(FailureKind::PolicyDenied));
+            assert_eq!(facts.superseded_order(), Some(terminal));
+            assert!(facts.order().is_none() && facts.binding_conflict().is_none());
+            assert_eq!(log.quarantines.len(), 0);
+        });
+    }
+}
+
 // RFC 8555 §§7.1.3, 7.1.6 and 7.4.2. A successful download checks the
 // authoritative revision after the older processing observation finally settles.
 #[test]
