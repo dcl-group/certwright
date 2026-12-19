@@ -363,6 +363,8 @@ fn a_new_location_cannot_redirect_a_contact_update_to_another_account() {
             200,
             Certainty::Unknown,
         );
+        assert_eq!(conflict.stage, Stage::Headers);
+        assert!(created.usable().is_none());
         assert!(conflict.evidence.provisional_account.is_none());
         assert!(
             p.role()
@@ -371,5 +373,100 @@ fn a_new_location_cannot_redirect_a_contact_update_to_another_account() {
                 .as_str()
                 .eq(&p.url(ACCOUNT))
         );
+    });
+}
+
+// Design §6.2. A checked, conflicting account Location is independent of the body.
+// The operation can stop during header acknowledgment (RFC 9110 §10.2.2).
+#[test]
+fn a_kid_conflict_withdraws_authority_before_body_delivery() {
+    use super::journal::Stop;
+    use std::sync::Arc;
+
+    for update in [false, true] {
+        for conflict in [true, false] {
+            let effects: &[usize] = if update { &[3, 5] } else { &[3] };
+            both(5, effects, |p| {
+                let directory = p.discover("");
+                let created = p.create(&directory);
+                let identity = p.identity(&directory);
+                let old = created.usable().unwrap().clone();
+                let location = if conflict { "/account/other" } else { ACCOUNT };
+                // No complete object is available to the decoder even if the body were read.
+                let reply = Reply::json(200, "{").field("Location", location);
+                p.nonce("Ag");
+                let (purpose, effect) = if update {
+                    p.queue(p.kid("Ag", CLEAR, &reply).effect());
+                    (Purpose::UpdateContacts, Certainty::Unknown)
+                } else {
+                    p.queue(p.kid("Ag", "", &reply));
+                    (Purpose::ReadAccount, Certainty::NotApplicable)
+                };
+                let signal = Arc::new(Stop::default());
+                let cancel = Arc::clone(&signal);
+                p.after_head(purpose, move || cancel.request());
+                let mut op = p.op();
+                op.cancellation = signal.as_ref();
+                let error = if update {
+                    p.run(p.client.update_contacts(
+                        &op,
+                        &Account::new(&identity, &old),
+                        ContactUpdate::clear(p.client.scope()),
+                    ))
+                } else {
+                    p.run(
+                        p.client
+                            .read_account(&op, &Account::new(&identity, old.as_unconfirmed())),
+                    )
+                }
+                .unwrap_err();
+                let row = post(&error.evidence, purpose, 200, effect);
+                assert_eq!(error.stage, Stage::Headers);
+                assert!(row.body_bytes.is_none() && error.evidence.provisional_account.is_none());
+                assert_eq!(created.usable().is_none(), conflict);
+                assert_eq!(error.effect, effect);
+                // Cooperative cancellation remains the outward reason in both cases.
+                assert_eq!(error.kind, FailureKind::Cancelled);
+                assert!(error.evidence.cancellation_requested);
+                if conflict {
+                    let before = p.identities();
+                    let stale = p
+                        .run(p.client.update_contacts(
+                            &p.op(),
+                            &Account::new(&identity, &old),
+                            ContactUpdate::clear(p.client.scope()),
+                        ))
+                        .unwrap_err();
+                    local(&stale, FailureKind::BindingMismatch, Certainty::Unsent);
+                    assert_eq!(p.identities(), before);
+                }
+            });
+        }
+    }
+}
+
+// RFC 8555 §6.7 and design §6.2. A Location on an error is not an account binding.
+#[test]
+fn an_error_location_does_not_replace_or_withdraw_a_known_account() {
+    both(5, &[3], |p| {
+        let directory = p.discover("");
+        let created = p.create(&directory);
+        let identity = p.identity(&directory);
+        let account = Account::new(&identity, created.reference());
+        p.nonce("Ag");
+        let body = r#"{"type":"urn:ietf:params:acme:error:malformed","status":400}"#;
+        let reply = Reply::problem(400, body).field("Location", "/account/other");
+        p.queue(p.kid("Ag", "", &reply));
+        let failure = p.run(p.client.read_account(&p.op(), &account)).unwrap_err();
+        post(
+            &failure.evidence,
+            Purpose::ReadAccount,
+            400,
+            Certainty::NotApplicable,
+        );
+        assert_eq!(failure.kind, FailureKind::Acme);
+        assert!(failure.evidence.provisional_account.is_none());
+        let present = created.usable().unwrap().as_unconfirmed().reference();
+        assert_eq!(p.role().active_target().unwrap(), present.url());
     });
 }

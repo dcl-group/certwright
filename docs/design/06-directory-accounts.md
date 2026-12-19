@@ -113,11 +113,15 @@ account for known-order reads. Report a malformed field separately and never fol
 inert text.
 
 Within a client, remember the first eligible Location for comparison before waiting on a header
-acknowledgment, including when a caller drops the future. A later conflict quarantines that claim.
-If a surviving process has no such observation, supply the provisionally stored location with
-`AccountIdentity::with_provisional`. This restricts the identity to lookup in the same journal and
-requires an exact match. An observation can never substitute for the independently confirmed URL in
-an inventory.
+acknowledgment, including when a caller drops the future. Compare against any active inventory URL
+and any authenticated provisional location, even on the first lookup after restart. A checked 200
+Location on a read or contact update must also match its KID. A conflict at the head quarantines the
+claim immediately and still requires header acknowledgment. No body is needed to establish that
+conflict. An error's Location provides no account evidence.
+
+Supply a provisionally stored location with `AccountIdentity::with_provisional`. This restricts the
+identity to lookup in the same journal and requires an exact match. A retained observation can never
+substitute for the independently confirmed URL in an inventory.
 
 A newly observed inactive account withdraws earlier views. An unknown status requires fresh
 confirmation. A deactivated or revoked account and a binding conflict block further use on this

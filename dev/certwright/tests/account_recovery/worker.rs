@@ -271,9 +271,11 @@ async fn lookup(client: &Host<'_>, inventory: &Inventory, directory: &DirectoryS
     if run == Run::Conflict {
         let failure = result.unwrap_err();
         assert_eq!(failure.kind, FailureKind::BindingMismatch);
-        assert_eq!(failure.stage, Stage::BodyComplete);
+        assert_eq!(failure.stage, Stage::Headers);
         assert_eq!(failure.effect, Certainty::NotApplicable);
-        signed(&failure.evidence, call, Some(200), Certainty::NotApplicable);
+        let row = signed(&failure.evidence, call, Some(200), Certainty::NotApplicable);
+        assert!(row.body_bytes.is_none());
+        assert!(failure.evidence.provisional_account.is_some());
         pipe::commit(Fact::Conflict);
         return;
     }

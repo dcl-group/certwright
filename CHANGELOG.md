@@ -210,3 +210,6 @@
   unknown. A conflicting location or disabled account withdraws earlier views.
 - Added an offline registration recovery example and a public TLS check for the original external
   binding after five acknowledged nonce rejections.
+- Compare a restored or active account URL before reading the reply body. A conflicting success
+  Location on a read or update withdraws stale views even if the operation is canceled at the
+  response headers.

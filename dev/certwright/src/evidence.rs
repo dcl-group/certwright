@@ -154,6 +154,26 @@ impl AttemptSummary {
         }
     }
 
+    // Design §6.2. A checked 200 Location on a KID operation can contradict
+    // the known binding. It must never become a provisional JWK result.
+    pub(crate) fn account_comparison(&self) -> Option<&Target> {
+        if self.purpose == Purpose::NewAccount {
+            return self.account_location().map(|(_, url)| url);
+        }
+        let Some(Receipt::Headers(head)) = &self.metadata else {
+            return None;
+        };
+        if self.method == Method::Post
+            && self.parent.is_none()
+            && matches!(self.purpose, Purpose::ReadAccount | Purpose::UpdateContacts)
+            && head.status() == 200
+        {
+            head.info().location_target()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn allocated(plan: &Plan, effect: Certainty) -> Self {
         let (parent, retry_of) = match plan.origin() {
             AttemptOrigin::Initial => (None, None),

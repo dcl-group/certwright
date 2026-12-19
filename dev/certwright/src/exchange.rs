@@ -582,7 +582,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             .directory
             .as_ref()
             .is_some_and(|guard| guard.account.is_some())
-            && let Some((_, target)) = attempt.summary.account_location()
+            && let Some(target) = attempt.summary.account_comparison()
             && let Some(claim) = self.plan.claim()
         {
             client.accounts.remember(claim, target)

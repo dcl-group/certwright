@@ -241,3 +241,62 @@ fn register_retry_yields_one_protected_projection_without_contact_or_consent() {
     assert_eq!(decoded.status(), "valid");
     assert_eq!(h.log.count(Write), 2);
 }
+
+// Design §§6.2 and 10.1. A restarted client has no account in memory. Carry the
+// protected comparison into the first lookup even if the body is never usable.
+#[test]
+fn restored_locations_constrain_the_first_lookup_head() {
+    use crate::{AttemptId, ProvisionalAccountLocation};
+
+    let limits = Limits::new(SECOND, OPERATION).unwrap();
+    let url = Target::parse(KID, &limits).unwrap();
+    for active in [true, false] {
+        let role = if active {
+            AccountRole::Active(url.clone())
+        } else {
+            AccountRole::Pending
+        };
+        let h = setup(
+            Log {
+                external_role: Some(Ok(role)),
+                ..Log::default()
+            },
+            vec![
+                Reply::head(200, Some("AA")),
+                Reply {
+                    extra: &[("Location", b"/different")],
+                    bytes: b"{",
+                    ..Reply::success("AA", None)
+                },
+            ],
+        );
+        let correlation = CorrelationToken::new(CORRELATION).unwrap();
+        let original = AccountIdentity::new(&h.directory, &h.key, &h.registry, &h.claim);
+        let comparison = ProvisionalAccountLocation::restore(
+            &h.client.routing,
+            &h.claim,
+            OperationId::new([71; 16]).unwrap(),
+            super::journal_id(),
+            AttemptId::new([72; 16]).unwrap(),
+            KID,
+            &limits,
+        )
+        .unwrap();
+        let identity = if active {
+            original
+        } else {
+            original.with_provisional(&comparison)
+        };
+        let one = op(&h, &correlation, 1);
+        let failed = drive(h.client.lookup_account(&one, &identity)).unwrap_err();
+        assert_eq!(failed.kind, FailureKind::BindingMismatch);
+        assert_eq!(failed.stage, Stage::Headers);
+        assert!(failed.evidence.provisional_account.is_some());
+        assert_eq!(h.log.count(Body), 0);
+        let fresh = AccountIdentity::new(&h.directory, &h.key, &h.registry, &h.claim);
+        let denied = drive(h.client.lookup_account(&op(&h, &correlation, 2), &fresh)).unwrap_err();
+        assert_eq!(denied.kind, FailureKind::BindingMismatch);
+        assert!(denied.evidence.attempts.is_empty());
+        assert_eq!(h.log.count(Write), 1);
+    }
+}

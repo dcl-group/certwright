@@ -91,6 +91,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         if fingerprint != r.claim.fingerprint() {
             return Err(FailureKind::KeyConflict);
         }
+        // Include the authoritative comparison on a fresh client. Never wait
+        // for the response body to withdraw views after a checked conflict.
+        if r.account_guard.is_some()
+            && let Some(url) = &original
+        {
+            self.client.accounts.remember(r.claim, url)?;
+        }
         let partition = match r.access {
             Access::Account { .. } => Partition::Account(r.claim.clone()),
             Access::Lookup { .. } | Access::Register { .. } => Partition::Pending(fingerprint),

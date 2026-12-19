@@ -38,6 +38,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let guard = self
             .account_guard(op, identity, None, None)
             .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
+        // A protected earlier observation still constrains a lookup if this
+        // process loses the next body or the header acknowledgment (design §6.2).
+        if let Some(earlier) = identity.provisional {
+            self.accounts
+                .remember(identity.claim, earlier.target())
+                .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
+        }
         let request = Request {
             directory: identity.directory,
             signer: identity.signer,

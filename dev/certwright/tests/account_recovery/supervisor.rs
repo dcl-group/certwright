@@ -150,6 +150,8 @@ impl Supervisor {
             Exchange::Primary(Call::EarlyLookup) => Some(400),
             _ => Some(200),
         };
+        // A checked conflicting Location stops the read immediately after acknowledgment.
+        let conflict = exchange == Call::Lookup.primary() && run == Run::Conflict;
         if let Some(code) = status {
             let location = match exchange {
                 Exchange::Primary(Call::Lookup) if run == Run::Conflict => Location::Different,
@@ -164,7 +166,7 @@ impl Supervisor {
                 channel.expect(Fact::Body);
                 return;
             }
-            if method != Method::Head {
+            if method != Method::Head && !conflict {
                 self.commit(channel, Fact::Body);
             }
         }
@@ -179,7 +181,7 @@ impl Supervisor {
         } else {
             Certainty::NotApplicable
         };
-        let bytes = (!interrupted).then_some(event.body_bytes);
+        let bytes = (!interrupted && !conflict).then_some(event.body_bytes);
         self.commit(channel, Fact::Settle(exchange, effect, bytes));
         if registration && !interrupted {
             self.commit(channel, Fact::Release);
