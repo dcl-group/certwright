@@ -51,6 +51,20 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             }
             Access::Lookup { .. }
                 if r.purpose == Purpose::NewAccount && data.new_account() == r.target => {}
+            Access::Account { kid, payload }
+                if *kid == r.target
+                    && matches!(r.purpose, Purpose::ReadAccount | Purpose::UpdateContacts) =>
+            {
+                // RFC 8555 §§6.3 and 7.3.2. A read has a zero-byte payload and an
+                // update has an explicit body. An update route alone cannot bind a KID.
+                if (r.purpose == Purpose::ReadAccount) != payload.is_empty() {
+                    return Err(FailureKind::InvalidInput);
+                }
+                client
+                    .routing
+                    .authorize(Purpose::ReadAccount, kid, &client.limits)
+                    .map_err(|_| FailureKind::PolicyDenied)?;
+            }
             Access::Account { .. }
                 if r.purpose == Purpose::NewOrder && data.new_order() == r.target => {}
             Access::Lookup { .. } | Access::Account { .. } => {

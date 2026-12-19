@@ -268,6 +268,7 @@ impl IsolatedRegistry {
     pub(crate) fn try_guard_dispatch(
         &self,
         parent: Option<&PinBinding>,
+        account: Option<&Target>,
         witness: Option<&ExclusionWitness>,
         child: bool,
     ) -> RegistryResult<Option<CheckedRole<'_>>> {
@@ -287,8 +288,13 @@ impl IsolatedRegistry {
             if binding.intent().claim() != &self.claim || !inventory.eligible(binding) {
                 return Err(RegistryError::KeyConflict);
             }
+        } else if let Some(expected) = account {
+            // A pending claim may perform a lookup, never an account-bound POST.
+            // Nonce children have no KID on the wire and check this same parent binding.
+            if inventory.role()?.active_target()? != expected {
+                return Err(RegistryError::KeyConflict);
+            }
         } else {
-            // The only unpinned signed use admitted here is original-key lookup.
             inventory.role()?.lookup_target()?;
         }
         Ok(Some(CheckedRole {

@@ -102,6 +102,11 @@ fn verify_envelope(request: &Dispatched<'_>, expected: &str, inspect: Option<fn(
         assert!(header.get("jwk").is_none());
         assert!(header["kid"].eq("https://ca.example/id"));
     }
+    if request.purpose() == Purpose::ReadAccount {
+        // RFC 8555 §6.3. The protected payload segment of a read must be empty.
+        assert_eq!(envelope["payload"].as_str(), Some(""));
+        return;
+    }
     let payload: Value = serde_json::from_slice(&segment(&envelope["payload"])).unwrap();
     assert!(payload.is_object());
     if let Some(check) = inspect {

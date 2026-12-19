@@ -38,7 +38,7 @@ impl Observer for Pause {
     async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
         if let Gate::Post(id) = self.gate
             && request.plan().operation() == OperationId::new(id.to_be_bytes()).unwrap()
-            && request.plan().purpose() == Purpose::NewAccount
+            && request.plan().method() == Method::Post
         {
             self.log.control.wait_for_release().await;
         }
@@ -395,5 +395,69 @@ fn original_key_reconciliation_never_reopens_a_possible_enrollment() {
         assert_eq!(h.log.count(Mark::Sign), 2);
         assert_eq!(h.log.count(Mark::Write), 2);
         assert_eq!(h.log.count(Mark::Debit), 4);
+    }
+}
+
+#[test]
+fn the_account_role_is_still_required_at_debit_for_both_resource_uses() {
+    // RFC 8555 sections 6.3 and 7.3.2. The same account URL can require two different permissions.
+    for purpose in [Purpose::ReadAccount, Purpose::UpdateContacts] {
+        for retire in [true, false] {
+            let h = paused(
+                Gate::Post(2),
+                vec![
+                    Reply::head(200, Some("AA")),
+                    Reply::success("AA", Some("AQ")),
+                    Reply::head(200, Some("Ag")),
+                    Reply::success("Ag", None),
+                ],
+            );
+            h.register(1, 2).unwrap();
+            let url = Target::parse("https://ca.example/id", h.client.limits()).unwrap();
+            h.registry
+                .isolated
+                .record_confirmation(h.client.scope(), &h.claim, &url)
+                .unwrap();
+            let read = purpose == Purpose::ReadAccount;
+            let payload: &[u8] = if read { b"" } else { br#"{"contact":[]}"# };
+            let mut work = pin!(h.submit_to(2, 2, Access::Account { kid: &url, payload }, purpose));
+            assert!(super::super::poll(work.as_mut()).is_pending());
+            assert_eq!(h.log.count(Mark::Sign), 2);
+            if retire {
+                h.registry
+                    .isolated
+                    .retire(h.client.scope(), &h.claim)
+                    .unwrap();
+            }
+            h.log.control.release();
+            let result = drive(work);
+            if retire {
+                let error = result.unwrap_err();
+                assert_eq!(error.kind, FailureKind::KeyConflict);
+                assert_eq!(
+                    error.effect,
+                    if read {
+                        Certainty::NotApplicable
+                    } else {
+                        Certainty::Unsent
+                    }
+                );
+                assert_eq!(h.log.count(Mark::Debit), 3);
+                assert_eq!(h.log.count(Mark::Write), 1);
+            } else {
+                let observed = result.unwrap();
+                let effect = observed.evidence.decisive_attempt().unwrap().effect;
+                assert_eq!(
+                    effect,
+                    if read {
+                        Certainty::NotApplicable
+                    } else {
+                        Certainty::Confirmed
+                    }
+                );
+                assert_eq!(h.log.count(Mark::Debit), 4);
+                assert_eq!(h.log.count(Mark::Write), 2);
+            }
+        }
     }
 }

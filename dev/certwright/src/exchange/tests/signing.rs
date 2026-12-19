@@ -255,6 +255,16 @@ fn scenario<O: crate::Observer>(
 
 impl<O: crate::Observer> Scenario<O> {
     async fn submit(&self, id: u128, credit: u32, access: Access<'_>) -> Outcome<()> {
+        self.submit_to(id, credit, access, Purpose::NewOrder).await
+    }
+
+    async fn submit_to(
+        &self,
+        id: u128,
+        credit: u32,
+        access: Access<'_>,
+        resource: Purpose,
+    ) -> Outcome<()> {
         let op = OperationContext {
             scope: self.client.scope(),
             operation: OperationId::new(id.to_be_bytes()).unwrap(),
@@ -275,6 +285,12 @@ impl<O: crate::Observer> Scenario<O> {
                 Purpose::NewAccount,
                 Certainty::NotApplicable,
             ),
+            Access::Account { kid, .. } if resource == Purpose::ReadAccount => {
+                (*kid, resource, Certainty::NotApplicable)
+            }
+            Access::Account { kid, .. } if resource == Purpose::UpdateContacts => {
+                (*kid, resource, Certainty::Unsent)
+            }
             Access::Account { .. } => (
                 self.directory.data().new_order(),
                 Purpose::NewOrder,

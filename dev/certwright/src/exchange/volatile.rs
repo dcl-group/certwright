@@ -12,7 +12,7 @@ use std::{
 use crate::{
     AdapterError, AdapterResult, AttemptId, AttemptOrigin, Deadline, Deferral, FailureKind,
     IsolatedRegistry, JournalId, Method, OperationId, PinBinding, PinPurpose, Purpose, Rejection,
-    Scope, Stage,
+    Scope, Stage, Target,
 };
 
 use super::{
@@ -151,6 +151,7 @@ struct Entry {
     method: Option<Method>,
     revision: Option<u64>,
     binding: Option<PinBinding>,
+    account: Option<Target>,
     live: Weak<()>,
     phase: Phase,
     grant: Option<usize>,
@@ -327,6 +328,7 @@ impl VolatileObserver {
             method,
             revision: None,
             binding: allocation.binding().cloned(),
+            account: None,
             live: Weak::new(),
             phase: Phase::Allocated,
             grant: None,
@@ -377,6 +379,17 @@ impl VolatileObserver {
                     && plan.binding().is_none()
                     && plan.endpoint_revision().is_some()
             }
+            (
+                Purpose::ReadAccount | Purpose::UpdateContacts,
+                Method::Post,
+                AttemptOrigin::Initial,
+            ) => {
+                claim.is_some()
+                    && plan.claim() == claim
+                    && plan.endpoint_revision().is_some()
+                    && plan.account_url() == Some(plan.target())
+                    && plan.binding().is_none()
+            }
             (Purpose::NewAccount, Method::Post, AttemptOrigin::Initial) => {
                 claim.is_some()
                     && plan.claim() == claim
@@ -416,6 +429,7 @@ impl VolatileObserver {
                 row.phase = Phase::Admitted;
                 row.method = Some(plan.method());
                 row.revision = plan.endpoint_revision();
+                row.account = plan.account_url().cloned();
                 Ok(request.grant())
             }
             Err(FailureKind::Deferred(delay)) => Ok(Admission::Defer(delay)),
@@ -455,6 +469,7 @@ impl VolatileObserver {
         } else if let Some(registry) = &self.registry {
             match registry.try_guard_dispatch(
                 operation.first.binding.as_ref(),
+                operation.first.account.as_ref(),
                 request.witness,
                 matches!(plan.origin(), AttemptOrigin::NonceFor(_)),
             ) {
