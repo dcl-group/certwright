@@ -163,3 +163,84 @@ fn expiry_or_retirement_at_dispatch_fences_the_signed_parent_without_a_post() {
         });
     }
 }
+
+// RFC 8555 §7.1.3. A ready representation may omit expires. The omission
+// does not lift a local deadline learned while this order was pending.
+#[test]
+fn a_ready_read_cannot_erase_the_known_order_expiry_by_omission() {
+    both(10, &[3, 5, 10], |p, account| {
+        let start = p.created(account, "pending");
+        let body = p
+            .order("ready", "")
+            .replace(r#""expires":"2030-01-02T03:00:00+03:00","#, "");
+        p.nonce("BA");
+        p.queue(p.kid(super::ORDER, "BA", "", &super::Reply::json(200, &body)));
+        let read = p
+            .run(p.client.read_order(&p.op(), account, start.reference()))
+            .unwrap();
+        cold(&read.evidence);
+        let ready = read.value.ready().unwrap();
+        assert!(ready.observation().details().expires().is_none());
+        let before = p.identities();
+        for (now, kind) in [
+            (EXPIRY - 1, FailureKind::InvalidInput),
+            (EXPIRY, FailureKind::Deadline),
+        ] {
+            p.utc.store(now, Relaxed);
+            // Expiry must stop before CSR parsing, even for an invalid input.
+            let error = p
+                .run(p.client.finalize_csr(&p.op(), account, &ready, &[]))
+                .unwrap_err();
+            local(&error, kind, Certainty::Unsent);
+        }
+        let rejected = p
+            .run(
+                p.client
+                    .finalize_csr(&p.op(), account, &ready, &signed(&leaf(), NAMES)),
+            )
+            .unwrap_err();
+        local(&rejected, FailureKind::Deadline, Certainty::Unsent);
+        assert_eq!(p.identities(), before);
+
+        // A separate authenticated read can explicitly establish a new expiry.
+        let extend = |status| {
+            p.order(status, "")
+                .replace("2030-01-02T03:00:00+03:00", "2030-01-03T00:00:00Z")
+        };
+        p.nonce("BQ");
+        let body = extend("ready");
+        p.queue(p.kid(
+            super::ORDER,
+            "BQ",
+            "",
+            &super::Reply::json(200, &body).nonce("Bg"),
+        ));
+        let latest = p
+            .run(
+                p.client
+                    .read_order(&p.op(), account, read.value.reference()),
+            )
+            .unwrap();
+        cold(&latest.evidence);
+        let fresh = latest.value.ready().unwrap();
+        assert!(read.value.ready().is_none());
+        let signed_csr = signed(&leaf(), NAMES);
+        let processing = extend("processing");
+        p.queue(
+            p.kid(
+                super::FINALIZE,
+                "Bg",
+                &super::pki::payload(&signed_csr),
+                &super::Reply::json(200, &processing),
+            )
+            .effect(),
+        );
+        let submitted = p
+            .run(p.client.finalize_csr(&p.op(), account, &fresh, &signed_csr))
+            .unwrap();
+        assert_eq!(
+            submitted.value.status(),
+            &certwright::OrderStatus::Processing
+        );
+    });
+}

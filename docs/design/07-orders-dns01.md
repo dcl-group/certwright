@@ -51,6 +51,12 @@ erase a complete observation. A newly forbidden target is never followed. See
 | invalid    | Return context and problem. A replacement needs a separate caller decision.                                          |
 | unknown    | Preserve the bounded status and stop.                                                                                |
 
+On an active order an omitted optional `expires` field cannot extend the last known deadline. Keep
+the actual response intact, including the absence of that field. Use the retained deadline when
+admitting dependent operations. An independent authorized order read may supply an explicit new
+expiry. This local policy also covers a ready observation after a pending order. See
+[RFC 8555 §7.1.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3).
+
 A delayed response can arrive after issuance started or the order reached a terminal state. Compare
 the last accepted observation even when the caller uses an older reference. Under
 [RFC 8555 §7.1.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.6), retain `invalid` and
@@ -68,7 +74,8 @@ certificate URL first learned from the winning valid response. Keep that valid v
 the [losing response](03-semantics.md#32-result-contract) as evidence. If it proves processing or a
 terminal state, withdraw incompatible permissions immediately. Require a fresh authenticated read
 before using a certificate known only from the losing response. Never restore the right to submit a
-CSR from an older status.
+CSR from an older status. An unknown status or earlier expiry on a delayed response suspends a
+winning permission until a fresh read. Preserve the tighter deadline across an omitted field.
 
 A delayed read can add a validity bound to the private comparison state after another read has
 started from the winning revision. If the outstanding response omits this new field, retain it as

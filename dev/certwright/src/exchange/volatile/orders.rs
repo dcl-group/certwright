@@ -462,9 +462,11 @@ impl Orders {
         }
         if let Some(late) = attempt.issuance.superseded_order() {
             row.restrict(late.status());
-            if attempt.issuance.binding_conflict() == Some(BindingConflict::Provisional) {
-                // A competing profile selection suspends even the winning ready
-                // revision. Neither this read nor a delayed settlement can lift it.
+            if attempt.issuance.binding_conflict() == Some(BindingConflict::Provisional)
+                || late.suspends(row.latest.as_ref().map(OrderObservation::reference))
+            {
+                // A different profile, an unknown state or a tighter expiry can
+                // suspend even a ready revision. Require a newly authorized read.
                 row.suspended_through = Some(allocated);
                 row.latest = None;
             }

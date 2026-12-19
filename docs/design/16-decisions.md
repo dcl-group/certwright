@@ -449,8 +449,11 @@ positive bindings under the publication lock. A third response can arrive after 
 supplied an additional bound, even though its own permission has not changed. Classify omission of
 that newly learned field as a lost publication. A second full comparison as if the field were known
 at the start could permanently quarantine consistent responses. This policy can cost one fresh read.
-A contradictory default profile also suspends the local view and the observer's ready revision.
-Reconciliation must confirm the winning selection.
+Keep expiry in the private comparison state when an issuer omits it on a ready order. Writing that
+previous value into the new observation would misstate the response. Treating omission as unlimited
+lifetime would reopen expired work. The host retains these observations and constraints in its
+journal across restarts. A contradictory default profile also suspends the local view and the
+observer's ready revision. Reconciliation must confirm the winning selection.
 
 Replacing the winner in completion order could turn an issued order back into a processing one.
 Dropping the losing body could leave a ready order usable after confirmed failure. Serializing all

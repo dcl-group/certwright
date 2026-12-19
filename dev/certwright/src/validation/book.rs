@@ -107,7 +107,7 @@ impl ValidationBook {
     pub(crate) fn ready(&self, order: &ReadyOrder) -> Result<Window, FailureKind> {
         let observed = order.observation();
         let details = observed.details();
-        let mut expires = details.expires();
+        let mut expires = observed.reference().known_expiry;
         let mut epochs = Vec::new();
         epochs
             .try_reserve_exact(details.authorizations().len())
@@ -156,7 +156,7 @@ impl ValidationBook {
             .view
             .guard
             .restricted(vec![Arc::downgrade(&row.authorization)]);
-        Ok((guard, order.details().expires()))
+        Ok((guard, order.reference().known_expiry))
     }
 
     pub(super) fn publish(
@@ -280,7 +280,7 @@ impl ChallengeRef {
             return Err(FailureKind::BindingMismatch);
         }
         let order = self.parent.order();
-        let mut cutoff = earlier(order.details().expires(), self.facts.expires());
+        let mut cutoff = earlier(order.reference().known_expiry, self.facts.expires());
         let mut dependencies = vec![
             self.authorization_epoch.clone(),
             self.challenge_epoch.clone(),

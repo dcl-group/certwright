@@ -268,6 +268,8 @@
   first seen on a concurrent valid order.
 - Suspend a ready view on conflicting concurrent profile selections. Preserve validity bounds
   learned during another read without quarantining an earlier omission.
+- Keep an order's last known expiry across omitted fields. Require a fresh read if a competing reply
+  supplies an earlier expiry or an unknown status.
 - Recheck shared search and download credit before nonce acquisition and each signature. An
   exhausted grant now stops the admitted parent before fallback or signing.
 - Charge zero bytes after an acknowledged bodyless response settles, even when the status fails

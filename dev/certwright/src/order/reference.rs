@@ -1,6 +1,6 @@
 //! Creation coordinates survive a failed delivery. No issuer supplies local attempt identity.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::SystemTime};
 
 use crate::{
     AccountReference, AttemptId, Certainty, DnsNames, Failure, FailureKind, JournalId, Limits,
@@ -166,6 +166,8 @@ pub struct OrderReference {
     intent: OrderIntent,
     url: Target,
     details: Option<Arc<super::OrderDetails>>,
+    // Private comparison state. Never fill in an omitted wire field in a snapshot.
+    pub(crate) known_expiry: Option<SystemTime>,
 }
 
 redacted!(OrderReference);
@@ -211,6 +213,7 @@ impl OrderReference {
             intent,
             url: url.clone(),
             details: None,
+            known_expiry: None,
         })
     }
 
@@ -233,7 +236,9 @@ impl OrderReference {
     }
 
     pub(crate) fn bound(mut self, details: impl Into<Arc<super::OrderDetails>>) -> Self {
-        self.details = Some(details.into());
+        let details = details.into();
+        self.known_expiry = details.expires().or(self.known_expiry);
+        self.details = Some(details);
         self
     }
 

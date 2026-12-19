@@ -10,6 +10,8 @@ use certwright::{
     Purpose, ReadyOrder, Stage,
 };
 
+#[path = "order_concurrency/expiry.rs"]
+mod expiry;
 #[path = "order_concurrency/observer.rs"]
 mod observer;
 #[path = "order_concurrency/peer.rs"]

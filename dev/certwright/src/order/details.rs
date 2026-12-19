@@ -92,7 +92,8 @@ impl OrderDetails {
         &self.status
     }
 
-    /// Order expiration, distinct from certificate validity.
+    /// Order expiration in this representation, distinct from certificate validity.
+    /// The client retains an earlier deadline when the issuer omits this field.
     #[must_use]
     pub const fn expires(&self) -> Option<SystemTime> {
         self.expires
@@ -213,6 +214,16 @@ impl OrderDetails {
                 .not_after
                 .zip(other.not_after)
                 .is_some_and(|(a, b)| a != b)
+    }
+
+    // Concurrent evidence can narrow live authority without changing an immutable
+    // field. Reconciliation may later establish a different explicit expiry.
+    pub(crate) fn suspends(&self, current: Option<&super::OrderReference>) -> bool {
+        matches!(self.status, OrderStatus::Unknown(_))
+            || self
+                .expires
+                .zip(current)
+                .is_some_and(|(end, prior)| prior.known_expiry.is_none_or(|old| end < old))
     }
 
     pub(crate) fn compare(&self, later: &Self) -> Result<(), BindingConflict> {

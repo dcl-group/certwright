@@ -228,7 +228,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 })
         };
         let details = Arc::new(details);
-        let (revision, guard) = self
+        let (revision, guard, reference) = self
             .orders
             .publish(&known, plan.guard.as_ref(), &plan.active, &details, checked)
             .map_err(|change| match change {
@@ -243,7 +243,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 Change::Local(error) => error,
             })?;
         let observation = Arc::new(OrderObservation {
-            reference: known.bound(Arc::clone(&details)),
+            reference,
             observed_by: observed,
             observed_at: reply.head.observed_at(),
             revision,

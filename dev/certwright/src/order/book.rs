@@ -36,6 +36,20 @@ impl Entry {
     // Carry forward all positive bindings and the strongest status restriction.
     // These private constraints can never be returned as an observed snapshot.
     fn retain(&mut self, late: &Arc<OrderDetails>) {
+        if late.suspends(Some(&self.known)) {
+            self.current = Arc::new(());
+        }
+        let cutoff = self
+            .known
+            .known_expiry
+            .into_iter()
+            .chain(late.expires())
+            .min();
+        self.retain_bindings(late);
+        self.known.known_expiry = cutoff;
+    }
+
+    fn retain_bindings(&mut self, late: &Arc<OrderDetails>) {
         let Some(current) = self.known.details() else {
             self.known = self.known.clone().bound(Arc::clone(late));
             self.current = Arc::new(());
@@ -147,7 +161,7 @@ impl OrderBook {
         account: &AccountGuard,
         details: &Arc<OrderDetails>,
         checked: Result<(), Change>,
-    ) -> Result<(u64, Guard), Change> {
+    ) -> Result<(u64, Guard, OrderReference), Change> {
         // Do not allocate a row for an unusable creation. A positive mismatch
         // against the original reference also needs no further comparison.
         if let Err(change) = checked
@@ -190,8 +204,11 @@ impl OrderBook {
             .checked_add(1)
             .ok_or(Change::Local(FailureKind::BudgetExhausted))?;
         row.current = Arc::new(());
-        row.known = known.clone().bound(Arc::clone(details));
-        Ok((row.revision, self.guard(row, account)))
+        // A caller can still hold an older provisional reference. Carry the
+        // latest checked deadline even if this ready response omits expires.
+        row.known.known_expiry = row.known.known_expiry.or(known.known_expiry);
+        row.known = row.known.clone().bound(Arc::clone(details));
+        Ok((row.revision, self.guard(row, account), row.known.clone()))
     }
 
     // Before reporting a confirmed conflict to the observer, invalidate every retained
