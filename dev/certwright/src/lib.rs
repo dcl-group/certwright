@@ -21,6 +21,8 @@ mod account;
 mod approval;
 mod client;
 mod clock;
+#[cfg(test)]
+mod contacts;
 mod core_types;
 mod crypto;
 mod csr;
@@ -41,6 +43,8 @@ pub use account::*;
 pub use approval::{OperatorAction, ProfileSelection, TermsConsent};
 pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
+#[cfg(test)]
+pub use contacts::{ContactError, ContactUpdate, Contacts, ObservedContacts};
 pub use core_types::*;
 pub use crypto::*;
 pub use csr::{CheckedCsr, CsrError};
