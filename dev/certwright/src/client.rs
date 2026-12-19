@@ -15,6 +15,7 @@ use crate::{
     core_types::MAX_INTERVAL,
     exchange,
     nonce::Pool,
+    order::{Guard, OrderBook},
 };
 
 /// An ACME client for one provider, policy generation and exact directory URL.
@@ -34,6 +35,7 @@ pub struct Client<T: Transport, O: Observer, C: Clock, K = ()> {
     pub(crate) nonces: Pool,
     pub(crate) framing: FramingPolicy,
     pub(crate) accounts: AccountBook,
+    pub(crate) orders: OrderBook,
     publication: Mutex<Publication>,
 }
 
@@ -71,6 +73,7 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             routing,
             identity,
             accounts: AccountBook::default(),
+            orders: OrderBook::default(),
             publication: Mutex::default(),
         }
     }
@@ -94,6 +97,7 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
             nonces: self.nonces,
             framing: self.framing,
             accounts: self.accounts,
+            orders: self.orders,
             publication: self.publication,
         }
     }
@@ -436,12 +440,14 @@ pub(crate) struct DirectoryGuard {
     current: Weak<()>,
     pub(crate) account: Option<AccountGuard>,
     pub(crate) mutation: Option<Weak<()>>,
+    pub(crate) order: Option<Guard>,
 }
 
 impl DirectoryGuard {
     pub(crate) fn live(&self) -> bool {
         self.current.strong_count() != 0
             && self.account.as_ref().is_none_or(AccountGuard::live)
+            && self.order.as_ref().is_none_or(Guard::live)
             && self
                 .mutation
                 .as_ref()
@@ -463,6 +469,7 @@ impl DirectorySnapshot {
             revision: self.endpoint_revision(),
             account: None,
             mutation: None,
+            order: None,
             current: if require_metadata {
                 self.0.observation.clone()
             } else {

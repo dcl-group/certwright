@@ -89,6 +89,9 @@ impl History {
         if decisive {
             self.evidence.decisive = Some(id);
         }
+        if let Some(discrepancy) = attempt.summary.issuance.binding_conflict() {
+            self.evidence.binding_conflict = Some(discrepancy);
+        }
         *row = attempt.summary;
         Ok(())
     }

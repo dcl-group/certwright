@@ -35,6 +35,28 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             .authorize(r.purpose, r.target, &client.limits)
             .map_err(|_| FailureKind::PolicyDenied)?;
         let data = current.data();
+        if let Some(issue) = &r.issuance {
+            let Access::Account { kid, payload } = r.access else {
+                return Err(FailureKind::BindingMismatch);
+            };
+            if !client.observer.supports_issuance() {
+                return Err(FailureKind::Unsupported);
+            }
+            if issue.action.purpose() != r.purpose
+                || issue.action.target(r.directory) != r.target
+                || issue.account.claim() != r.claim
+                || issue.account.url() != kid
+                || payload.is_empty() != (r.effect == crate::Certainty::NotApplicable)
+                || (issue.action.strict_directory() && !current.same_observation(r.directory))
+            {
+                return Err(FailureKind::BindingMismatch);
+            }
+            client
+                .routing
+                .authorize(Purpose::ReadAccount, kid, &client.limits)
+                .map_err(|_| FailureKind::PolicyDenied)?;
+            return issue.check(client.time.clock().utc());
+        }
         match &r.access {
             Access::Register { external, .. } => {
                 if r.purpose != Purpose::NewAccount
@@ -76,6 +98,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                     .authorize(Purpose::ReadAccount, kid, &client.limits)
                     .map_err(|_| FailureKind::PolicyDenied)?;
             }
+            #[cfg(test)]
             Access::Account { .. }
                 if r.purpose == Purpose::NewOrder && data.new_order() == r.target => {}
             Access::Lookup { .. } | Access::Account { .. } => {
@@ -149,7 +172,16 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 }
             ),
             nonce_for_registration: false,
-            leaf: None,
+            issuance: r.issuance.clone(),
+            leaf: r.issuance.as_ref().and_then(|issue| match &issue.action {
+                crate::Issuance::Finalize { order, csr } => Some(super::super::reservation::Leaf {
+                    order: order.observation().reference().url().clone(),
+                    ready_revision: order.observation().revision(),
+                    fingerprint: csr.fingerprint(),
+                    digest: csr.digest(),
+                }),
+                _ => None,
+            }),
         }
     }
 

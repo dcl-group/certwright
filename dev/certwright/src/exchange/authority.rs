@@ -276,6 +276,7 @@ pub struct Plan {
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_url: Option<Target>,
     pub(super) consent: Option<TermsConsent>,
+    pub(super) issuance: Option<Arc<crate::order::IssuePlan>>,
     pub(super) external: bool,
     pub(super) binding: Option<PinBinding>,
     pub(super) operation: OperationId,
@@ -314,6 +315,23 @@ impl Plan {
     #[must_use]
     pub fn origin(&self) -> AttemptOrigin {
         self.origin
+    }
+
+    /// Typed operation and original comparison fields for a signed issuance attempt.
+    /// Never treat a nonce exchange as a submission. It has only the parent attempt ID.
+    #[must_use]
+    pub fn issuance(&self) -> Option<&crate::Issuance> {
+        if matches!(self.origin(), AttemptOrigin::NonceFor(_)) {
+            return None;
+        }
+        self.issuance.as_ref().map(|plan| &plan.action)
+    }
+
+    /// The upper bound on this resource's UTC lifetime, if any. Apply independent local
+    /// and stored deadlines at both admission and dispatch, including on nonce children.
+    #[must_use]
+    pub fn expires_at(&self) -> Option<std::time::SystemTime> {
+        self.issuance.as_ref().and_then(|plan| plan.expires)
     }
 
     /// Executable endpoint revision used to select this target, absent for discovery.
@@ -415,6 +433,7 @@ impl Plan {
 pub(super) trait PermitClock: Sync {
     fn cap_permit(&self, deadline: &Deadline, lifetime: Duration) -> AdapterResult<Deadline>;
     fn now_in(&self, domain: &Deadline) -> AdapterResult<Duration>;
+    fn utc(&self) -> std::time::SystemTime;
 }
 
 impl<C: Clock> PermitClock for Time<C> {
@@ -423,6 +442,10 @@ impl<C: Clock> PermitClock for Time<C> {
             DeadlineError::Expired => AdapterError::Deadline,
             _ => AdapterError::PolicyDenied,
         })
+    }
+
+    fn utc(&self) -> std::time::SystemTime {
+        self.clock().utc()
     }
 
     fn now_in(&self, domain: &Deadline) -> AdapterResult<Duration> {
@@ -580,11 +603,15 @@ impl DispatchRequest<'_> {
     }
 
     pub(super) fn sample(&self, domain: &Deadline) -> AdapterResult<DispatchTime> {
+        let expired = self
+            .plan()
+            .expires_at()
+            .is_some_and(|end| self.permit.request.time.utc() >= end);
         let cancelled = self.stop.is_cancelled();
         let now = self.permit.request.time.now_in(domain)?;
         let refusal = if cancelled {
             Some(FailureKind::Cancelled)
-        } else if self.plan().deadline().reached(now) {
+        } else if expired || self.plan().deadline().reached(now) {
             Some(FailureKind::Deadline)
         } else if self.permit.expiry.reached(now) {
             Some(FailureKind::PermitExpired)
@@ -762,6 +789,9 @@ pub enum ObservationKind {
     BodyLimit,
     /// A complete, definitive refusal of this signed attempt. No replay authority.
     Rejected(Rejection),
+    /// Invalidate the original creation before further reads (design §§3.2 and 10.3).
+    /// The observing attempt may be a later order read or CSR submission.
+    Quarantine(crate::ObservationId),
 }
 
 /// Bounded facts about one recorded dispatch. No response body or raw headers are exposed.

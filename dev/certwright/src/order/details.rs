@@ -1,0 +1,196 @@
+//! Complete order fields, kept separately from authority to use a live observation.
+
+use std::{collections::BTreeSet, time::SystemTime};
+
+use crate::{FailureKind, Limits, Purpose, RoutingPolicy, Target, protocol::valid_profile_name};
+
+use super::{BindingConflict, OrderIntent};
+
+/// Exact ACME order status (RFC 8555 §§7.1.3 and 7.1.6).
+#[derive(Clone, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum OrderStatus {
+    /// Some authorizations can still require action.
+    Pending,
+    /// The issuer invites a checked CSR submission.
+    Ready,
+    /// The issuer is processing the request. Read again under the caller's policy.
+    Processing,
+    /// Issued. A downloaded candidate still requires independent verification.
+    Valid,
+    /// Terminal failure.
+    Invalid,
+    /// Unrecognized status retained as untrusted text without a permitted transition.
+    Unknown(String),
+}
+
+redacted!(OrderStatus);
+
+impl OrderStatus {
+    pub(crate) fn observed(value: String) -> Self {
+        match value.as_str() {
+            "pending" => Self::Pending,
+            "ready" => Self::Ready,
+            "processing" => Self::Processing,
+            "valid" => Self::Valid,
+            "invalid" => Self::Invalid,
+            _ => Self::Unknown(value),
+        }
+    }
+
+    /// The exact spelling for a protected observation record.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ready => "ready",
+            Self::Processing => "processing",
+            Self::Valid => "valid",
+            Self::Invalid => "invalid",
+            Self::Unknown(value) => value,
+        }
+    }
+}
+
+/// Inert order fields from an authenticated observation or a protected record.
+/// A stored status alone never authorizes a request.
+#[derive(Clone, Eq, PartialEq)]
+pub struct OrderDetails {
+    pub(crate) status: OrderStatus,
+    pub(crate) expires: Option<SystemTime>,
+    pub(crate) not_before: Option<SystemTime>,
+    pub(crate) not_after: Option<SystemTime>,
+    pub(crate) profile: Option<String>,
+    pub(crate) finalize: Target,
+    pub(crate) authorizations: Vec<Target>,
+    pub(crate) certificate: Option<Target>,
+}
+
+redacted!(OrderDetails);
+
+impl OrderDetails {
+    /// The issuer's observation. Expiry and local policy apply separately.
+    #[must_use]
+    pub const fn status(&self) -> &OrderStatus {
+        &self.status
+    }
+
+    /// Order expiration, distinct from certificate validity.
+    #[must_use]
+    pub const fn expires(&self) -> Option<SystemTime> {
+        self.expires
+    }
+
+    /// Observed lower validity bound, when present.
+    #[must_use]
+    pub const fn not_before(&self) -> Option<SystemTime> {
+        self.not_before
+    }
+
+    /// Observed upper validity bound, when present.
+    #[must_use]
+    pub const fn not_after(&self) -> Option<SystemTime> {
+        self.not_after
+    }
+
+    /// Exact profile echo or issuer-selected default.
+    #[must_use]
+    pub fn selected_profile(&self) -> Option<&str> {
+        self.profile.as_deref()
+    }
+
+    /// The exact CSR submission URL. Never submit without current ready authority.
+    #[must_use]
+    pub const fn finalize(&self) -> &Target {
+        &self.finalize
+    }
+
+    /// Original URLs, with no assumed positional association to DNS identifiers.
+    #[must_use]
+    pub fn authorizations(&self) -> &[Target] {
+        &self.authorizations
+    }
+
+    /// Observed certificate URL, even when local progression is prohibited.
+    #[must_use]
+    pub const fn certificate(&self) -> Option<&Target> {
+        self.certificate.as_ref()
+    }
+
+    pub(crate) fn check(
+        &self,
+        intent: &OrderIntent,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+    ) -> Result<(), FailureKind> {
+        // RFC 8555 §7.1.3. Apply the same structural checks to wire and restored resources.
+        let status = self.status.as_str();
+        if status.is_empty()
+            || status.len() > 256
+            || status.chars().any(char::is_control)
+            || (matches!(self.status, OrderStatus::Pending | OrderStatus::Valid)
+                && self.expires.is_none())
+            || (self.status == OrderStatus::Valid && self.certificate.is_none())
+            || self
+                .not_before
+                .zip(self.not_after)
+                .is_some_and(|(start, end)| start >= end)
+            || self.authorizations.len() > limits.authorizations()
+            || self
+                .selected_profile()
+                .is_some_and(|v| !valid_profile_name(v, limits))
+        {
+            return Err(FailureKind::InvalidResponse);
+        }
+        if intent
+            .requested_profile()
+            .is_some_and(|name| self.selected_profile() != Some(name))
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        let allow = |purpose, target| {
+            routing
+                .authorize(purpose, target, limits)
+                .map_err(|_| FailureKind::PolicyDenied)
+        };
+        allow(Purpose::Finalize, &self.finalize)?;
+        let mut unique = BTreeSet::new();
+        for url in &self.authorizations {
+            if !unique.insert(url.as_str()) {
+                return Err(FailureKind::InvalidResponse);
+            }
+            allow(Purpose::ReadAuthorization, url)?;
+        }
+        if let Some(url) = self.certificate() {
+            allow(Purpose::Download, url)?;
+        }
+        Ok(())
+    }
+
+    // RFC 8555 §7.1.3 and design §§6.1 and 7.1. URL ordering is immaterial.
+    pub(crate) fn compare(&self, later: &Self) -> Result<(), BindingConflict> {
+        if self.finalize != later.finalize
+            || self.authorizations.len() != later.authorizations.len()
+            || self
+                .authorizations
+                .iter()
+                .any(|target| !later.authorizations.contains(target))
+            || self
+                .certificate
+                .as_ref()
+                .is_some_and(|saved| Some(saved) != later.certificate())
+            || self
+                .not_before
+                .is_some_and(|saved| Some(saved) != later.not_before)
+            || self
+                .not_after
+                .is_some_and(|saved| Some(saved) != later.not_after)
+        {
+            return Err(BindingConflict::Confirmed);
+        }
+        if self.profile != later.profile {
+            return Err(BindingConflict::Provisional);
+        }
+        Ok(())
+    }
+}

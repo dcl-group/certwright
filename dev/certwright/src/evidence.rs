@@ -145,6 +145,8 @@ pub struct AttemptSummary {
     pub finalize_retry: FinalizeRetry,
     /// An acknowledged transfer or closure. Absence after Reserve requires reconciliation.
     pub retry_handoff: Option<RetryHandoff>,
+    /// Resource-specific evidence for settlement and reconciliation, even when delivery stops.
+    pub issuance: crate::IssuanceEvidence,
     /// Verified operator request from this signed attempt, including an incomplete challenge.
     pub operator_action: Option<OperatorAction>,
     /// The observer acknowledged the accepted or refused head.
@@ -236,6 +238,7 @@ impl AttemptSummary {
             rejection: None,
             finalize_retry: FinalizeRetry::NoReservation,
             retry_handoff: None,
+            issuance: crate::IssuanceEvidence::default(),
             operator_action: None,
             headers_recorded: false,
             body_limit_recorded: false,

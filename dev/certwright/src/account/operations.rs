@@ -58,6 +58,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 payload: wire::LOOKUP,
             },
             target: identity.directory.data().new_account(),
+            issuance: None,
             account_guard: Some(&guard),
             consent: None,
             purpose: Purpose::NewAccount,
@@ -65,7 +66,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             body_limit: self.limits.body_bytes(),
         };
         match signed::execute(self, op, request, |reply| {
-            self.account_response(identity, &guard, Intent::Lookup, reply)
+            self.account_response(identity, &guard, Intent::Lookup, &reply)
         })
         .await
         {
@@ -133,6 +134,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 encode: &encode,
             },
             target: identity.directory.data().new_account(),
+            issuance: None,
             account_guard: Some(&guard),
             consent,
             purpose: Purpose::NewAccount,
@@ -140,7 +142,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             body_limit: self.limits.body_bytes(),
         };
         signed::execute(self, op, request, |reply| {
-            self.account_response(identity, &guard, Intent::Register, reply)
+            self.account_response(identity, &guard, Intent::Register, &reply)
         })
         .await
     }
@@ -171,7 +173,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 .identity
                 .account_request(reference, &guard, None, self.limits.body_bytes());
         signed::execute(self, op, request, |reply| {
-            self.account_response(account.identity, &guard, Intent::Read(reference), reply)
+            self.account_response(account.identity, &guard, Intent::Read(reference), &reply)
         })
         .await
     }
@@ -216,7 +218,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 account.identity,
                 &guard,
                 Intent::Update(reference, update.contacts()),
-                reply,
+                &reply,
             )
         })
         .await
@@ -304,6 +306,7 @@ impl<S, G> AccountIdentity<'_, S, G> {
                 payload: update.unwrap_or_default(),
             },
             consent: None,
+            issuance: None,
             account_guard: Some(guard),
             target: reference.url(),
             purpose,

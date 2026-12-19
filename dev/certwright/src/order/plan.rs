@@ -1,0 +1,211 @@
+//! Bind operation-specific inputs before allocating a signed attempt (design §§4.1 and 10.1).
+
+use std::{sync::Arc, time::SystemTime};
+
+use crate::{
+    Account, AccountReference, Certainty, CheckedCsr, Client, Clock, Crypto, DirectorySnapshot,
+    FailureKind, Observer, OperationContext, Outcome, Purpose, Registry, Signer, Target, Transport,
+    account::AccountGuard,
+    exchange::{
+        Decoded,
+        signed::{self, Access, Representation, Request},
+    },
+};
+
+use super::{Guard, OrderInput, OrderReference, ReadyOrder, same_account};
+
+/// Typed inputs for the issuance journal. Inspect these through [the plan](crate::Plan::issuance).
+/// They contain confidential coordinates. Persist only the fields needed for recovery.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum Issuance {
+    /// A separately approved creation. Keep the requested set and profile with the intent.
+    Create(OrderInput),
+    /// Reconcile this exact order. Check that the creation has not been quarantined.
+    ReadOrder(OrderReference),
+    /// Claim the order revision and check ownership through dispatch (design §7.4).
+    Finalize {
+        /// The observed order and its authoritative comparison coordinates.
+        order: ReadyOrder,
+        /// Original immutable DER, key and digest. Preserve under protected storage.
+        csr: Arc<CheckedCsr>,
+    },
+}
+
+redacted!(Issuance);
+
+impl Issuance {
+    pub(crate) fn purpose(&self) -> Purpose {
+        match self {
+            Self::Create(_) => Purpose::NewOrder,
+            Self::ReadOrder(_) => Purpose::ReadOrder,
+            Self::Finalize { .. } => Purpose::Finalize,
+        }
+    }
+
+    fn effect(&self) -> Certainty {
+        match self {
+            Self::Create(_) | Self::Finalize { .. } => Certainty::Unsent,
+            Self::ReadOrder(_) => Certainty::NotApplicable,
+        }
+    }
+
+    pub(crate) fn target<'a>(&'a self, directory: &'a DirectorySnapshot) -> &'a Target {
+        match self {
+            Self::Create(_) => directory.data().new_order(),
+            Self::ReadOrder(reference) => reference.url(),
+            Self::Finalize { order, .. } => order.observation().details().finalize(),
+        }
+    }
+
+    pub(crate) fn strict_directory(&self) -> bool {
+        matches!(self, Self::Create(input) if input.profile().is_some())
+    }
+}
+
+/// Shared context of the signed parent and its one-use nonce exchanges.
+pub(crate) struct IssuePlan {
+    pub(crate) action: Issuance,
+    pub(crate) account: AccountReference,
+    pub(crate) active: AccountGuard,
+    pub(crate) guard: Option<Guard>,
+    pub(crate) expires: Option<SystemTime>,
+}
+
+impl IssuePlan {
+    pub(crate) fn check(&self, now: SystemTime) -> Result<(), FailureKind> {
+        if self.expires.is_some_and(|end| now >= end) {
+            return Err(FailureKind::Deadline);
+        }
+        if self.guard.as_ref().is_some_and(|guard| !guard.live()) || !self.active.live() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
+    pub(crate) fn issue_plan<S: Signer, G: Registry>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        action: Issuance,
+    ) -> Result<Arc<IssuePlan>, FailureKind> {
+        self.check_context(op)?;
+        if !self.observer.supports_issuance() {
+            return Err(FailureKind::Unsupported);
+        }
+        let active = self.confirmed_guard(op, account)?;
+        let parent = account.state.as_unconfirmed().reference();
+        let directory = account.identity.directory;
+        let (guard, expires) = match &action {
+            Issuance::Create(input) => {
+                if input.names().len() > self.limits.identifiers() {
+                    return Err(FailureKind::InvalidInput);
+                }
+                if let Some(selected) = input.profile() {
+                    selected.check(directory, &self.limits)?;
+                }
+                (None, None)
+            }
+            Issuance::ReadOrder(reference) => {
+                self.check_order(parent, reference)?;
+                (Some(self.orders.begin(reference, &active)?), None)
+            }
+            Issuance::Finalize { order, csr } => {
+                let observation = order.observation();
+                self.check_order(parent, observation.reference())?;
+                self.orders.current(&order.0.guard)?;
+                if csr.names() != observation.reference().intent().names() {
+                    return Err(FailureKind::InvalidInput);
+                }
+                if csr.fingerprint() == parent.claim().fingerprint() {
+                    return Err(FailureKind::KeyConflict);
+                }
+                (Some(order.0.guard.clone()), observation.details().expires())
+            }
+        };
+        self.routing
+            .authorize(action.purpose(), action.target(directory), &self.limits)
+            .map_err(|_| FailureKind::PolicyDenied)?;
+        let plan = Arc::new(IssuePlan {
+            action,
+            account: parent.clone(),
+            active,
+            guard,
+            expires,
+        });
+        plan.check(self.time.clock().utc())?;
+        Ok(plan)
+    }
+
+    pub(super) fn check_order(
+        &self,
+        parent: &AccountReference,
+        reference: &OrderReference,
+    ) -> Result<(), FailureKind> {
+        let intent = reference.intent();
+        if intent.creation().journal() != self.observer.namespace()
+            || !same_account(parent, intent.account())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        OrderReference::from_trusted(intent.clone(), reference.url(), &self.routing, &self.limits)?;
+        if let Some(details) = reference.details() {
+            details.check(intent, &self.routing, &self.limits)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn issue<S: Signer, G: Registry, R: Send>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        plan: &Arc<IssuePlan>,
+        payload: &[u8],
+        decode: impl Fn(Representation<'_>) -> Result<Decoded<R>, FailureKind> + Sync,
+    ) -> Outcome<R> {
+        let identity = account.identity;
+        let action = &plan.action;
+        let request = Request {
+            directory: identity.directory,
+            signer: identity.signer,
+            registry: identity.registry,
+            claim: identity.claim,
+            access: Access::Account {
+                kid: plan.account.url(),
+                payload,
+            },
+            target: action.target(identity.directory),
+            account_guard: Some(&plan.active),
+            consent: None,
+            issuance: Some(Arc::clone(plan)),
+            purpose: action.purpose(),
+            effect: action.effect(),
+            body_limit: self.limits.body_bytes(),
+        };
+        // Cap the whole operation, including nonce acquisition. Sample monotonic time
+        // before UTC so time spent inside the clock callback cannot extend the grant.
+        let bounded;
+        let op = if let Some(end) = plan.expires {
+            let time = &self.time;
+            let tick = time.clock().now();
+            let remaining = end
+                .duration_since(time.clock().utc())
+                .map_err(|_| op.local_failure(FailureKind::Deadline, request.effect))?;
+            bounded = OperationContext {
+                scope: op.scope,
+                operation: op.operation,
+                correlation: op.correlation,
+                deadline: op.deadline.capped_at(tick.saturating_add(remaining)),
+                cancellation: op.cancellation,
+                attempt_limit: op.attempt_limit,
+                commit_timeout: op.commit_timeout,
+            };
+            &bounded
+        } else {
+            op
+        };
+        signed::execute(self, op, request, decode).await
+    }
+}

@@ -45,9 +45,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         identity: &AccountIdentity<'_, S, G>,
         guard: &AccountGuard,
         intent: Intent<'_>,
-        reply: Representation<'_>,
+        reply: &Representation<'_>,
     ) -> Result<Decoded<AccountSnapshot>, FailureKind> {
-        let url = self.account_location(identity, intent, &reply)?;
+        let url = self.account_location(identity, intent, reply)?;
         let document = wire::decode(reply.body, reply.expected_eab, &self.limits)?;
         let status = AccountStatus::observed(document.status);
         self.accounts.observe(identity.claim, guard, url, &status)?;

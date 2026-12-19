@@ -122,6 +122,7 @@ impl Observer for Journal {
             ObservationKind::Headers | ObservationKind::FramingRefused => Mark::Head,
             ObservationKind::Rejected(_) => Mark::Reject,
             ObservationKind::BodyLimit => return Ok(()),
+            ObservationKind::Quarantine(_) => return Err(crate::AdapterError::PolicyDenied),
         };
         self.0.note(mark)?;
         if self.0.pause_signed_observation == Some(mark)

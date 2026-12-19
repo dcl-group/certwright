@@ -17,8 +17,10 @@ use super::{Attempt, Decoded, Exchange, Permit};
 
 // These references exist only for validation of the current POST. In particular the
 // original EAB stays inside wiping storage, even if the request has to be signed again.
-#[derive(Clone, Copy)]
 pub(crate) struct Representation<'a> {
+    pub(crate) operation: crate::OperationId,
+    pub(crate) id: crate::ObservationId,
+    pub(crate) facts: &'a mut crate::IssuanceEvidence,
     pub(crate) head: &'a ReceiptMetadata,
     pub(crate) body: &'a [u8],
     pub(crate) original: Option<&'a Target>,
@@ -58,6 +60,7 @@ pub(crate) struct Request<'a, S, G> {
     pub(crate) access: Access<'a>,
     pub(crate) consent: Option<&'a TermsConsent>,
     pub(crate) account_guard: Option<&'a AccountGuard>,
+    pub(crate) issuance: Option<std::sync::Arc<crate::order::IssuePlan>>,
     pub(crate) target: &'a Target,
     pub(crate) purpose: Purpose,
     pub(crate) effect: Certainty,
@@ -124,6 +127,23 @@ pub(crate) async fn execute<
     }
     if result.is_err() && flow.request.purpose == Purpose::NewAccount {
         history.retain_account_location(flow.request.claim);
+    }
+    if result.is_err()
+        && flow.request.purpose == Purpose::NewOrder
+        && let Some(issue) = &flow.request.issuance
+        && let Some(row) = history.evidence.decisive_attempt()
+        && row.purpose == Purpose::NewOrder
+        && row.parent.is_none()
+        && history.evidence.binding_conflict != Some(crate::BindingConflict::Confirmed)
+        && let Some(crate::Receipt::Headers(head)) = &row.metadata
+    {
+        history.evidence.provisional_order = issue.created_location(
+            op.operation,
+            crate::ObservationId::new(flow.journal, row.id),
+            head,
+            &client.routing,
+            &client.limits,
+        );
     }
     history.finish(op, result)
 }
@@ -283,8 +303,14 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 permit,
                 attempt,
                 &payload,
-                |head, body| {
+                |head, body, facts| {
                     decode(Representation {
+                        id: crate::ObservationId::new(
+                            exchange.plan.journal(),
+                            exchange.plan.attempt(),
+                        ),
+                        operation: exchange.plan.operation(),
+                        facts,
                         head,
                         body,
                         original: state.original.as_ref(),

@@ -1,0 +1,178 @@
+//! Compare complete identities independently from optional echo failures and effect certainty.
+
+use std::sync::Arc;
+
+use crate::{
+    Client, Clock, Crypto, FailureKind, Observer, OperationId, ReceiptMetadata, Transport,
+    exchange::{Decoded, signed::Representation},
+};
+
+use super::{
+    BindingConflict, Issuance, IssuePlan, ObservationId, OrderDetails, OrderIntent,
+    OrderObservation, OrderOrigin, OrderReference, OrderSnapshot, OrderStatus, book::Change,
+    state::OrderView, wire,
+};
+
+/// Additional facts about a resource response. Never use these as an admission or approval.
+#[derive(Clone, Default)]
+pub struct IssuanceEvidence {
+    pub(crate) conflict: Option<BindingConflict>,
+    pub(crate) creation: Option<ObservationId>,
+    pub(crate) order: Option<Arc<OrderObservation>>,
+}
+
+redacted!(IssuanceEvidence);
+
+impl IssuanceEvidence {
+    /// A disagreement observed on this attempt, independent of settlement errors.
+    #[must_use]
+    pub const fn binding_conflict(&self) -> Option<BindingConflict> {
+        self.conflict
+    }
+
+    /// Original creation for an order observation, including one made by a different attempt.
+    #[must_use]
+    pub const fn creation(&self) -> Option<ObservationId> {
+        self.creation
+    }
+
+    /// Checked response data for the current snapshot transaction, without live authority.
+    #[must_use]
+    pub fn order(&self) -> Option<&OrderObservation> {
+        self.order.as_deref()
+    }
+}
+
+impl IssuePlan {
+    pub(crate) fn created_location(
+        &self,
+        operation: OperationId,
+        id: ObservationId,
+        head: &ReceiptMetadata,
+        routing: &crate::RoutingPolicy,
+        limits: &crate::Limits,
+    ) -> Option<OrderReference> {
+        // RFC 8555 §7.4. No other status, purpose or reply can yield a provisional URL.
+        let Issuance::Create(input) = &self.action else {
+            return None;
+        };
+        if head.status() != 201 || head.scope() != self.account.scope() {
+            return None;
+        }
+        let intent = OrderIntent::from_trusted(
+            &self.account,
+            operation,
+            id,
+            input.names().clone(),
+            input.profile().map(crate::ProfileSelection::name),
+            limits,
+        )
+        .ok()?;
+        OrderReference::from_trusted(intent, head.info().location_target()?, routing, limits).ok()
+    }
+}
+
+impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
+    pub(super) fn order_response(
+        &self,
+        plan: &IssuePlan,
+        reply: Representation<'_>,
+    ) -> Result<Decoded<OrderSnapshot>, FailureKind> {
+        let (origin, prior) = match &plan.action {
+            Issuance::Create(_) if reply.head.status() == 201 => (OrderOrigin::Created, None),
+            Issuance::ReadOrder(reference) if reply.head.status() == 200 => {
+                (OrderOrigin::Read, Some(reference))
+            }
+            Issuance::Finalize { order, .. } if reply.head.status() == 200 => (
+                OrderOrigin::Finalized,
+                Some(order.observation().reference()),
+            ),
+            _ => return Err(FailureKind::InvalidResponse),
+        };
+        let observed = reply.id;
+        let creation = prior.map_or(observed, |reference| reference.intent().creation());
+        let facts = reply.facts;
+        facts.creation = Some(creation);
+        let doc = wire::decode(reply.body, &self.limits)?;
+        let names = match &plan.action {
+            Issuance::Create(input) => input.names(),
+            _ => prior.ok_or(FailureKind::BindingMismatch)?.intent().names(),
+        };
+        let refuse = |facts: &mut IssuanceEvidence, conflict| {
+            facts.conflict = Some(conflict);
+            self.orders
+                .withdraw(creation, conflict)
+                .err()
+                .unwrap_or(FailureKind::BindingMismatch)
+        };
+        // A complete mismatch takes precedence over a missing echo or Location. The
+        // original reference must remain quarantined even if committing that fact fails.
+        if &doc.identifiers != names
+            || prior
+                .zip(reply.head.info().location_target())
+                .is_some_and(|(known, url)| known.url() != url)
+        {
+            return Err(refuse(facts, BindingConflict::Confirmed));
+        }
+        let known = match prior {
+            Some(reference) => reference.clone(),
+            None => plan
+                .created_location(
+                    reply.operation,
+                    observed,
+                    reply.head,
+                    &self.routing,
+                    &self.limits,
+                )
+                .ok_or(FailureKind::InvalidResponse)?,
+        };
+        let details = OrderDetails {
+            status: OrderStatus::observed(doc.status),
+            expires: doc.expires,
+            not_before: doc.not_before,
+            not_after: doc.not_after,
+            profile: doc.profile,
+            finalize: doc.finalize,
+            authorizations: doc.authorizations,
+            certificate: doc.certificate,
+        };
+        // A classic order never requests a replacement. An unsolicited echo cannot
+        // establish predecessor authority (RFC 9773 §5 and design §9.2).
+        // A missing echo or a newly forbidden routing target must not conceal a
+        // complete, contradictory immutable binding (design §§7.1 and 10.3).
+        if let Some(saved) = known.details()
+            && let Err(conflict) = saved.compare(&details)
+        {
+            return Err(refuse(facts, conflict));
+        }
+        if doc.replaces.is_some() {
+            return Err(refuse(facts, BindingConflict::Provisional));
+        }
+        if let Err(kind) = details.check(known.intent(), &self.routing, &self.limits) {
+            return Err(if kind == FailureKind::BindingMismatch {
+                refuse(facts, BindingConflict::Provisional)
+            } else {
+                kind
+            });
+        }
+        let details = Arc::new(details);
+        let (revision, guard) = self
+            .orders
+            .publish(&known, plan.guard.as_ref(), &plan.active, &details)
+            .map_err(|change| match change {
+                Change::Conflict(conflict) => refuse(facts, conflict),
+                Change::Local(error) => error,
+            })?;
+        let observation = Arc::new(OrderObservation {
+            reference: known.bound(Arc::clone(&details)),
+            observed_by: observed,
+            observed_at: reply.head.observed_at(),
+            revision,
+            details,
+            origin,
+        });
+        facts.order = Some(Arc::clone(&observation));
+        let view = OrderView { observation, guard };
+        Ok(Decoded::confirmed(OrderSnapshot::observed(view, doc.error)))
+    }
+}

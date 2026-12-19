@@ -38,6 +38,7 @@ impl ObservationId {
 
 /// A proposed new order for a validated DNS set (RFC 8555 §7.4).
 /// The caller approves each new intent and supplies a fresh operation ID.
+#[derive(Clone)]
 pub struct OrderInput {
     names: DnsNames,
     profile: Option<ProfileSelection>,
@@ -164,6 +165,7 @@ impl OrderIntent {
 pub struct OrderReference {
     intent: OrderIntent,
     url: Target,
+    details: Option<Arc<super::OrderDetails>>,
 }
 
 redacted!(OrderReference);
@@ -208,7 +210,19 @@ impl OrderReference {
         Ok(Self {
             intent,
             url: url.clone(),
+            details: None,
         })
+    }
+
+    /// Previous fields to compare at the next read. Absent for a provisional Location.
+    #[must_use]
+    pub fn details(&self) -> Option<&super::OrderDetails> {
+        self.details.as_deref()
+    }
+
+    pub(crate) fn bound(mut self, details: impl Into<Arc<super::OrderDetails>>) -> Self {
+        self.details = Some(details.into());
+        self
     }
 
     /// The authenticated comparison coordinates.

@@ -11,7 +11,24 @@ macro_rules! redacted {
     };
 }
 
+mod book;
+mod details;
+mod operations;
+mod plan;
 mod reference;
+mod response;
+mod state;
+pub(crate) mod wire;
+
+pub(crate) use book::{Guard, OrderBook, same_account};
+pub use plan::Issuance;
+pub(crate) use plan::IssuePlan;
+pub use response::IssuanceEvidence;
+pub use state::{
+    AuthorizationRef, CertificateRef, OrderObservation, OrderOrigin, OrderSnapshot, ReadyOrder,
+};
+
+pub use details::{OrderDetails, OrderStatus};
 
 pub use reference::{
     BindingConflict, CreationAction, ObservationId, OrderInput, OrderIntent, OrderReference,

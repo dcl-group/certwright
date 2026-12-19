@@ -176,13 +176,19 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         client.time.check(&op.deadline, op.cancellation)?;
         let directory = if let Some(selected) = &conditions.directory {
             let current = client.current_for(selected)?;
-            let strict = conditions.registration || conditions.nonce_for_registration;
+            let strict = conditions.registration
+                || conditions.nonce_for_registration
+                || conditions
+                    .issuance
+                    .as_ref()
+                    .is_some_and(|p| p.action.strict_directory());
             if strict && (!current.same_observation(selected) || !current.guard(true).live()) {
                 return Err(FailureKind::BindingMismatch);
             }
             let mut guard = selected.guard(strict);
             guard.account = conditions.account_guard.take();
             guard.mutation = conditions.mutation_guard.take();
+            guard.order = conditions.issuance.as_ref().and_then(|p| p.guard.clone());
             if !guard.live() {
                 return Err(FailureKind::BindingMismatch);
             }
@@ -244,6 +250,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             claim: conditions.claim,
             account_url: conditions.account_url,
             consent: conditions.consent,
+            issuance: conditions.issuance,
             external: conditions.external,
             operation: op.operation,
             scope: op.scope.clone(),
@@ -440,7 +447,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             permit,
             attempt,
             payload,
-            |head, bytes| decode(head, bytes).map(Decoded::confirmed),
+            |head, bytes, _| decode(head, bytes).map(Decoded::confirmed),
             None,
         )
         .await
@@ -454,7 +461,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         permit: Permit<'_>,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
+        decode: impl FnOnce(
+            &ReceiptMetadata,
+            &[u8],
+            &mut crate::IssuanceEvidence,
+        ) -> Result<Decoded<R>, FailureKind>
+        + Send,
         retry: Option<&mut Session<'_>>,
     ) -> Result<R, FailureKind> {
         // Drop this marker before the slot. A woken waiter must already see any abandoned
@@ -491,7 +503,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
+        decode: impl FnOnce(
+            &ReceiptMetadata,
+            &[u8],
+            &mut crate::IssuanceEvidence,
+        ) -> Result<Decoded<R>, FailureKind>
+        + Send,
     ) -> Result<R, FailureKind> {
         self.check()?;
         let client = self.client;
@@ -516,7 +533,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
+        decode: impl FnOnce(
+            &ReceiptMetadata,
+            &[u8],
+            &mut crate::IssuanceEvidence,
+        ) -> Result<Decoded<R>, FailureKind>
+        + Send,
     ) -> Result<R, FailureKind> {
         let client = self.client;
         let spec = RequestSpec {
@@ -612,7 +634,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt: &mut Attempt,
         stream: Option<(T::Body, Option<BodyLimits>)>,
         at: Duration,
-        decode: impl FnOnce(&ReceiptMetadata, &[u8]) -> Result<Decoded<R>, FailureKind> + Send,
+        decode: impl FnOnce(
+            &ReceiptMetadata,
+            &[u8],
+            &mut crate::IssuanceEvidence,
+        ) -> Result<Decoded<R>, FailureKind>
+        + Send,
     ) -> Result<R, FailureKind> {
         let Some(Receipt::Headers(head)) = attempt.summary.metadata.as_ref() else {
             return Err(FailureKind::InvalidResponse);
@@ -635,7 +662,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 if method == Method::Get && attempt.nonce.is_none() {
                     return Err(FailureKind::InvalidResponse);
                 }
-                let value = decode(head, &[])?.value;
+                let value = decode(head, &[], &mut attempt.summary.issuance)?.value;
                 attempt.summary.body_bytes = Some(0);
                 attempt.summary.stage = Stage::Validated;
                 return Ok(value);
@@ -673,7 +700,24 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt.summary.stage = Stage::BodyComplete;
         attempt.summary.body_bytes = Some(bytes.len());
         if status < 400 {
-            let decoded = decode(head, &bytes)?;
+            let decoded = decode(head, &bytes, &mut attempt.summary.issuance);
+            if attempt.summary.issuance.binding_conflict()
+                == Some(crate::BindingConflict::Confirmed)
+            {
+                let source = attempt
+                    .summary
+                    .issuance
+                    .creation()
+                    .ok_or(FailureKind::Observer)?;
+                let receipt = attempt
+                    .summary
+                    .metadata
+                    .as_ref()
+                    .ok_or(FailureKind::Observer)?;
+                self.observe(ObservationKind::Quarantine(source), receipt, at)
+                    .await?;
+            }
+            let decoded = decoded?;
             attempt.summary.stage = Stage::Validated;
             if decoded.confirms_effect && attempt.summary.effect == Certainty::Unknown {
                 attempt.summary.effect = Certainty::Confirmed;

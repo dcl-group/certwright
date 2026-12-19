@@ -23,6 +23,14 @@ pub struct Deadline {
 }
 
 impl Deadline {
+    // Never extend a caller's deadline to fit a resource's remaining wall-clock lifetime.
+    pub(crate) fn capped_at(&self, at: Duration) -> Self {
+        Self {
+            domain: Arc::clone(&self.domain),
+            at: self.at.min(at),
+        }
+    }
+
     /// Compare a previously validated sample in this domain without calling the host.
     pub(crate) fn reached(&self, now: Duration) -> bool {
         now >= self.at

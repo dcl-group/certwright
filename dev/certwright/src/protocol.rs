@@ -25,6 +25,8 @@ mod link;
 mod problem;
 mod retry;
 mod syntax;
+mod timestamp;
+pub(crate) use timestamp::timestamp;
 
 pub use directory::{DirectoryData, Profile};
 pub use fields::{ContentCoding, LocationStatus, MediaType, ResponseInfo};
