@@ -203,7 +203,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             observed_at: reply.head.observed_at(),
         };
         let journal = reply.facts;
-        journal.page = Some(page.clone());
+        journal.page = Some(Arc::new(page.clone()));
         Ok(Decoded::confirmed(page))
     }
 
@@ -264,7 +264,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 error: error.map(Arc::new),
             };
             let journal = reply.facts;
-            journal.candidate = Some(evidence.clone());
+            journal.candidate = Some(Arc::new(evidence.clone()));
             Ok(Decoded::confirmed(evidence))
         })
         .await

@@ -21,8 +21,8 @@ pub struct IssuanceEvidence {
     pub(crate) authorization: Option<Arc<crate::AuthorizationObservation>>,
     pub(crate) challenge: Option<Arc<crate::ChallengeObservation>>,
     pub(crate) primary: Option<crate::Primary>,
-    pub(crate) page: Option<crate::OrderPage>,
-    pub(crate) candidate: Option<crate::CandidateEvidence>,
+    pub(crate) page: Option<Arc<crate::OrderPage>>,
+    pub(crate) candidate: Option<Arc<crate::CandidateEvidence>>,
 }
 
 redacted!(IssuanceEvidence);
@@ -30,14 +30,14 @@ redacted!(IssuanceEvidence);
 impl IssuanceEvidence {
     /// Complete page to commit together with all distinct candidate charges.
     #[must_use]
-    pub const fn page(&self) -> Option<&crate::OrderPage> {
-        self.page.as_ref()
+    pub fn page(&self) -> Option<&crate::OrderPage> {
+        self.page.as_deref()
     }
 
     /// Read-only listed order evidence. This never updates the original order record.
     #[must_use]
-    pub const fn candidate(&self) -> Option<&crate::CandidateEvidence> {
-        self.candidate.as_ref()
+    pub fn candidate(&self) -> Option<&crate::CandidateEvidence> {
+        self.candidate.as_deref()
     }
 
     /// A complete unverified primary. Commit its protected artifact and the reverse
