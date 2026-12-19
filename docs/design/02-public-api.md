@@ -40,9 +40,10 @@ mismatch before key access, admission or network use. Changing roots, provider, 
 generation requires a new client and explicit restoration. Fence earlier generations in the observer
 before enabling new work.
 
-The caller assigns a unique 16-byte ID to each intent. All four ID types reserve the all-zero value
-as a local sentinel. Never use a default or recycled ID. Supply an `OperationContext` on every ACME
-operation with that ID, scope, correlation token, a
+The caller assigns a unique 16-byte ID to each intent. The seven local identities for provider,
+operation, journal, attempt, registry, account and pin have separate types. Each reserves the
+all-zero value as a local sentinel. Never use a default or recycled ID. Supply an `OperationContext`
+on every ACME operation with that ID, scope, correlation token, a
 [client-issued deadline](#25-time-cancellation-and-adapter-coordination), cancellation signal,
 finite commit timeout and attempt limit. The observer assigns an
 [attempt ID](10-recovery.md#101-durable-records) per planned exchange before admission, including

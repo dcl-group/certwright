@@ -4,8 +4,8 @@
 use std::{error::Error, time::Duration};
 
 use certwright::{
-    AttemptId, CorrelationToken, Deferral, FailureKind, JournalId, Limits, LimitsError,
-    OperationId, ProviderId,
+    AccountId, AttemptId, CorrelationToken, Deferral, FailureKind, JournalId, Limits, LimitsError,
+    OperationId, PinId, ProviderId, RegistryId, Stage,
 };
 
 const MARKER: &[u8; 16] = b"opaque-marker-42";
@@ -39,6 +39,9 @@ fn local_ids_are_checked_separate_and_redacted() {
     check!(OperationId);
     check!(AttemptId);
     check!(JournalId);
+    check!(RegistryId);
+    check!(AccountId);
+    check!(PinId);
 
     let attempt = AttemptId::new([1; 16]).unwrap();
     let left = JournalId::new([2; 16]).unwrap();
@@ -123,7 +126,7 @@ fn timeout_and_concurrency_policy_are_explicit() {
 
 #[test]
 fn every_active_ceiling_can_only_decrease() {
-    // Independent cap values from the phase 2 subset of design §4.3.
+    // Independent cap values from design §4.3.
     macro_rules! ceiling {
         ($read:ident, $set:ident, $maximum:literal) => {{
             let maximum: usize = $maximum;
@@ -146,6 +149,13 @@ fn every_active_ceiling_can_only_decrease() {
     ceiling!(url_bytes, with_url_bytes, 8_192);
     ceiling!(request_body_bytes, with_request_body_bytes, 1_048_576);
     ceiling!(body_bytes, with_body_bytes, 1_048_576);
+    ceiling!(csr_bytes, with_csr_bytes, 524_288);
+    ceiling!(identifiers, with_identifiers, 128);
+    ceiling!(eab_id_bytes, with_eab_id_bytes, 1_024);
+    ceiling!(nonce_bytes, with_nonce_bytes, 512);
+    ceiling!(partition_nonces, with_partition_nonces, 8);
+    ceiling!(cached_nonces, with_cached_nonces, 64);
+    ceiling!(nonce_error_bytes, with_nonce_error_bytes, 65_536);
     ceiling!(header_bytes, with_header_bytes, 65_536);
     ceiling!(links, with_links, 32);
     ceiling!(addresses, with_addresses, 32);
@@ -204,4 +214,51 @@ fn cumulative_plaintext_and_tls_credit_respect_the_grant() {
     assert_eq!(small.plaintext_bytes(Some(3)), Ok(65_546));
     assert_eq!(small.tls_bytes(Some(5)), Ok(393_240));
     assert_eq!(small.tls_bytes(Some(6)), Err(LimitsError::BodyGrant));
+}
+
+#[test]
+fn nonce_age_is_a_positive_nonrenewable_ceiling() {
+    // The local five-minute residence limit is independent of any CA expiration.
+    let five = Duration::from_secs(300);
+    assert_eq!(limits().nonce_lifetime(), five);
+    let same = limits().with_nonce_lifetime(five).unwrap();
+    let reduced = same.with_nonce_lifetime(TICK).unwrap();
+    assert_eq!(reduced.nonce_lifetime(), TICK);
+    assert_eq!(
+        reduced.with_nonce_lifetime(SECOND),
+        Err(LimitsError::Ceiling)
+    );
+    for invalid in [
+        Duration::ZERO,
+        five.checked_add(TICK).unwrap(),
+        Duration::MAX,
+    ] {
+        assert_eq!(
+            limits().with_nonce_lifetime(invalid),
+            Err(LimitsError::Ceiling)
+        );
+    }
+}
+
+#[test]
+fn signed_work_is_distinct_from_dispatch_and_from_store_failure() {
+    // Design §3.2. A checked signature only establishes that signing succeeded.
+    assert_ne!(Stage::Signed, Stage::Dispatched);
+    let errors = [
+        FailureKind::KeyConflict,
+        FailureKind::Registry,
+        FailureKind::Signer,
+        FailureKind::Crypto,
+    ];
+    for kind in errors {
+        check_error(&kind);
+        assert!(kind.to_string().len() <= 64);
+        assert_eq!(
+            errors
+                .iter()
+                .filter(|other| other.to_string() == kind.to_string())
+                .count(),
+            1
+        );
+    }
 }

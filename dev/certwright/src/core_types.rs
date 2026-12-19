@@ -61,6 +61,20 @@ identifier!(
     "One allocation within a journal. Pair with [`JournalId`] across stores."
 );
 
+// Design §5.5. The registry, account and temporary pin have different lifetimes.
+identifier!(
+    RegistryId,
+    "Stable namespace of a key inventory shared by its authorized journals."
+);
+identifier!(
+    AccountId,
+    "Local account identity retained across registration attempts and recovery."
+);
+identifier!(
+    PinId,
+    "Registry-issued witness identity for a single attempt and key-purpose binding."
+);
+
 /// A reserved local identifier was supplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -169,6 +183,8 @@ pub enum Stage {
     Allocated,
     /// The observer granted a single-use permit.
     Admitted,
+    /// The signer returned a verified signature. The permit still needs to be consumed.
+    Signed,
     /// The observer recorded dispatch and charged the attempt.
     Dispatched,
     /// Transport handoff allowed a request write.
@@ -213,6 +229,14 @@ pub enum FailureKind {
     PermitExpired,
     /// A required budget was exhausted.
     BudgetExhausted,
+    /// The requested use conflicts with the authoritative key inventory.
+    KeyConflict,
+    /// The key inventory or a reservation proof could not be verified.
+    Registry,
+    /// The account signer refused the operation or failed its identity check.
+    Signer,
+    /// The cryptography adapter could not complete or verify the operation.
+    Crypto,
     /// Cooperative cancellation was observed.
     Cancelled,
     /// A deadline elapsed.
@@ -242,6 +266,10 @@ impl fmt::Display for FailureKind {
             Self::Deferred(_) => "ACME operation deferred",
             Self::PermitExpired => "ACME dispatch permit expired",
             Self::BudgetExhausted => "ACME operation budget exhausted",
+            Self::KeyConflict => "ACME key role conflict",
+            Self::Registry => "ACME key inventory check failed",
+            Self::Signer => "ACME signer failed",
+            Self::Crypto => "ACME cryptographic operation failed",
             Self::Cancelled => "ACME operation canceled",
             Self::Deadline => "ACME operation deadline exceeded",
             Self::Transport => "ACME transport failed",
@@ -310,6 +338,7 @@ macro_rules! define_limits {
             connect_timeout: Duration,
             exchange_timeout: Duration,
             concurrency: usize,
+            nonce_lifetime: Duration,
             $($name: usize,)+
         }
 
@@ -334,6 +363,8 @@ macro_rules! define_limits {
                     connect_timeout,
                     exchange_timeout,
                     concurrency: 4,
+                    // Design §§4.3 and 5.2. A local age limit is independent of the CA.
+                    nonce_lifetime: Duration::from_secs(300),
                     $($name: $max,)+
                 })
             }
@@ -368,6 +399,13 @@ define_limits! {
     url_bytes, with_url_bytes, 8_192, "Bytes in other URLs, including resolved references.";
     request_body_bytes, with_request_body_bytes, 1_048_576, "Serialized request body bytes.";
     body_bytes, with_body_bytes, 1_048_576, "Decoded bytes in other response bodies.";
+    csr_bytes, with_csr_bytes, 524_288, "Bytes of original PKCS #10 DER.";
+    identifiers, with_identifiers, 128, "DNS identifiers in a single requested set.";
+    eab_id_bytes, with_eab_id_bytes, 1_024, "Decoded ASCII bytes in an external key identifier.";
+    nonce_bytes, with_nonce_bytes, 512, "Bytes in a Replay-Nonce after HTTP whitespace removal.";
+    partition_nonces, with_partition_nonces, 8, "Cached nonces in a single account partition.";
+    cached_nonces, with_cached_nonces, 64, "Cached nonces across this client.";
+    nonce_error_bytes, with_nonce_error_bytes, 65_536, "Decoded error body bytes on GET newNonce.";
     header_bytes, with_header_bytes, 65_536, "Aggregate bytes across all response heads.";
     links, with_links, 32, "Link values per response.";
     addresses, with_addresses, 32, "Combined address candidates in one resolution.";
@@ -402,6 +440,25 @@ impl Limits {
     #[must_use]
     pub const fn exchange_timeout(&self) -> Duration {
         self.exchange_timeout
+    }
+
+    /// Maximum age of a cached nonce from its original receipt (design §5.2).
+    #[must_use]
+    pub const fn nonce_lifetime(&self) -> Duration {
+        self.nonce_lifetime
+    }
+
+    /// Lowers the local five-minute residence limit for unused nonces.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LimitsError::Ceiling`] on zero or an increase.
+    pub fn with_nonce_lifetime(mut self, age: Duration) -> Result<Self, LimitsError> {
+        if age.is_zero() || age > self.nonce_lifetime {
+            return Err(LimitsError::Ceiling);
+        }
+        self.nonce_lifetime = age;
+        Ok(self)
     }
 
     /// Number of exchange slots shared by one client.

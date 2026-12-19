@@ -106,3 +106,5 @@
   HEAD, bodyless replies, delay retention and resource index diagnostics.
 - Expanded the isolated fuzz checks with independent calendar arithmetic, relative URL spelling,
   scope and size checks, directory metadata and problem identifiers.
+- Added distinct registry, account and pin IDs, signing failure categories and lowerable limits for
+  PKCS #10, DNS names, external key IDs and nonce handling.
