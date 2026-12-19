@@ -215,6 +215,70 @@ fn an_omitted_clear_echo_is_not_an_empty_array_and_bad_contact_data_is_a_failure
     }
 }
 
+// RFC 8555 §7.3.2 and design §6.2. A nonempty echo contradicts an explicit clear.
+// Keep that observation and require a separately admitted read for reconciliation.
+#[test]
+fn a_nonempty_echo_after_clear_never_confirms_or_replays_the_change() {
+    both(6, &[3, 5], |p| {
+        let directory = p.discover("");
+        let original = p.create(&directory);
+        let identity = p.identity(&directory);
+        let account = Account::new(&identity, original.usable().unwrap());
+        let reply = format!(r#"{{"status":"valid","contact":["{SECOND}","{SECOND}"]}}"#);
+        p.nonce("Ag");
+        p.queue(
+            p.kid("Ag", CLEAR, &Reply::json(200, &reply).nonce("Aw"))
+                .effect(),
+        );
+        let changed = p
+            .run(p.client.update_contacts(
+                &p.op(),
+                &account,
+                ContactUpdate::clear(p.client.scope()),
+            ))
+            .unwrap();
+        let row = post(
+            &changed.evidence,
+            Purpose::UpdateContacts,
+            200,
+            Certainty::Unknown,
+        );
+        assert_eq!(
+            changed.value.origin(),
+            AccountOrigin::UpdateUnconfirmed(ContactDiscrepancy::Different)
+        );
+        assert!(
+            changed
+                .value
+                .contacts()
+                .unwrap()
+                .as_slice()
+                .eq(&[SECOND, SECOND])
+        );
+
+        p.queue(p.kid(
+            "Aw",
+            "",
+            &Reply::json(200, r#"{"status":"valid","contact":[]}"#),
+        ));
+        let read = p
+            .run(
+                p.client
+                    .read_account(&p.op(), &Account::new(&identity, changed.value.reference())),
+            )
+            .unwrap();
+        post(
+            &read.evidence,
+            Purpose::ReadAccount,
+            200,
+            Certainty::NotApplicable,
+        );
+        assert_ne!(changed.evidence.operation, read.evidence.operation);
+        assert_eq!(read.value.contacts().unwrap().as_slice().len(), 0);
+        assert_eq!(row.effect, Certainty::Unknown);
+    });
+}
+
 #[test]
 fn the_active_contact_limits_apply_before_the_nonce_and_again_on_receipt() {
     // Design §4.3. The caller can construct a list under wider limits than the live client's.

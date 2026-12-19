@@ -40,7 +40,10 @@ enum Echo {
     Exact,
     Missing,
     Changed,
+    Protected,
+    Payload,
     Extra,
+    Duplicate,
 }
 
 fn submit(
@@ -74,16 +77,29 @@ fn submit(
     } else {
         tag
     };
-    let extra = if matches!(echo, Echo::Extra) {
-        r#","header":{}"#
+    // RFC 7515 §§2 and 5.1. Equivalent decoded JSON cannot replace a signed segment.
+    // Append one space inside just one of the two encoded JSON documents. Keep the
+    // original MAC and independently checked request unchanged.
+    let protected_echo = if matches!(echo, Echo::Protected) {
+        encoded(format!("{header} ").as_bytes())
     } else {
-        ""
+        protected.clone()
+    };
+    let payload_echo = if matches!(echo, Echo::Payload) {
+        encoded(format!("{jwk} ").as_bytes())
+    } else {
+        payload.clone()
+    };
+    let extra = match echo {
+        Echo::Extra => r#","header":{}"#.to_owned(),
+        Echo::Duplicate => format!(r#","payl\u006fad":"{payload}""#),
+        _ => String::new(),
     };
     let body = Zeroizing::new(if matches!(echo, Echo::Missing) {
         VALID.to_owned()
     } else {
         format!(
-            r#"{{"status":"valid","externalAccountBinding":{{ "signature":"{reflected}", "protected":"{protected}", "payload":"{payload}"{extra} }} }}"#
+            r#"{{"status":"valid","externalAccountBinding":{{ "signature":"{reflected}", "protected":"{protected_echo}", "payload":"{payload_echo}"{extra} }} }}"#
         )
     });
     let handle = EabHandle::new(
@@ -118,7 +134,23 @@ fn submit(
         );
     masked(&registration);
     let result = p.run(p.client.register_account(&p.op(), &pending, registration));
-    let diagnostics = match &result {
+    check_redaction(
+        p,
+        &result,
+        &[
+            tag,
+            reflected,
+            &payload,
+            &protected,
+            &payload_echo,
+            &protected_echo,
+        ],
+    );
+    result
+}
+
+fn check_redaction(p: &Peer, result: &Outcome<AccountSnapshot>, segments: &[&str]) {
+    let diagnostics = match result {
         Ok(ok) => {
             // Design §10.1. A stored observation carries no binding segments, credentials,
             // contacts or consent. The caller authenticates its inventory independently.
@@ -131,27 +163,23 @@ fn submit(
             let bytes = record.encode().unwrap();
             masked(&bytes);
             let text = str::from_utf8(bytes.as_bytes()).unwrap();
-            for value in [
-                tag,
-                &payload,
-                &protected,
+            for value in segments.iter().copied().chain([
                 "externalAccountBinding",
                 "private-",
                 r#""contact""#,
-            ] {
+            ]) {
                 assert!(!text.contains(value), "sensitive value in saved account");
             }
             format!("{:#?} {:#?}", ok.value, ok.evidence)
         }
         Err(err) => format!("{err:#?} {:#?}", err.evidence),
     };
-    for secret in [tag, reflected, &payload, &protected] {
+    for &secret in segments {
         assert!(
             !diagnostics.contains(secret),
             "signed binding leaked into diagnostics"
         );
     }
-    result
 }
 
 #[test]
@@ -261,7 +289,14 @@ fn existing_account_ignores_submitted_values_even_if_the_response_repeats_the_bi
 
 #[test]
 fn missing_changed_or_unprotected_reflection_cannot_confirm_association() {
-    for echo in [Echo::Missing, Echo::Changed, Echo::Extra] {
+    for echo in [
+        Echo::Missing,
+        Echo::Changed,
+        Echo::Protected,
+        Echo::Payload,
+        Echo::Extra,
+        Echo::Duplicate,
+    ] {
         both(3, &[3], |p| {
             let directory = directory(p);
             let failure = submit(p, &directory, 201, echo).unwrap_err();
@@ -276,6 +311,53 @@ fn missing_changed_or_unprotected_reflection_cannot_confirm_association() {
             assert!(row.pin.as_ref().unwrap().released.is_none());
             let location = failure.evidence.provisional_account.as_ref().unwrap();
             assert!(location.as_str().eq(&p.url(ACCOUNT)));
+        });
+    }
+}
+
+// RFC 8555 §§7.3 and 7.3.4. A 200 may ignore submitted binding values. The object
+// must still pass structural validation. A valid account and proof remain separate.
+#[test]
+fn an_existing_account_has_no_creation_proof_even_for_a_changed_segment() {
+    for echo in [Echo::Missing, Echo::Changed, Echo::Protected, Echo::Payload] {
+        both(3, &[], |p| {
+            let directory = directory(p);
+            let hit = submit(p, &directory, 200, echo).unwrap();
+            post(
+                &hit.evidence,
+                Purpose::NewAccount,
+                200,
+                Certainty::Confirmed,
+            );
+            assert_eq!(hit.value.origin(), AccountOrigin::Existing);
+            assert_eq!(
+                hit.value.reference().reference().association(),
+                ExternalAssociation::Unproven
+            );
+            assert!(hit.value.usable().is_none());
+        });
+    }
+    for echo in [Echo::Extra, Echo::Duplicate] {
+        both(3, &[], |p| {
+            let directory = directory(p);
+            let failure = submit(p, &directory, 200, echo).unwrap_err();
+            assert_eq!(failure.kind, FailureKind::InvalidResponse);
+            assert_eq!(failure.effect, Certainty::Unknown);
+            post(
+                &failure.evidence,
+                Purpose::NewAccount,
+                200,
+                Certainty::Unknown,
+            );
+            assert!(
+                failure
+                    .evidence
+                    .provisional_account
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .eq(&p.url(ACCOUNT))
+            );
         });
     }
 }
