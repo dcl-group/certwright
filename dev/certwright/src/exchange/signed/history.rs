@@ -82,6 +82,35 @@ impl History {
         Ok(())
     }
 
+    // RFC 8555 §§7.3 and 7.3.1. A successful lookup requires 200. Only a pinned
+    // registration attempt may also contribute a 201. This is comparison evidence
+    // even after a lost observation acknowledgment, never independent read authority.
+    pub(super) fn retain_account_location(&mut self, claim: &crate::AccountClaim) {
+        let Some(row) = self.evidence.decisive_attempt() else {
+            return;
+        };
+        let (Some(crate::Receipt::Headers(head)), Some(journal)) =
+            (&row.metadata, self.evidence.journal)
+        else {
+            return;
+        };
+        if row.parent.is_none()
+            && row.purpose == crate::Purpose::NewAccount
+            && row.method == crate::Method::Post
+            && (head.status() == 200 || (head.status() == 201 && row.pin.is_some()))
+            && let Some(target) = head.info().location_target()
+        {
+            self.evidence.provisional_account = Some(crate::ProvisionalAccountLocation::observed(
+                head.scope(),
+                claim,
+                self.evidence.operation,
+                journal,
+                row.id,
+                target,
+            ));
+        }
+    }
+
     pub(super) fn finish<R>(
         mut self,
         op: &OperationContext<'_>,

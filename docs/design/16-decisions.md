@@ -241,3 +241,19 @@ Share the decisive attempt's immutable problem through `Failure::problem`. Consu
 `as_deref()` keep the same access pattern. Explicit ownership annotations must use `Arc<Problem>` in
 place of `Box<Problem>`. Consumers retaining the history must protect every attempt's problem,
 including on success.
+
+## 16.10 Account references before discovery
+
+The client already has the provider, generation, routing policy and exact directory URL. Use that
+configuration in `resume_account` to check a trusted binding, including the actual signer, before
+spending any request. Requiring a fetched directory for this local check would force a network
+operation before rejecting a stale record or changed key. The resulting `Unconfirmed` still needs
+current discovery, the active inventory role and a successful account read. Consumers of the design
+sketch omit its directory argument at local resume and pass a directory observation when assembling
+the account identity for the read.
+
+An accepted account Location can survive a failed delivery as comparison evidence. Keep it separate
+from a complete, validated account binding. A generic URL-to-account conversion on this path would
+let an incomplete response bypass original-key lookup. Persist a provisional observation only with
+its authenticated operation, journal, attempt and key claim. A caller constructing an
+`AccountReference` from trusted storage vouches for the independent confirmation of the account.

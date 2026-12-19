@@ -196,3 +196,5 @@
   creation.
 - An invalid index target with a simultaneous terms relation now prevents a competing terms link
   from appearing unique. The rejected index URL remains unavailable.
+- Added local signer and account reference validation before discovery. An account Location retained
+  after failed delivery permits comparison during recovery with the original key.

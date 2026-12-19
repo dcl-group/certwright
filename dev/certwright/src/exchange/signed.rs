@@ -118,6 +118,9 @@ pub(crate) async fn execute<
         durability: client.observer.durability(),
     };
     let result = flow.run(&mut history, &decode).await;
+    if result.is_err() && flow.request.purpose == Purpose::NewAccount {
+        history.retain_account_location(flow.request.claim);
+    }
     history.finish(op, result)
 }
 

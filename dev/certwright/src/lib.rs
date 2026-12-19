@@ -17,6 +17,7 @@
 //!
 //! The API is under development. All network and persistence capabilities are explicit.
 
+mod account;
 mod client;
 mod clock;
 mod core_types;
@@ -35,6 +36,7 @@ mod registry;
 mod routing;
 mod transport;
 
+pub use account::*;
 pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
 pub use core_types::*;

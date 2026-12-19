@@ -78,7 +78,7 @@ directory discovery and ARI omit ACME signing.
 | `directory`                    | Approved URL                                                                                 | Validated snapshot with observation time                                              | GET                                   |
 | `lookup_account`               | Account identity (directory, signer, registry, existing claim)                               | Existing account or definitive absence                                                | Signed lookup                         |
 | `register_account`             | Pending account (directory, signer, registry, key claim, optional EAB), contacts and consent | Created or existing account                                                           | May create                            |
-| `resume_account`               | Directory, signer, trusted existing account reference                                        | Unconfirmed binding                                                                   | Local                                 |
+| `resume_account`               | Signer and trusted existing account reference                                                | Unconfirmed binding                                                                   | Local                                 |
 | `read_account`                 | Active, unconfirmed account view                                                             | Snapshot with confirmed binding if usable                                             | Read                                  |
 | `read_account_for_revocation`  | Retired, unconfirmed issuing account and trusted issuance record                             | Revocation-only binding on valid status                                               | Read                                  |
 | `update_contacts`              | Account, explicit contacts                                                                   | Observed snapshot and [echo outcome](06-directory-accounts.md#contact-update-results) | Update                                |
@@ -103,8 +103,10 @@ exposes an unconfirmed read reference for future refreshes and a confirmed bindi
 status and evidence permit use. Call `Confirmed::as_unconfirmed()` to borrow a refresh reference for
 `read_account` without retaining an older snapshot. A provisional registration or lookup location is
 separate evidence. It cannot be passed to `resume_account` or `read_account`. Reconcile it by
-original-key lookup. An active restored account must complete `read_account` before other
-account-bound requests. For a retired issuer, use the
+original-key lookup. The synchronous local `resume_account` checks the signer and reference against
+the client policy before any discovery. It returns an unconfirmed binding without spending a
+request. An active restored account must complete `read_account` before other account-bound
+requests. For a retired issuer, use the
 [revocation-only refresh](09-renewal-revocation.md#93-revocation). Neither path accepts a
 provisional account Location. This conservative extra read checks status and binding before a saved
 resource becomes a signing target. Reuse the confirmed view across polls within one process and

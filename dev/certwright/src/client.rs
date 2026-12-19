@@ -198,6 +198,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     }
 
     pub(crate) fn check_context(&self, op: &OperationContext<'_>) -> Result<(), FailureKind> {
+        self.check_local_context(op)?;
+        self.check_transport()
+    }
+
+    pub(crate) fn check_local_context(&self, op: &OperationContext<'_>) -> Result<(), FailureKind> {
         if op.attempt_limit == 0 || op.commit_timeout.is_zero() || op.commit_timeout > MAX_INTERVAL
         {
             return Err(FailureKind::InvalidInput);
@@ -205,8 +210,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         if op.scope != self.scope() {
             return Err(FailureKind::BindingMismatch);
         }
-        self.time.check(&op.deadline, op.cancellation)?;
-        self.check_transport()
+        self.time.check(&op.deadline, op.cancellation)
     }
 
     fn begin(&self, op: &OperationContext<'_>, url: &DirectoryUrl) -> Result<u64, FailureKind> {

@@ -818,7 +818,6 @@ pub trait Operations {
     fn resume_account(
         &self,
         op: &OperationContext<'_>,
-        directory: &DirectorySnapshot,
         signer: &impl Signer,
         saved: &AccountReference,
     ) -> Outcome<Unconfirmed>;

@@ -171,6 +171,9 @@ pub struct Evidence {
     pub cancellation_requested: bool,
     /// Identifier of the exchange responsible for the outcome.
     pub decisive: Option<AttemptId>,
+    /// Comparison-only Location if an account result could not be delivered. A nonce
+    /// child, redirect, error response or refused head can never supply this evidence.
+    pub provisional_account: Option<crate::ProvisionalAccountLocation>,
     /// Attempts in allocation order. An empty list means no allocation was acknowledged.
     pub attempts: Vec<AttemptSummary>,
 }
@@ -183,6 +186,7 @@ impl Evidence {
             correlation: op.correlation.clone(),
             cancellation_requested: op.cancellation.is_cancelled(),
             decisive: None,
+            provisional_account: None,
             attempts: Vec::new(),
         }
     }
