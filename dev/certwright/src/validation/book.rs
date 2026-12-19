@@ -172,7 +172,7 @@ impl ValidationBook {
         ))
     }
 
-    pub(super) fn direct(
+    pub(crate) fn direct(
         &self,
         reference: &ChallengeRef,
         details: Option<&ChallengeDetails>,

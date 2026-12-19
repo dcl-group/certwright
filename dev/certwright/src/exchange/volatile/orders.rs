@@ -361,6 +361,9 @@ impl Orders {
         let Some(id) = creation(event.plan()) else {
             return Ok(());
         };
+        if let Some(read) = event.conflicting_challenge() {
+            self.validation.withdraw(read);
+        }
         if let Some(source) = event.conflicting_order_location() {
             if source != id {
                 return Err(AdapterError::PolicyDenied);

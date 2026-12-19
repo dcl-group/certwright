@@ -41,6 +41,13 @@ impl Validation {
         Ok(())
     }
 
+    // A delayed response must not erase a newer authorization observation.
+    pub(super) fn withdraw(&mut self, read: ObservationId) {
+        if let Some(row) = self.observed.iter_mut().find(|row| row.read == read) {
+            row.pending = None;
+        }
+    }
+
     fn selected(&self, challenge: &ChallengeRef) -> Result<(), FailureKind> {
         let parent = challenge.authorization_observation();
         if self.observed.iter().any(|row| {

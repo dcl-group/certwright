@@ -624,7 +624,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt.summary.metadata = Some(head);
         // Keep the exact Location across a dropped observer future. A local conflict
         // still owes the journal its head and cannot replace a failed acknowledgment.
-        let comparison = self.compare_location(&mut attempt.summary);
+        let comparison = self.compare_binding(&mut attempt.summary);
         let receipt = attempt
             .summary
             .metadata
@@ -638,10 +638,16 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             .await
     }
 
-    fn compare_location(&self, summary: &mut AttemptSummary) -> Result<(), FailureKind> {
-        if let Some(head) = summary.metadata.as_ref()
-            && let Some(id) = self.plan.conflicting_order_location(head)
-        {
+    fn compare_binding(&self, summary: &mut AttemptSummary) -> Result<(), FailureKind> {
+        let head = summary
+            .metadata
+            .as_ref()
+            .ok_or(FailureKind::InvalidResponse)?;
+        if let Some((challenge, kind)) = self.plan.conflicting_challenge(head) {
+            self.client.validations.direct(challenge, None)?;
+            return Err(kind);
+        }
+        if let Some(id) = self.plan.conflicting_order_location(head) {
             // Keep a provisional discrepancy even if the body or observer never returns.
             // A complete contradictory order will upgrade it before settlement.
             let conflict = crate::BindingConflict::Provisional;

@@ -115,7 +115,13 @@ cannot be reused. Do not remove a sibling value when cleaning up.
 
 Require HTTP 200 and a consistent updated challenge on acknowledgment or direct read. Check any up
 relation against the bound authorization after resolution. A conflicting or ambiguous up relation
-blocks progression. Absence never permits inferring a parent from a URL.
+blocks progression. Absence never permits inferring a parent from a URL. An unusable Link list, an
+applicable up target for a different authorization or a different usable Location on the 200 head
+withdraws the selected challenge before the client waits for the observer or reads a body. The
+observer commits the suspension with the affected authorization observation identified by
+[`Observation::conflicting_challenge`](../../dev/certwright/src/exchange/authority.rs). Require a
+new authorization observation and independent propagation approval. A lost or contradictory response
+cannot clear a prior trigger or exclude delayed acceptance.
 
 A processing challenge can include an error during a validation retry. Keep the TXT value in place
 and follow authorization status. Require a challenge status and distinguish a retry hint on a

@@ -143,8 +143,9 @@ pub trait Observer: Send + Sync {
     /// [`ObservationKind::BodyLimit`], merge the hold even for another status. Never shorten a
     /// hold. Block unusable advice or use a positive caller-supplied fallback. Commit a
     /// definitive [rejection](ObservationKind::Rejected) even without a replacement nonce.
-    /// Suspend use of a [conflicting order](Observation::conflicting_order_location)
-    /// in the same header transaction. Never record the raw nonce or launch a retry
+    /// Suspend use of a [conflicting order](Observation::conflicting_order_location) or
+    /// [challenge](Observation::conflicting_challenge) in the same header transaction.
+    /// Never record the raw nonce or launch a retry
     /// from this callback.
     ///
     /// # Errors
@@ -345,6 +346,24 @@ impl Plan {
         };
         (head.status() == 200 && head.info().location_target()? != order.url())
             .then(|| order.intent().creation())
+    }
+
+    pub(super) fn conflicting_challenge(
+        &self,
+        receipt: &Receipt,
+    ) -> Option<(&crate::ChallengeRef, FailureKind)> {
+        let Receipt::Headers(head) = receipt else {
+            return None;
+        };
+        let reference = match self.issuance()? {
+            crate::Issuance::ReadChallenge(reference) => reference.as_ref(),
+            crate::Issuance::Acknowledge(proof) => proof.challenge(),
+            _ => return None,
+        };
+        (head.status() == 200).then_some(())?;
+        reference
+            .header_conflict(head.info())
+            .map(|kind| (reference, kind))
     }
 
     /// Shared search grant for a page, a read-only candidate or an auxiliary nonce exchange.
@@ -874,6 +893,18 @@ impl Observation<'_> {
         } else {
             None
         }
+    }
+
+    /// Authorization observation whose selected DNS-01 challenge has an ambiguous
+    /// link list, a different up target or a conflicting Location on an accepted 200 head.
+    /// Withdraw this selection before acknowledging the head. Never clear a trigger debit.
+    #[must_use]
+    pub fn conflicting_challenge(&self) -> Option<crate::ObservationId> {
+        if self.kind != ObservationKind::Headers {
+            return None;
+        }
+        let (challenge, _) = self.plan.conflicting_challenge(self.receipt)?;
+        Some(challenge.authorization_observation().observed_by())
     }
 
     /// Observed head or refusal. A body hold refers to the same accepted head and timestamp.

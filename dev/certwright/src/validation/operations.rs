@@ -212,25 +212,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         reference: &ChallengeRef,
         reply: Representation<'_>,
     ) -> Result<Decoded<ChallengeSnapshot>, FailureKind> {
-        let fields = reply.head.info();
-        if reply.head.status() != 200
-            || matches!(
-                fields.link_status(),
-                LinkStatus::Invalid | LinkStatus::TooMany
-            )
-        {
+        if reply.head.status() != 200 {
             return Err(FailureKind::InvalidResponse);
-        }
-        // RFC 8555 §7.1. The absence of up cannot supply a parent. Every applicable
-        // occurrence must match the one already bound to this request.
-        if fields.links().iter().any(|link| {
-            link.relations().contains(&Relation::Up)
-                && link.target() != reference.authorization().url().as_str()
-        }) || fields
-            .location_target()
-            .is_some_and(|url| url != reference.url())
-        {
-            return Err(FailureKind::BindingMismatch);
         }
         let document = wire::challenge(reply.body, &self.limits)?;
         if document.kind != reference.details().challenge_type()
@@ -256,5 +239,25 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             ..reference.clone()
         };
         Ok(Decoded::confirmed(ChallengeSnapshot { reference, facts }))
+    }
+}
+
+impl ChallengeRef {
+    // RFC 8555 §7.1. No up link may change the bound parent. Compare independent
+    // head evidence before any observer wait or attempt to read an incomplete body.
+    pub(crate) fn header_conflict(&self, fields: &crate::ResponseInfo) -> Option<FailureKind> {
+        if matches!(
+            fields.link_status(),
+            LinkStatus::Invalid | LinkStatus::TooMany
+        ) {
+            return Some(FailureKind::InvalidResponse);
+        }
+        let conflict = fields.links().iter().any(|link| {
+            link.relations().contains(&Relation::Up)
+                && link.target() != self.authorization().url().as_str()
+        }) || fields
+            .location_target()
+            .is_some_and(|url| url != self.url());
+        conflict.then_some(FailureKind::BindingMismatch)
     }
 }

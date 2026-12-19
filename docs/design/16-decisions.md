@@ -377,4 +377,8 @@ in-flight reads that predate suspension. Preserve the finalization fence separat
 Issuance observers need to commit this suspension in their existing head transaction. The
 single-process observer orders allocations by a non-wrapping counter. Other stores must compare
 their own committed sequence or revision. Opaque attempt IDs carry no general chronological order.
-Account-only observers and v1 resource encodings are unchanged.
+Apply the same early comparison to a
+[challenge head](07-orders-dns01.md#73-present-observe-acknowledge). Here the withdrawable authority
+is the selected challenge on a particular authorization observation. Reject before body delivery. A
+later body cannot make contradictory parent links consistent. An unrelated or newer authorization
+observation keeps its own status. Account-only observers and v1 resource encodings are unchanged.

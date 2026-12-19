@@ -609,3 +609,151 @@ fn an_interrupted_acknowledgment_is_not_repeated_after_two_pending_reads() {
         assert!(!denied.evidence.decisive_attempt().unwrap().dispatched());
     });
 }
+
+// RFC 8555 §§7.1 and 7.5.1. A conflicting up or Location is known before any body.
+// A later disconnect cannot make the propagation proof from that selection current again.
+#[test]
+fn an_unusable_challenge_head_withdraws_approval_even_if_the_body_never_arrives() {
+    for (field, value, kind) in [
+        ("Link", "</other>; rel=up", FailureKind::BindingMismatch),
+        (
+            "Link",
+            r#"</other>; rel="up index""#,
+            FailureKind::InvalidResponse,
+        ),
+        ("Location", "/different", FailureKind::BindingMismatch),
+    ] {
+        both(9, &[3, 5], |p, account| {
+            let order = p.profiled_order(account, "pending");
+            let auth = ORDINARY.observe(p, account, &order, "pending", ("BA", "BQ"));
+            let selected = auth.challenge().unwrap();
+            let value_before = expected_txt(&p.point, ORDINARY.token);
+            let approval = ORDINARY
+                .material(p, &order, &auth)
+                .approve(OWNER, &value_before)
+                .unwrap();
+            let body = ORDINARY.challenge_body(p, "pending");
+            let response = Reply::json(200, &body).field(field, value).nonce("Bg");
+            p.queue(
+                p.kid(ORDINARY.challenge, "BQ", "", &response)
+                    .disconnect_at(certwright_mock::Barrier::AfterHead)
+                    .unwrap(),
+            );
+            let failed = p
+                .run(p.client.read_challenge(&p.op(), account, selected))
+                .unwrap_err();
+            let row = post(
+                &failed.evidence,
+                Purpose::ReadChallenge,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(row.stage, Stage::Headers);
+            assert!(row.body_bytes.is_none() && row.issuance.challenge().is_none());
+            let stale = p.client.dns01(&p.op(), p.account_key(), &order, &auth);
+            assert!(matches!(stale, Err(error) if error.kind == FailureKind::BindingMismatch));
+            assert_eq!(failed.kind, kind);
+            let before = p.identities();
+            let stop = p
+                .run(p.client.acknowledge(&p.op(), account, approval))
+                .unwrap_err();
+            local(&stop, FailureKind::BindingMismatch, Certainty::Unsent);
+            assert_eq!(p.identities(), before);
+
+            p.nonce("Bw");
+            let auth_body = ORDINARY.authorization_body(p, "pending", &body);
+            p.queue(p.kid(APEX, "Bw", "", &Reply::json(200, &auth_body)));
+            let fresh = p
+                .run(
+                    p.client
+                        .read_authorization(&p.op(), account, ORDINARY.member(p, &order)),
+                )
+                .unwrap();
+            assert!(
+                ORDINARY
+                    .material(p, &order, &fresh.value)
+                    .value()
+                    .eq(&value_before)
+            );
+            assert_ne!(
+                auth.observation().observed_by(),
+                fresh.value.observation().observed_by()
+            );
+        });
+    }
+}
+
+// A conflict on the 200 head cannot prove that the issuer skipped validation. The
+// caller must still reconcile the effect under design §§7.3 and 10.3.
+#[test]
+fn an_acknowledgment_with_a_different_parent_keeps_its_trigger_debit() {
+    both(9, &[3, 5, 7], |p, account| {
+        let pending = p.profiled_order(account, "pending");
+        let auth = ORDINARY.observe(p, account, &pending, "pending", ("BA", "BQ"));
+        let txt = expected_txt(&p.point, ORDINARY.token);
+        let approval = ORDINARY
+            .material(p, &pending, &auth)
+            .approve(OWNER, &txt)
+            .unwrap();
+        let body = ORDINARY.challenge_body(p, "processing");
+        p.queue(
+            p.kid(ORDINARY.challenge, "BQ", "{}", &STAR.response(&body, "Bg"))
+                .effect(),
+        );
+        let lost = p
+            .run(p.client.acknowledge(&p.op(), account, approval))
+            .unwrap_err();
+        let row = post(
+            &lost.evidence,
+            Purpose::Acknowledge,
+            200,
+            Certainty::Unknown,
+        );
+        assert!(row.body_bytes.is_none() && row.rejection.is_none());
+        assert_eq!(
+            (lost.kind, lost.stage, lost.effect),
+            (
+                FailureKind::BindingMismatch,
+                Stage::Headers,
+                Certainty::Unknown
+            )
+        );
+        let stale = p
+            .run(
+                p.client
+                    .read_challenge(&p.op(), account, auth.challenge().unwrap()),
+            )
+            .unwrap_err();
+        local(
+            &stale,
+            FailureKind::BindingMismatch,
+            Certainty::NotApplicable,
+        );
+
+        p.nonce("Bw");
+        let challenge = ORDINARY.challenge_body(p, "pending");
+        let body = ORDINARY.authorization_body(p, "pending", &challenge);
+        p.queue(p.kid(APEX, "Bw", "", &Reply::json(200, &body).nonce("CA")));
+        let current = p
+            .run(
+                p.client
+                    .read_authorization(&p.op(), account, ORDINARY.member(p, &pending)),
+            )
+            .unwrap();
+        let fresh = ORDINARY
+            .material(p, &pending, &current.value)
+            .approve(OWNER, &txt)
+            .unwrap();
+        let denied = p
+            .run(p.client.acknowledge(&p.op(), account, fresh))
+            .unwrap_err();
+        assert_eq!(
+            (denied.kind, denied.stage, denied.effect),
+            (
+                FailureKind::PolicyDenied,
+                Stage::Allocated,
+                Certainty::Unsent
+            )
+        );
+    });
+}
