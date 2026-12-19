@@ -317,6 +317,31 @@ fn approve_revocation(observer: &impl Observer, plan: &Plan) {
         send::<AdapterResult<bool>>(observer.check_revocation(plan));
     }
 }
+// RFC 8555 §7.4.2 and design §8. An alternate is a separate, unverified observation.
+fn visit<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
+    client: &Client<T, O, C, K>, op: &OperationContext<'_>, account: &Account<'_, S, G>,
+    primary: &Primary, alternate: &Alternate, request: &Download, facts: &IssuanceEvidence,
+) -> Result<(), FailureKind> {
+    let _: (&Target, Option<&PathRef>) = (request.target(), request.path());
+    let _: Option<&Alternate> = facts.alternate();
+    for selected in primary.paths().iter().chain(alternate.paths()) {
+        let _: (&Target, &[Relation], &ReceiptMetadata) =
+            (selected.url(), selected.relations(), selected.source_metadata());
+        let _: (ObservationId, ObservationId, Digest) =
+            (selected.primary_attempt(), selected.source_attempt(), selected.source_digest());
+        let _: (Vec<ObservationId>, Option<ObservationId>) =
+            (selected.incoming_sources()?, selected.fetched_by()?);
+        send::<Outcome<Alternate>>(client.download_alternate(
+            op, account, selected, &Formats::PemChain, selected.budget()));
+    }
+    let _: (ObservationId, ObservationId) = (alternate.advertised_by(), alternate.observed_by());
+    let _: (&OrderReference, &Target, &CollectionBudget) =
+        (alternate.order(), alternate.source(), alternate.budget());
+    let _: (Formats, MediaType, Digest) = (alternate.formats(), alternate.media_type(), alternate.digest());
+    let _: (&[u8], &[u8]) = (alternate.pem(), alternate.leaf_der());
+    for certificate in alternate.certificates() { let _: &[u8] = certificate; }
+    Ok(())
+}
 """
 
 
@@ -609,7 +634,7 @@ def account_examples():
     for kind, field, value in (
         ("Plan", "consent", "None"),
         ("Plan", "external", "false"),
-        ("Confirmed", "reference", "v.as_unconfirmed().clone()"),
+        ("Confirmed", "revocation", "v.as_revocation_only().clone()"),
         ("RecordVersion", "revision", "42"),
         ("AccountRecord", "observed_at", "std::time::UNIX_EPOCH"),
     ):
@@ -1258,6 +1283,11 @@ def revocation_examples():
         yield Case(f"fn forge() -> {kind} {{ {kind} {{}} }}", None, "private fields")
         yield no_display(kind)
         yield from no_serde(kind)
+    yield Case(
+        "fn change(v: &mut RevocationOnly) { v.reference = v.as_unconfirmed().clone(); }",
+        "E0616",
+        "field `reference`",
+    )
     for kind, variants in (
         ("RevocationAccess", ("Active", "Retired")),
         ("RevocationOutcome", ("Revoked", "AlreadyRevoked")),
@@ -1328,6 +1358,48 @@ def revocation_examples():
         ("RecoveredPrimary", "IssuanceRecord"),
         ("CertificateRecord", "IssuanceRecord"),
     ):
+        yield Case(
+            f"fn invalid(v: {given}) -> {expected} {{ v.into() }}",
+            "E0277",
+            f"certwright::{expected}: From<certwright::{given}>",
+        )
+
+
+def alternate_examples():
+    """Only a live advertising edge can request a destination under its collection grant."""
+    yield Case("fn forge() -> PathRef { PathRef {} }", None, "private fields")
+    yield Case(
+        "fn forge(id: ObservationId) -> Alternate { Alternate(Default::default(), id) }",
+        "E0423",
+        "private fields",
+    )
+    for kind in ("PathRef", "Alternate"):
+        yield no_display(kind)
+        yield from no_serde(kind)
+        yield wrong_argument(
+            f"&{kind}", "&CertificateRef", "download(op, a, v, &Formats::PemChain, b)",
+            ", b: &CollectionBudget",
+        )
+    for kind in ("Target", "Link", "Primary", "Alternate", "CertificateRef", "RecoveredPrimary", "Download"):
+        yield wrong_argument(
+            f"&{kind}", "&PathRef", "download_alternate(op, a, v, &Formats::PemChain, b)",
+            ", b: &CollectionBudget",
+        )
+    yield wrong_argument(
+        "&ListingBudget", "&CollectionBudget",
+        "download_alternate(op, a, selected, &Formats::PemChain, v)", ", selected: &PathRef",
+    )
+    yield wrong_argument(
+        "&MediaType", "&Formats", "download_alternate(op, a, selected, v, b)",
+        ", selected: &PathRef, b: &CollectionBudget",
+    )
+    yield Case(
+        OPERATION_SIGNATURE + "a: &Account<'_, S, G, RevocationOnly>, v: &PathRef) "
+        "{ drop(client.download_alternate(op, a, v, &Formats::PemChain, v.budget())); }",
+        "E0308",
+        "expected `&Account<'_, _, _>`, found `&Account<'_, S, G, RevocationOnly>`",
+    )
+    for given, expected in (("Alternate", "Primary"), ("Target", "PathRef"), ("Link", "PathRef")):
         yield Case(
             f"fn invalid(v: {given}) -> {expected} {{ v.into() }}",
             "E0277",
@@ -1458,14 +1530,15 @@ def main():
     checkpoints = list(checkpoint_examples())
     renewals = list(renewal_examples())
     revocations = list(revocation_examples())
-    groups = (legacy, accounts, issuance, records, checkpoints, renewals, revocations)
+    alternates = list(alternate_examples())
+    groups = (legacy, accounts, issuance, records, checkpoints, renewals, revocations, alternates)
     examples = [case for group in groups for case in group]
     sources = {"".join(case.source.split()) for case in examples}
     counts = tuple(map(len, groups))
-    if counts != (95, 75, 139, 27, 69, 35, 47) or len(sources) != len(examples):
+    if counts != (95, 75, 139, 27, 69, 35, 48, 23) or len(sources) != len(examples):
         raise SystemExit(
             "Expected 95 original, 75 account, 139 issuance, 27 record, 69 checkpoint "
-            "35 renewal and 47 revocation cases, all distinct"
+            "35 renewal, 48 revocation and 23 alternate cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:
         root = Path(work).resolve()

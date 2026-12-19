@@ -47,6 +47,16 @@ challenge.
 
 ## 8.2 Link traversal
 
+For an ordinary collection, choose a `PathRef` from `Primary::paths()` or `Alternate::paths()`. The
+[client](../../dev/certwright/src/certificate.rs) binds that edge to its advertising attempt, exact
+target, original primary, order observation and grant. Each `download_alternate` needs its own
+operation and admission. Retain the protected receipt and artifact from each settlement. Only a
+delivered result supplies live edges. The
+[in-process graph](../../dev/certwright/src/certificate/graph.rs) shares visits across copies. A
+duplicate in flight yields a deferral. After a successful visit, use `fetched_by()` to join the
+existing artifact and `incoming_sources()` to inspect all accepted advertisers. The application must
+serialize the corresponding decisions across workers.
+
 Parse every [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288#section-3) field as a list, respecting
 angle brackets, quoted strings, escaped characters and relation lists. As a local restriction,
 refuse a link list containing repeated `rel` or `anchor` parameters on a link. This is stricter than

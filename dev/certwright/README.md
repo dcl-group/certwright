@@ -2,9 +2,9 @@
 
 An asynchronous Rust ACME client for DNS identifiers. Discover issuer capabilities, manage an
 account, order certificates, handle DNS-01 challenges, submit a signed request and retrieve one
-ordinary certificate chain. Request renewal information, specify an explicit predecessor and revoke
-with the issuing account. Account keys, DNS, scheduling, storage and certificate verification belong
-to your application.
+ordinary certificate chain at a time. Request renewal information, specify an explicit predecessor
+and revoke with the issuing account. Account keys, DNS, scheduling, storage and certificate
+verification belong to your application.
 
 ## Read a directory
 
@@ -190,6 +190,20 @@ signature. Recheck the remaining grant and all outstanding reservations atomical
    purpose, validity and revocation before use. Only the isolated test server may use
    `Formats::LocalPebble`.
 
+### Select an alternate chain
+
+For `Formats::PemChain`, inspect `primary.paths()` and choose a `PathRef`. Each `download_alternate`
+takes the confirmed account, selected path, original format and original collection grant. It sends
+a separate POST-as-GET. The returned `Alternate` has the same exact leaf DER and may have different
+intermediates. Recheck trust independently for every path. Preserve the primary even if an alternate
+fails.
+
+Record `advertised_by()` separately from `observed_by()`. When two sources advertise the same
+target, consult `incoming_sources()` and use `fetched_by()` to find the original fetch. A repeated
+visit cannot replenish credits. Nonce requests spend HTTP credit. An interrupted read can retain the
+entire byte allowance. Only a successful operation result carries outgoing path references. Keep the
+original PEM and the response's actual media type in protected storage.
+
 ### Recover an interrupted order
 
 Always preserve the operation evidence, including on failure. After a failed `new_order` use
@@ -256,7 +270,7 @@ and the attempt and stop for reconciliation. The local deployment decision is se
 The first profile targets [ACME](https://www.rfc-editor.org/rfc/rfc8555) with ES256 accounts and
 HS256 external account binding. Leaf requests are limited to uncompressed P-256/P-384 and
 ML-DSA-44/65/87. RSA, Ed25519 and P-521 leaf requests, other challenge solvers and automatic terms
-acceptance are outside this scope. Alternate chains remain planned.
+acceptance are outside this scope.
 
 ## Build status
 

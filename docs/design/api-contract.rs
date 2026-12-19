@@ -1064,7 +1064,7 @@ pub trait Operations {
         formats: &Formats,
         budget: &CollectionBudget,
     ) -> impl Future<Output = Outcome<Primary>> + Send;
-    /// Planned alternate collection.
+    /// One explicitly selected ordinary alternate under the primary's grant.
     fn download_alternate(
         &self,
         op: &OperationContext<'_>,

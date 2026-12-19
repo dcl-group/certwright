@@ -298,3 +298,6 @@
   uncertain writes and distinguish a prior revocation from a successful POST.
 - Added bounded ARI identification, one unsigned renewal GET, separate retry advice and explicit
   replacement orders. Preserve the original echo through reconciliation and v1 recovery.
+- Added one-at-a-time ordinary alternate downloads. Require the exact primary leaf, retain
+  independent source and destination attempts and enforce one shared path, HTTP and byte budget.
+- Exercised overlapping orders and reversed authorization settlements on one account.

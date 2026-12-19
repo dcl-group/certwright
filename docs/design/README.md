@@ -11,9 +11,11 @@ account eligibility with the [independent peer](../../dev/mock/README.md).
 ordinary primary download. The [isolated Pebble fixture](../../dev/scripts/pebble/README.md) checks
 issuance locally. Separate tests exercise
 [ARI and replacement](../../dev/certwright/tests/orders/renewal.rs) and
-[issuing-account revocation](../../dev/certwright/tests/revocation.rs). Alternate collection and MTC
-remain design contracts. Names and signatures may change before the consumer gates pass. Consult the
-[verification records](../verification/README.md) for tested scope.
+[issuing-account revocation](../../dev/certwright/tests/revocation.rs).
+[Ordinary alternate tests](../../dev/certwright/tests/orders/alternates.rs) exercise individual
+visits under a shared grant. MTC remains a design contract. Names and signatures may change before
+the consumer gates pass. Consult the [verification records](../verification/README.md) for tested
+scope.
 
 ## 1. Scope and ownership
 

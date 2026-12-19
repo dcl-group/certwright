@@ -122,14 +122,14 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
-client and compiles a positive Rust 2024 consumer, including 25 checks for `Send` futures. It then
-compiles 487 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 139
-issuance cases, 27 resource record cases, 69 checkpoint cases, 35 renewal cases and 47 revocation
-cases. Of these, 76 import the locked Serde metadata to exclude implicit serialization and
-deserialization of sensitive records, encoded bytes and active permissions. Each rejection needs the
-expected primary diagnostic, including the code where available. A dependency build failure cannot
-count as a rejection. Review diagnostic changes when upgrading Rust. The check uses the archive's
-lockfile and accepts a clean checkout or an exported source tree.
+client and compiles a positive Rust 2024 consumer, including 26 checks for `Send` futures. It then
+compiles 511 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 139
+issuance cases, 27 resource record cases, 69 checkpoint cases, 35 renewal cases, 48 revocation cases
+and 23 alternate cases. Of these, 80 import the locked Serde metadata to exclude implicit
+serialization and deserialization of sensitive records, encoded bytes and active permissions. Each
+rejection needs the expected primary diagnostic, including the code where available. A dependency
+build failure cannot count as a rejection. Review diagnostic changes when upgrading Rust. The check
+uses the archive's lockfile and accepts a clean checkout or an exported source tree.
 
 The [provider consumer](dev/scripts/test_provider_consumer.py) builds another application with both
 freshly extracted crates and a direct AWS-LC dependency. It checks the archive inventories and
@@ -209,6 +209,10 @@ cargo test --locked -p certwright --features https --test ari_identifier --test 
 - Exercise [revocation](dev/certwright/tests/revocation.rs) with both an active and a locally
   retired issuing account. Verify the original DER and reason, distinct account refresh, withdrawal
   of approval, lost acknowledgments and refusal classifications.
+- [Collect ordinary alternates](dev/certwright/tests/orders/alternates.rs) with the same grant and
+  explicit source evidence. Exercise shared destinations, cyclic links, failed or simultaneous
+  visits, 512 accepted edges, path slots and the aggregate byte ceiling. Require the exact leaf and
+  retain the primary on every failure.
 - [Run two live orders](dev/certwright/tests/parallel_orders.rs) through the same account. Keep
   their keys, nonces and recovery decisions separate. Reverse settlement of observations shared by
   both orders. An unrelated authorization failure must leave the other submission eligible.

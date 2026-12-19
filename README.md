@@ -62,7 +62,9 @@ cargo test --manifest-path dev/Cargo.toml --locked -p certwright --features http
 A name and its wildcard can share one TXT owner. Keep both values published until their respective
 checks finish. The client produces each value, checks your propagation approval and submits a
 separate acknowledgment. After the order becomes ready, submit a caller-signed CSR with an
-independent leaf key. The download returns unverified PEM and the original DER blocks in order.
+independent leaf key. The download returns unverified PEM and the original DER blocks in order. The
+application selects [alternate chains](dev/certwright/README.md#select-an-alternate-chain) one at a
+time under the same grant.
 
 For actual local issuance, the [isolated Pebble test](dev/scripts/pebble/README.md) runs its own DNS
 service and checks chains independently with OpenSSL. Its test roots and special media policy are
@@ -82,7 +84,7 @@ issuing account and exact leaf.
 
 The current profile uses ES256 accounts and HS256 external binding. Leaf requests are limited to
 uncompressed P-256/P-384 and ML-DSA-44/65/87. See [compatibility](COMPATIBILITY.md) for what has
-been exercised with a CA. Alternate chains and Merkle Tree Certificates remain planned.
+been exercised with a CA. Merkle Tree Certificates remain planned.
 
 ## Explore the project
 

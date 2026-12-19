@@ -79,9 +79,9 @@ change requires explicit restore.
 ## 2.2 Operations
 
 Use `OrderInput` to select DNS names, an optional advertised profile and an optional
-[eligible predecessor](09-renewal-revocation.md#92-replacing-a-predecessor) for `new_order`. The
-current `download` yields an unverified primary. It never follows a link. The table also includes
-the proposed `download_alternate` operation.
+[eligible predecessor](09-renewal-revocation.md#92-replacing-a-predecessor) for `new_order`.
+`download` yields an unverified primary. An explicit `download_alternate` reads one selected
+[ordinary edge](08-certificates.md#82-link-traversal). Neither operation follows further links.
 
 Every ACME operation returns an owned [observed result or failure](03-semantics.md). The common
 context is omitted below. The standalone `AriIdentifier::from_leaf_der` constructor is pure. Its
@@ -109,7 +109,7 @@ directory discovery and ARI omit ACME signing.
 | `read_challenge`               | Account, scoped challenge reference                                                          | Status and problem                                                                    | Read                                  |
 | `finalize_csr`                 | Account, ready order, immutable signed DER                                                   | Updated snapshot                                                                      | Request issuance                      |
 | `download`                     | Account, valid-order certificate reference, formats, collection budget                       | Primary candidate and links                                                           | Read                                  |
-| `download_alternate`           | Account, approved path, formats, same collection budget                                      | Candidate or optional pending                                                         | Read                                  |
+| `download_alternate`           | Account, approved path, formats, same collection budget                                      | Unverified ordinary alternate                                                         | Read                                  |
 | `AriIdentifier::from_leaf_der` | Leaf DER                                                                                     | Identifier or explicit absence                                                        | Local                                 |
 | `renewal_info`                 | Directory, eligible predecessor with ID, expiry and replacement state                        | Window and advice or unavailable                                                      | HTTPS GET without ACME authentication |
 | `revoke`                       | Revocation-only issuing account, issuance record, original DER, optional reason              | Terminal outcome                                                                      | Revoke                                |
@@ -133,11 +133,11 @@ A decoded resume record has no authority until [restoration](10-recovery.md) suc
 candidates never grant mutation rights. Listing and candidate inspection share the search's
 `ListingBudget`. Its page, candidate and HTTP limits survive each call and
 [restart](10-recovery.md#restoring-budgets). A primary download uses a shared `CollectionBudget`
-with collection ID, issuance ID, limits and expiry. The proposed alternate operation shares that
-grant. The observer checks the provider, generation and directory through `Plan::scope()` and binds
-each operation to the same [authoritative ledger](08-certificates.md#83-collection-budget). Copying
-the grant never copies spending rights. Recheck that ledger with `Observer::check_budget` before a
-nonce child or signature. A
+with collection ID, issuance ID, limits and expiry. Each ordinary alternate shares that grant. The
+observer checks the provider, generation and directory through `Plan::scope()` and binds each
+operation to the same [authoritative ledger](08-certificates.md#83-collection-budget). Copying the
+grant never copies spending rights. Recheck that ledger with `Observer::check_budget` before a nonce
+child or signature. A
 [collection that outlives a refresh](10-recovery.md#current-issuance-projections) retains the
 original binding of each operation.
 
