@@ -2,7 +2,7 @@
 
 use certwright_mock::{Barrier, Event, MockServer, Outcome, Step};
 
-use super::{CREATION, Call, Exchange, Head, Run, WAIT, fixture::ORIGINAL};
+use super::{CREATION, Call, Exchange, Head, Run, SUBMISSION, WAIT, fixture::ORIGINAL};
 
 // RFC 8555 §§6.4 and 7.1.1–3. Preserve escape spelling, duplicate query keys and order.
 pub(super) const DIR: &str = "/directory";
@@ -23,6 +23,9 @@ pub(super) const FINALIZE: &str = "/finalize/1?csr=%2f&csr=%2F";
 
 // RFC 8555 §§7.1.3 and 7.4. No client codec constructs the expected payload.
 const CREATE: &str = r#"{"identifiers":[{"type":"dns","value":"restart.test"}]}"#;
+
+// RFC 8555 §§6.5 and 6.7. Only the original finalize POST receives this complete problem.
+pub(super) const BAD_NONCE: &str = r#"{"type":"urn:ietf:params:acme:error:badNonce","status":400}"#;
 
 fn step(server: &MockServer, method: &str, path: &str, head: &str, body: &str) -> Step {
     // RFC 9110 §§7.6.1 and 12.5.3, local single-use HTTP/1.1 policy.
@@ -105,11 +108,16 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
             ),
             2,
         ),
-        Call::Submit => (
+        Call::Submit | Call::Approved | Call::Retry => (
             FINALIZE,
             format!(r#"{{"csr":"{}"}}"#, ORIGINAL.encoded),
-            order(&origin, "processing", false),
-            3,
+            if x == SUBMISSION && run.bad_nonce() {
+                BAD_NONCE.to_owned()
+            } else {
+                order(&origin, "processing", false)
+            },
+            // Only a live retry can spend slot 4 from this worker's 400 response.
+            if x.1 == Call::Retry { 4 } else { 3 },
         ),
         Call::Authorization => (
             AUTHORIZATION,
@@ -143,9 +151,13 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
     // RFC 8555 §§6.5 and 7.2. Distinct test-only nonces, starting cold per process.
     let nonce = format!("n{:02x}{slot}", x.0);
     let next = format!("n{:02x}{}", x.0, slot.checked_add(1).unwrap());
-    let code = if x == CREATION { 201 } else { 200 };
+    let (code, media) = match x {
+        SUBMISSION if run.bad_nonce() => (400, "application/problem+json"),
+        CREATION => (201, "application/json"),
+        _ => (200, "application/json"),
+    };
     let head = format!(
-        "HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nReplay-Nonce: {next}\r\n{fields}Content-Length: {}\r\n\r\n",
+        "HTTP/1.1 {code} Status\r\nContent-Type: {media}\r\nReplay-Nonce: {next}\r\n{fields}Content-Length: {}\r\n\r\n",
         body.len()
     );
     let response = step(server, "POST", path, &head, &body)
@@ -159,11 +171,16 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
             payload.as_bytes(),
         )
         .unwrap();
-    let response = if matches!(x.1, Call::Create | Call::Submit | Call::Acknowledge) {
-        response.effect()
-    } else {
-        response
-    };
+    response_step(response, run, x, code)
+}
+
+fn response_step(response: Step, run: Run, x: Exchange, code: u16) -> Step {
+    let response =
+        if matches!(x.1, Call::Create | Call::Acknowledge) || (x.submission() && code == 200) {
+            response.effect()
+        } else {
+            response
+        };
     let response = if run.pause() == Some((x.1, Barrier::AfterEffect)) {
         response
     } else {
@@ -226,8 +243,15 @@ pub(super) fn done(server: &MockServer, id: usize, run: Run, x: Exchange) -> Eve
     assert!(event.request && event.request_bytes > 0);
     assert_eq!(
         event.effect,
-        matches!(x.1, Call::Create | Call::Submit | Call::Acknowledge)
+        matches!(
+            x.1,
+            Call::Create | Call::Acknowledge | Call::Retry | Call::Approved
+        ) || (x == SUBMISSION && !run.bad_nonce())
     );
+    if x == SUBMISSION && run.bad_nonce() {
+        assert_eq!(event.status, Some(400));
+        assert_eq!(event.body_bytes, BAD_NONCE.len());
+    }
     if let Some((cut, at)) = run.pause()
         && x.1 == cut
     {

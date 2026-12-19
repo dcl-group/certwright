@@ -4,17 +4,18 @@ use std::env;
 
 use certwright::{
     Account, AccountIdentity, AccountOrigin, AccountStatus, AttemptSummary, BindingConflict,
-    Certainty, CreationAction, Evidence, Failure, FailureKind, ListingCapability, OrderInput,
-    OrderSnapshot, ReadyOrder, ReleaseKind, Stage,
+    Certainty, CreationAction, Evidence, Failure, FailureKind, FinalizeRetry, ListingCapability,
+    Observed, Observer, OrderInput, OrderOrigin, OrderSnapshot, OrderStatus, ReadyOrder, Rejection,
+    ReleaseKind, RetryHandoff, Stage,
 };
 use tokio::runtime::Builder;
 
 use super::{
-    CHILD, CREATION, Call, Exchange, Fact, Run, SUBMISSION,
+    CHILD, CREATION, Call, Exchange, Fact, Run, SUBMISSION, SUCCESSOR,
     adapters::{Host, Inventory},
     dns,
     fixture::{Csr, ORIGINAL},
-    journal::busy,
+    journal::{Journal, busy},
     journal_id, peer, pipe,
 };
 
@@ -27,6 +28,7 @@ pub(super) fn entry() {
     let startup = pipe::start();
     let run = startup.run;
     let inventory = Inventory::open(startup);
+    pipe::commit(Fact::Open(Journal(&inventory).durability()));
     Builder::new_current_thread()
         .enable_all()
         .build()
@@ -205,12 +207,10 @@ async fn create(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run:
         .new_order(&store.op(client, CREATION), account, input)
         .await;
     match run {
-        Run::Submit
-        | Run::SubmitHead
-        | Run::SubmitLocationCut
-        | Run::Acknowledge
-        | Run::AcknowledgeHead
-        | Run::AcknowledgeParentCut => {
+        _ if run.bad_nonce()
+            || run.pending_order()
+            || matches!(run, Run::Submit | Run::SubmitHead | Run::SubmitLocationCut) =>
+        {
             let created = result.unwrap();
             let row = completed(&created.evidence, CREATION, Certainty::Confirmed);
             save(store, CREATION, &created.value, row);
@@ -218,7 +218,7 @@ async fn create(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run:
                 dns::trigger(store, client, account, &created.value).await;
             }
             let order = created.value.ready().unwrap();
-            let _ = client
+            let result = client
                 .finalize_csr(
                     &store.op(client, SUBMISSION),
                     account,
@@ -226,7 +226,21 @@ async fn create(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run:
                     &ORIGINAL.der(),
                 )
                 .await;
-            panic!("the interrupted submission returned");
+            match run {
+                Run::Retry => accepted(&result.unwrap(), SUCCESSOR),
+                Run::Volatile => {
+                    let failure = result.unwrap_err();
+                    assert_eq!(
+                        (failure.kind, failure.effect),
+                        (FailureKind::Acme, Certainty::Rejected)
+                    );
+                    let [only] = failure.evidence.attempts.as_slice() else {
+                        panic!("volatile rejection authorized another attempt")
+                    };
+                    rejected(only, FinalizeRetry::NoReservation, None);
+                }
+                _ => panic!("the interrupted submission returned"),
+            }
         }
         Run::Missing | Run::Truncated => {
             let failure = result.unwrap_err();
@@ -280,7 +294,7 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
     }
     let reference = restored.unwrap();
     let read = |x| store.op(client, x);
-    if matches!(run, Run::Resolve | Run::Reread) {
+    if matches!(run, Run::Resolve | Run::Reread | Run::Reapprove) {
         let x = here(Call::Unapproved);
         let failure = client
             .read_order(&read(x), account, &reference)
@@ -322,18 +336,89 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
                 Certainty::NotApplicable,
             );
         }
-        Run::Resolve | Run::Reread | Run::ReconcilePending | Run::ReconcileProcessing => {
+        Run::Resolve
+        | Run::Reread
+        | Run::Reapprove
+        | Run::ReconcilePending
+        | Run::ReconcileProcessing => {
             let reply = result.unwrap();
             let row = completed(&reply.evidence, x, Certainty::NotApplicable);
             save(store, x, &reply.value, row);
-            if run == Run::Reread {
-                probe_submissions(store, client, account, &reply.value.ready().unwrap()).await;
+            if matches!(run, Run::Reread | Run::Reapprove) {
+                let ready = reply.value.ready().unwrap();
+                probe_submissions(store, client, account, &ready).await;
+                if run == Run::Reapprove {
+                    let approved = here(Call::Approved);
+                    pipe::commit(Fact::Approve(approved, x));
+                    let result = client
+                        .finalize_csr(&read(approved), account, &ready, &ORIGINAL.der())
+                        .await
+                        .unwrap();
+                    accepted(&result, approved);
+                }
             } else if run.pending_order() {
                 dns::reconcile(store, client, account, &reply.value).await;
             }
         }
         _ => panic!("unexpected reconciliation"),
     }
+}
+
+fn rejected(row: &AttemptSummary, decision: FinalizeRetry, handoff: Option<RetryHandoff>) {
+    assert_eq!(row.id, SUBMISSION.id());
+    assert_eq!((row.status, row.effect), (Some(400), Certainty::Rejected));
+    assert!(row.retry_of.is_none() && row.parent.is_none());
+    assert!(row.settled && row.handed_off() && row.headers_recorded);
+    let rejection = row.rejection.unwrap();
+    assert!(rejection.acknowledged && rejection.reason == Rejection::BadNonce);
+    assert_eq!((row.finalize_retry, row.retry_handoff), (decision, handoff));
+    let pin = row.pin.as_ref().unwrap();
+    assert_eq!(
+        (pin.id, pin.released),
+        (Some(SUBMISSION.pin()), Some(ReleaseKind::Settled))
+    );
+}
+
+fn accepted(reply: &Observed<OrderSnapshot>, x: Exchange) {
+    let evidence = &reply.evidence;
+    assert_eq!(evidence.operation, x.operation());
+    assert_eq!(evidence.journal, Some(journal_id()));
+    assert_eq!(evidence.decisive, Some(x.id()));
+    let row = match evidence.attempts.as_slice() {
+        [prior, next] if x == SUCCESSOR => {
+            rejected(
+                prior,
+                FinalizeRetry::Reserve,
+                Some(RetryHandoff::Admitted(next.id)),
+            );
+            assert_eq!(next.retry_of, Some(prior.id));
+            assert_ne!(prior.id, next.id);
+            assert_ne!(
+                prior.pin.as_ref().unwrap().id,
+                next.pin.as_ref().unwrap().id
+            );
+            next
+        }
+        [only] if x.1 == Call::Approved => {
+            assert_ne!(evidence.operation, SUBMISSION.operation());
+            assert!(only.retry_of.is_none());
+            only
+        }
+        _ => panic!("unexpected finalization retry or refill"),
+    };
+    assert_eq!(row.id, x.id());
+    assert_eq!((row.status, row.effect), (Some(200), Certainty::Confirmed));
+    assert!(row.settled && row.handed_off() && row.headers_recorded);
+    assert_eq!(row.finalize_retry, FinalizeRetry::NoReservation);
+    assert!(row.retry_handoff.is_none() && row.parent.is_none() && row.rejection.is_none());
+    let pin = row.pin.as_ref().unwrap();
+    assert_eq!(
+        (pin.id, pin.released),
+        (Some(x.pin()), Some(ReleaseKind::Settled))
+    );
+    assert_eq!(reply.value.status(), &OrderStatus::Processing);
+    assert_eq!(reply.value.observation().origin(), OrderOrigin::Finalized);
+    assert_eq!(reply.value.observation().observed_by(), x.observation());
 }
 
 async fn probe_submissions(

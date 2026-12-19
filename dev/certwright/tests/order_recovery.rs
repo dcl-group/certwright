@@ -3,6 +3,7 @@
 //! The supervisor keeps the signing key separate from its journal of approvals, order evidence
 //! and leaf pins. It serializes every journal transaction before acknowledging it.
 //! Each child starts a new public client. The independent TLS peer outlives every child.
+//! Only the finalization retry scripts model durable acknowledgment by this surviving parent.
 //! These bounded synchronous test adapters cover worker loss only. Supervisor loss, storage
 //! authentication, power loss and concurrent production transactions need separate evidence.
 #![cfg(test)]
@@ -32,8 +33,8 @@ mod worker;
 use std::time::Duration;
 
 use certwright::{
-    AttemptId, Certainty, FailureKind, JournalId, Method, ObservationId, OperationId, PinId,
-    Purpose,
+    AttemptId, Certainty, Durability, FailureKind, FinalizeRetry, JournalId, Method, ObservationId,
+    OperationId, PinId, Purpose, ReleaseKind,
 };
 use certwright_mock::{Barrier, TlsVersion};
 
@@ -50,7 +51,7 @@ fn journal_id() -> JournalId {
 }
 
 // Every worker has its own intent IDs, except deliberate replays of the original operations.
-// No retry or nonce fallback is expected. Only the account refresh starts with a cold pool.
+// Only the account refresh starts with a cold pool. A retry shares its predecessor's intent.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 #[repr(u8)]
 enum Call {
@@ -69,6 +70,8 @@ enum Call {
     Acknowledge,
     Material,
     Resume,
+    Retry,
+    Approved,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -76,14 +79,15 @@ struct Exchange(u8, Call);
 
 const CREATION: Exchange = Exchange(1, Call::Create);
 const SUBMISSION: Exchange = Exchange(1, Call::Submit);
+const SUCCESSOR: Exchange = Exchange(1, Call::Retry);
 const TRIGGER: Exchange = Exchange(1, Call::Acknowledge);
 
 impl Exchange {
     fn operation(self) -> OperationId {
-        let call = if self.1 == Call::Nonce {
-            Call::Refresh
-        } else {
-            self.1
+        let call = match self.1 {
+            Call::Nonce => Call::Refresh,
+            Call::Retry => Call::Submit,
+            call => call,
         };
         let mut bytes = [1; 16];
         bytes[..2].copy_from_slice(&[self.0, call as u8]);
@@ -113,7 +117,9 @@ impl Exchange {
             Call::Refresh => (Method::Post, Purpose::ReadAccount, peer::ACCOUNT),
             Call::Create => (Method::Post, Purpose::NewOrder, peer::NEW),
             Call::Read | Call::Unapproved => (Method::Post, Purpose::ReadOrder, peer::ORDER),
-            Call::Submit | Call::OtherLeaf => (Method::Post, Purpose::Finalize, peer::FINALIZE),
+            Call::Submit | Call::OtherLeaf | Call::Retry | Call::Approved => {
+                (Method::Post, Purpose::Finalize, peer::FINALIZE)
+            }
             Call::Authorization | Call::RecheckAuthorization => (
                 Method::Post,
                 Purpose::ReadAuthorization,
@@ -132,7 +138,17 @@ impl Exchange {
     }
 
     fn submission(self) -> bool {
-        matches!(self.1, Call::Submit | Call::OtherLeaf)
+        matches!(
+            self.1,
+            Call::Submit | Call::OtherLeaf | Call::Retry | Call::Approved
+        )
+    }
+
+    fn csr(self) -> &'static fixture::Csr {
+        match self.1 {
+            Call::Retry | Call::Approved => &fixture::ORIGINAL,
+            _ => fixture::Csr::for_exchange(self),
+        }
     }
 }
 
@@ -161,9 +177,42 @@ enum Run {
     AcknowledgeParentCut,
     ReconcilePending,
     ReconcileProcessing,
+    RejectionCut,
+    BeforeSettlement,
+    ReservationCut,
+    ReleaseCut,
+    RetryCloseCut,
+    AllocationCut,
+    PinCut,
+    TransferCut,
+    DispatchCut,
+    RetryEffect,
+    Retry,
+    Volatile,
+    Reapprove,
 }
 
 impl Run {
+    // The parent can prove these successors never dispatched after it fences the worker.
+    const UNSENT_RETRY_CUTS: [Self; 8] = [
+        Self::RejectionCut,
+        Self::BeforeSettlement,
+        Self::ReservationCut,
+        Self::ReleaseCut,
+        Self::RetryCloseCut,
+        Self::AllocationCut,
+        Self::PinCut,
+        Self::TransferCut,
+    ];
+
+    fn bad_nonce(self) -> bool {
+        Self::UNSENT_RETRY_CUTS.contains(&self)
+            || matches!(
+                self,
+                Self::DispatchCut | Self::RetryEffect | Self::Retry | Self::Volatile
+            )
+    }
+
     fn pending_order(self) -> bool {
         matches!(
             self,
@@ -180,6 +229,7 @@ impl Run {
             Self::LocatedHead | Self::MissingHead => Some((Call::Create, Barrier::AfterHead)),
             Self::ReadLocationCut => Some((Call::Read, Barrier::AfterHead)),
             Self::Submit => Some((Call::Submit, Barrier::AfterEffect)),
+            Self::RetryEffect => Some((Call::Retry, Barrier::AfterEffect)),
             Self::SubmitHead | Self::SubmitLocationCut => Some((Call::Submit, Barrier::AfterHead)),
             Self::Acknowledge => Some((Call::Acknowledge, Barrier::AfterEffect)),
             Self::AcknowledgeHead | Self::AcknowledgeParentCut => {
@@ -207,6 +257,7 @@ impl Run {
     fn interrupted(self) -> bool {
         self.pause().is_some()
             || self.quarantine_cut()
+            || (self.bad_nonce() && !matches!(self, Self::Retry | Self::Volatile))
             || matches!(self, Self::Truncated | Self::Missing | Self::Conflict)
     }
 }
@@ -223,11 +274,12 @@ enum Head {
 // records and signing inputs use separate length-delimited frames, never diagnostics.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Fact {
+    Open(Durability),
     Allocate(Exchange),
     Pin(Exchange),
     Admit(Exchange),
     Fenced(Exchange),
-    Release(Exchange),
+    Release(Exchange, ReleaseKind),
     Sign,
     Debit(Exchange, usize),
     Handoff(Method, Purpose),
@@ -235,7 +287,16 @@ enum Fact {
     Headers(Exchange, u16, Head),
     Body,
     Quarantine(Exchange, Exchange),
-    Settle(Exchange, Certainty, Option<usize>, Option<FailureKind>),
+    BadNonce(Exchange),
+    Settle(
+        Exchange,
+        Certainty,
+        Option<usize>,
+        Option<FailureKind>,
+        FinalizeRetry,
+    ),
+    CloseRetry(Exchange),
+    Approve(Exchange, Exchange),
     Save(Exchange, u64, bool),
     Authorization(Exchange, bool),
     Challenge(Exchange, bool),
@@ -395,6 +456,85 @@ fn a_later_ready_read_cannot_release_an_interrupted_csr_submission() {
                 refused: 8,
                 unsettled: &[Call::Submit],
             });
+        }
+    }
+}
+
+#[test]
+fn a_live_finalization_retries_bad_nonce_only_with_durable_acknowledgment() {
+    for version in VERSIONS {
+        for run in [Run::Retry, Run::Volatile] {
+            let mut host = Supervisor::new(version);
+            host.run(run);
+            let retry = run == Run::Retry;
+            host.finish(Expected {
+                order_calls: if retry {
+                    &[Call::Create, Call::Submit, Call::Retry]
+                } else {
+                    &[Call::Create, Call::Submit]
+                },
+                requests: if retry { 6 } else { 5 },
+                effects: if retry { 2 } else { 1 },
+                refused: 0,
+                unsettled: &[],
+            });
+        }
+    }
+}
+
+#[test]
+fn worker_loss_after_bad_nonce_requires_cleanup_and_a_new_finalization_decision() {
+    for version in VERSIONS {
+        for cut in Run::UNSENT_RETRY_CUTS {
+            let mut host = Supervisor::new(version);
+            host.recover_retry(cut);
+            host.finish_at(
+                Expected {
+                    order_calls: &[
+                        Call::Create,
+                        Call::Submit,
+                        Call::Read,
+                        Call::Read,
+                        Call::Approved,
+                    ],
+                    requests: 14,
+                    effects: 2,
+                    refused: if matches!(cut, Run::AllocationCut | Run::PinCut | Run::TransferCut) {
+                        9
+                    } else {
+                        8
+                    },
+                    unsettled: &[],
+                },
+                Some(cut),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dispatched_bad_nonce_successor_keeps_its_own_fence_after_worker_loss() {
+    for version in VERSIONS {
+        for cut in [Run::DispatchCut, Run::RetryEffect] {
+            let mut host = Supervisor::new(version);
+            host.recover_retry(cut);
+            let delivered = cut == Run::RetryEffect;
+            host.finish_at(
+                Expected {
+                    order_calls: &[
+                        Call::Create,
+                        Call::Submit,
+                        Call::Retry,
+                        Call::Read,
+                        Call::Read,
+                    ],
+                    requests: if delivered { 14 } else { 13 },
+                    effects: if delivered { 2 } else { 1 },
+                    refused: 8,
+                    unsettled: &[Call::Retry],
+                },
+                Some(cut),
+            );
         }
     }
 }

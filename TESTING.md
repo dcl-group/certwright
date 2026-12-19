@@ -198,6 +198,12 @@ cargo test --locked -p certwright --features https --test orders --test order_re
   operation ID nor another ready view authorizes a duplicate effect. Interrupt the header
   acknowledgment for a conflicting Location or challenge parent. An older approval cannot restore
   the withdrawn reference.
+- For a definitive HTTP 400 badNonce during finalization, compare a live retry against the volatile
+  stop. [Interrupt the successor](dev/certwright/tests/order_recovery/retry.rs) at each
+  acknowledgment boundary. After worker loss, restore the committed facts, repeat cleanup and
+  require a separate caller decision for an authenticated new submission. If the successor dispatch
+  committed, keep its debit and fence even when the peer saw no second POST. The surviving parent
+  models durable transactions only for worker loss.
 - The [competing reads](dev/certwright/tests/order_concurrency.rs) pause delivery of two 200
   responses after both header acknowledgments. Check both completion orders, the resulting
   submission and download permissions, and the observer's retained evidence. Also hold an

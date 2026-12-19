@@ -9,17 +9,17 @@ use std::{
 
 use certwright::{
     AccountClaim, AccountKey, AccountRole, AdapterResult, AttemptOrigin, AwsLcCrypto, BodyBytes,
-    BodyLimits, Client, Clock, CorrelationToken, Dispatched, ExclusionWitness, FramingPolicy,
-    HttpsBody, HttpsTransport, Limits, NeverCancel, OperationContext, OperationId, PinBinding,
-    PinIntent, PinPurpose, PinReservation, ProductVersion, Received, Registry, RegistryError,
-    RegistryId, RegistryResult, ReleaseKind, ReleaseProof, ResolvedAddresses, Resolver,
-    RoutingPolicy, Scope, Signature, Signer, TokioClock, Transport, TransportIdentity,
+    BodyLimits, Client, Clock, CorrelationToken, Dispatched, Durability, ExclusionWitness,
+    FramingPolicy, HttpsBody, HttpsTransport, Limits, NeverCancel, OperationContext, OperationId,
+    PinBinding, PinIntent, PinPurpose, PinReservation, ProductVersion, Received, Registry,
+    RegistryError, RegistryId, RegistryResult, ReleaseKind, ReleaseProof, ResolvedAddresses,
+    Resolver, RoutingPolicy, Scope, Signature, Signer, TokioClock, Transport, TransportIdentity,
 };
 use zeroize::Zeroizing;
 
 use super::{
-    BUDGET, Call, Exchange, Fact, Run, WAIT,
-    fixture::{Bindings, Csr, IP},
+    BUDGET, Call, Exchange, Fact, Run, SUBMISSION, SUCCESSOR, WAIT,
+    fixture::{Bindings, IP},
     journal::Journal,
     journal_id, peer,
     pipe::{self, Startup},
@@ -28,6 +28,7 @@ use super::{
 pub(super) struct Inventory {
     pub bindings: Bindings,
     pub worker: u8,
+    pub durability: Durability,
     pub run: Run,
     pub at: SystemTime,
     pub correlation: CorrelationToken,
@@ -41,6 +42,7 @@ impl Inventory {
         Self {
             bindings: Bindings::new(start.port, &start.key),
             worker: start.worker,
+            durability: start.durability,
             run: start.run,
             at: UNIX_EPOCH
                 .checked_add(Duration::from_secs(start.utc))
@@ -89,6 +91,7 @@ impl Inventory {
             Call::Unapproved,
             Call::Submit,
             Call::OtherLeaf,
+            Call::Approved,
             Call::Authorization,
             Call::Challenge,
             Call::RecheckAuthorization,
@@ -104,19 +107,27 @@ impl Inventory {
             AttemptOrigin::NonceFor(parent) if x.1 == Call::Refresh && parent == x.id() => {
                 Exchange(worker, Call::Nonce)
             }
+            AttemptOrigin::RetryOf(prior)
+                if self.worker == 1 && x == SUBMISSION && prior == SUBMISSION.id() =>
+            {
+                SUCCESSOR
+            }
             _ => panic!("unexpected retry or nonce parent"),
         }
     }
 
     pub fn check_intent(&self, intent: &PinIntent) -> Exchange {
-        let x = self.identify(intent.operation(), AttemptOrigin::Initial);
-        let csr = Csr::for_exchange(x);
         let b = &self.bindings;
         assert_eq!(intent.scope(), b.routing.scope());
         assert_eq!(intent.claim(), b.account.claim());
         let PinPurpose::Finalize(submission) = intent.purpose() else {
             panic!("unexpected registration")
         };
+        let origin = submission
+            .retry_of()
+            .map_or(AttemptOrigin::Initial, AttemptOrigin::RetryOf);
+        let x = self.identify(intent.operation(), origin);
+        let csr = x.csr();
         assert_eq!(submission.account(), b.account.url());
         assert_eq!(submission.order(), &b.target(peer::ORDER));
         assert_eq!(submission.target(), &b.target(peer::FINALIZE));
@@ -124,7 +135,10 @@ impl Inventory {
         assert_eq!(submission.csr_digest(), csr.digest());
         assert_eq!(submission.leaf_fingerprint(), csr.leaf());
         assert_ne!(submission.leaf_fingerprint(), intent.claim().fingerprint());
-        assert!(submission.retry_of().is_none());
+        assert_eq!(
+            submission.retry_of(),
+            (x == SUCCESSOR).then(|| SUBMISSION.id())
+        );
         x
     }
 
@@ -195,12 +209,17 @@ impl Registry for Inventory {
     ) -> impl Future<Output = RegistryResult<()>> + Send {
         let x = self.check_binding(binding);
         assert_eq!(proof.binding(), binding);
-        assert_eq!(proof.kind(), ReleaseKind::Fenced);
+        let kind = if matches!(x, SUBMISSION | SUCCESSOR) || x.1 == Call::Approved {
+            ReleaseKind::Settled
+        } else {
+            ReleaseKind::Fenced
+        };
+        assert_eq!(proof.kind(), kind);
         assert_eq!(
             self.pin.lock().unwrap().as_ref().unwrap().binding(),
             binding
         );
-        pipe::commit(Fact::Release(x));
+        pipe::commit(Fact::Release(x, proof.kind()));
         self.pin.lock().unwrap().take();
         ready(Ok(()))
     }

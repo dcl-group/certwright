@@ -10,8 +10,8 @@ use std::{
 };
 
 use certwright::{
-    AccountKey, AttemptId, AwsLcCrypto, AwsLcSigner, JournalId, ObservationId, OperationId,
-    OrderReference, Signature, Signer, Target,
+    AccountKey, AttemptId, AwsLcCrypto, AwsLcSigner, Durability, JournalId, ObservationId,
+    OperationId, OrderReference, Signature, Signer, Target,
 };
 use certwright_mock::MockServer;
 use tokio::runtime::Builder;
@@ -47,6 +47,7 @@ fn read(input: &mut impl Read) -> Zeroizing<Vec<u8>> {
 pub(super) struct Startup {
     pub run: Run,
     pub worker: u8,
+    pub durability: Durability,
     pub utc: u64,
     pub port: u16,
     pub root: Zeroizing<Vec<u8>>,
@@ -55,7 +56,7 @@ pub(super) struct Startup {
 
 pub(super) fn start() -> Startup {
     let mut input = io::stdin().lock();
-    let [scenario, worker] = fixed(&mut input);
+    let [scenario, worker, durable] = fixed(&mut input);
     let run = [
         Run::LocatedHead,
         Run::Truncated,
@@ -79,13 +80,24 @@ pub(super) fn start() -> Startup {
         Run::AcknowledgeParentCut,
         Run::ReconcilePending,
         Run::ReconcileProcessing,
+        Run::DispatchCut,
+        Run::RetryEffect,
+        Run::Retry,
+        Run::Volatile,
+        Run::Reapprove,
     ]
     .into_iter()
+    .chain(Run::UNSENT_RETRY_CUTS)
     .find(|r| *r as u8 == scenario)
     .unwrap();
     let startup = Startup {
         run,
         worker,
+        durability: match durable {
+            0 => Durability::Volatile,
+            1 => Durability::Durable,
+            _ => panic!("unexpected journal mode"),
+        },
         utc: u64::from_be_bytes(fixed(&mut input)),
         port: u16::from_be_bytes(fixed(&mut input)),
         root: read(&mut input),
@@ -154,8 +166,19 @@ pub(super) struct Channel {
 }
 
 impl Channel {
-    pub fn start(&mut self, run: Run, worker: u8, utc: u64, peer: &MockServer, key: &AccountKey) {
-        self.output.write_all(&[run as u8, worker]).unwrap();
+    pub fn start(
+        &mut self,
+        run: Run,
+        worker: u8,
+        durability: Durability,
+        utc: u64,
+        peer: &MockServer,
+        key: &AccountKey,
+    ) {
+        let durable = u8::from(durability == Durability::Durable);
+        self.output
+            .write_all(&[run as u8, worker, durable])
+            .unwrap();
         self.output.write_all(&utc.to_be_bytes()).unwrap();
         self.output
             .write_all(&peer.addr().port().to_be_bytes())
@@ -290,6 +313,12 @@ pub(super) fn run(run: Run, supervise: impl FnOnce(&mut Channel) + Send) {
         assert_eq!(boundary, Ok(()), "worker deadline at {run:?}");
         #[cfg(unix)]
         assert_eq!(status.code().is_none(), run.interrupted());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            // Child::kill sends SIGKILL on these hosts. A crash must not count as a cut.
+            assert_eq!(status.signal(), run.interrupted().then_some(9));
+        }
         assert_eq!(
             status.success(),
             !run.interrupted(),

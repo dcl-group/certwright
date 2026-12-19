@@ -1,22 +1,23 @@
 //! Worker-side projection of the public observer transactions (design §§4.1 and 10).
 //! The parent serializes and checks the authoritative state before acknowledging a frame.
-//! Leave automatic retry disabled. The fixture accepts no other issuance operation.
+//! Opt in to retry only for the surviving-supervisor experiment.
 
 use std::{future::ready, time::Duration};
 
 use certwright::{
     AdapterError, AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest,
-    BindingConflict, ChallengeRef, CloseRequest, Deferral, Dispatch, DispatchRequest, FailureKind,
-    FinalizeRetry, Issuance, JournalId, LinkStatus, LocationStatus, MediaType, Method, NonceStatus,
-    Observation, ObservationId, ObservationKind, Observer, Plan, Purpose, Receipt, Relation,
-    Settlement, UnsentProof,
+    BindingConflict, ChallengeRef, CloseRequest, Deferral, Dispatch, DispatchRequest, Durability,
+    FailureKind, FinalizeRetry, Issuance, JournalId, LinkStatus, LocationStatus, MediaType, Method,
+    NonceStatus, Observation, ObservationId, ObservationKind, Observer, OrderOrigin, OrderStatus,
+    PinBinding, PinPurpose, Plan, Purpose, Receipt, Rejection, Relation, Settlement, Stage,
+    UnsentProof,
 };
 
 use super::{
-    BUDGET, CREATION, Call, Exchange, Fact, Head, SUBMISSION,
+    BUDGET, CREATION, Call, Exchange, Fact, Head, SUBMISSION, SUCCESSOR,
     adapters::Inventory,
     dns,
-    fixture::{Csr, authorization_expiry, expiry},
+    fixture::{authorization_expiry, expiry},
     journal_id, peer, pipe,
 };
 
@@ -52,9 +53,12 @@ impl Journal<'_> {
         );
         assert!(plan.terms_consent().is_none() && !plan.uses_external_binding());
         let cutoff = match x.1 {
-            Call::Authorization | Call::RecheckAuthorization | Call::Submit | Call::OtherLeaf => {
-                Some(expiry())
-            }
+            Call::Authorization
+            | Call::RecheckAuthorization
+            | Call::Submit
+            | Call::OtherLeaf
+            | Call::Retry
+            | Call::Approved => Some(expiry()),
             Call::Challenge | Call::Acknowledge | Call::UnapprovedAck => {
                 Some(authorization_expiry())
             }
@@ -72,15 +76,15 @@ impl Journal<'_> {
                 b.check_reference(reference);
                 assert!(reference.details().is_none());
             }
-            (Call::Submit | Call::OtherLeaf, Some(Issuance::Finalize { order, csr })) => {
+            (_, Some(Issuance::Finalize { order, csr })) if x.submission() => {
                 assert_eq!(self.0.check_binding(plan.binding().unwrap()), x);
-                let source = if x == SUBMISSION {
+                let source = if x.0 == 1 {
                     CREATION
                 } else {
                     Exchange(x.0, Call::Read)
                 };
                 b.check_order(order.observation(), source, self.0.at, false);
-                Csr::for_exchange(x).check(csr);
+                x.csr().check(csr);
                 assert_eq!(csr.names(), &b.names);
             }
             (
@@ -194,8 +198,27 @@ impl Observer for Journal<'_> {
         journal_id()
     }
 
+    fn durability(&self) -> Durability {
+        // Test double for workers backed by one surviving parent. No disk store,
+        // authenticated recovery or claim about the loss of that parent.
+        self.0.durability
+    }
+
     fn supports_issuance(&self) -> bool {
         true
+    }
+
+    fn close_finalization_retry(
+        &self,
+        prior: &PinBinding,
+    ) -> impl Future<Output = AdapterResult<()>> + Send {
+        let x = self.0.check_binding(prior);
+        assert_eq!(x, SUBMISSION);
+        let closed = pipe::ask(
+            Fact::CloseRetry(x),
+            &[prior.journal().as_bytes(), prior.attempt().as_bytes()],
+        );
+        ready(closed.then_some(()).ok_or(AdapterError::PolicyDenied))
     }
 
     fn allocate(
@@ -209,10 +232,22 @@ impl Observer for Journal<'_> {
         assert_eq!(request.pin_intent().is_some(), x.submission());
         let accepted = if let Some(intent) = request.pin_intent() {
             assert_eq!(self.0.check_intent(intent), x);
-            let csr = Csr::for_exchange(x);
+            let PinPurpose::Finalize(submission) = intent.purpose() else {
+                panic!("unexpected pin intent")
+            };
+            let prior = submission.retry_of();
             pipe::ask(
                 Fact::Allocate(x),
-                &[csr.digest().as_bytes(), csr.leaf().as_bytes()],
+                &[
+                    request.journal().as_bytes(),
+                    intent.operation().as_bytes(),
+                    submission.order().as_str().as_bytes(),
+                    submission.target().as_str().as_bytes(),
+                    &submission.revision().to_be_bytes(),
+                    submission.csr_digest().as_bytes(),
+                    submission.leaf_fingerprint().as_bytes(),
+                    prior.as_ref().map_or(&[][..], |id| id.as_bytes()),
+                ],
             )
         } else {
             pipe::ask(Fact::Allocate(x), &[])
@@ -290,6 +325,9 @@ impl Observer for Journal<'_> {
         if x.1 == Call::Nonce {
             assert!(head.no_store());
             assert_eq!(head.info().media_type(), MediaType::Missing);
+        } else if x == SUBMISSION && self.0.run.bad_nonce() {
+            assert_eq!(head.status(), 400);
+            assert_eq!(head.info().media_type(), MediaType::ProblemJson);
         } else {
             assert_eq!(head.info().media_type(), MediaType::Json);
         }
@@ -355,6 +393,12 @@ impl Observer for Journal<'_> {
                     ]
                 ));
             }
+            ObservationKind::Rejected(Rejection::BadNonce) => {
+                assert_eq!(x, SUBMISSION);
+                assert_eq!(head.status(), 400);
+                assert!(order.is_none() && selection.is_none());
+                pipe::commit(Fact::BadNonce(x));
+            }
             _ => panic!("unexpected observer event"),
         }
         ready(Ok(()))
@@ -369,11 +413,48 @@ impl Observer for Journal<'_> {
             row.parent,
             (x.1 == Call::Nonce).then(|| Exchange(x.0, Call::Refresh).id())
         );
-        assert!(row.retry_of.is_none() && row.rejection.is_none() && row.pin.is_none());
+        assert_eq!(row.retry_of, (x == SUCCESSOR).then(|| SUBMISSION.id()));
+        assert!(row.retry_handoff.is_none());
         assert_eq!(settlement.body_limit(), x.grant());
         assert!(!settlement.may_have_lost_hold());
-        assert_eq!(settlement.finalize_retry(), FinalizeRetry::NoReservation);
-        if let Some(order) = row.issuance.order() {
+        if x.submission() {
+            let pin = row.pin.as_ref().unwrap();
+            assert_eq!(pin.registry, self.0.bindings.account.claim().registry());
+            assert_eq!(pin.id, Some(x.pin()));
+            assert!(pin.released.is_none());
+            if x == SUBMISSION {
+                // RFC 8555 §§6.5 and 6.7. Require the complete top-level refusal.
+                let refusal = row.rejection.unwrap();
+                assert!(refusal.acknowledged && refusal.reason == Rejection::BadNonce);
+                assert_eq!((row.status, row.stage), (Some(400), Stage::BodyComplete));
+                assert!(row.issuance.order().is_none());
+                assert!(
+                    row.problem
+                        .as_ref()
+                        .unwrap()
+                        .problem_type()
+                        .eq("urn:ietf:params:acme:error:badNonce")
+                );
+            } else {
+                assert!(row.rejection.is_none() && row.problem.is_none());
+                assert_eq!((row.status, row.stage), (Some(200), Stage::Validated));
+                let order = row.issuance.order().unwrap();
+                self.0.bindings.check_reference(order.reference());
+                assert_eq!(order.origin(), OrderOrigin::Finalized);
+                assert_eq!(order.observed_by(), x.observation());
+                assert_eq!(order.observed_at(), self.0.at);
+                assert_eq!(order.revision(), 2);
+                assert_eq!(order.details().finalize(), settlement.plan().target());
+                assert_eq!(order.details().status(), &OrderStatus::Processing);
+                assert_eq!(row.issuance.creation(), Some(CREATION.observation()));
+            }
+        } else {
+            assert!(row.rejection.is_none() && row.pin.is_none());
+            assert_eq!(settlement.finalize_retry(), FinalizeRetry::NoReservation);
+        }
+        if !x.submission()
+            && let Some(order) = row.issuance.order()
+        {
             self.0
                 .bindings
                 .check_order(order, x, self.0.at, self.0.run.pending_order());
@@ -397,6 +478,7 @@ impl Observer for Journal<'_> {
             row.effect,
             row.body_bytes,
             settlement.failure(),
+            settlement.finalize_retry(),
         ));
         ready(Ok(()))
     }

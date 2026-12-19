@@ -1,11 +1,12 @@
 //! Match each transaction to the caller's schedule and each debit to the independent peer.
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
-use certwright::{AwsLcSigner, Certainty, FailureKind, Method, Signer};
+use certwright::{AwsLcSigner, Certainty, Durability, FailureKind, FinalizeRetry, Method, Signer};
 use certwright_mock::{Barrier, MockServer, TlsVersion};
 
 use super::{
-    CREATION, Call, Exchange, Expected, Fact, GRANT, Head, Run, SUBMISSION, TRIGGER, WAIT,
+    CREATION, Call, Exchange, Expected, Fact, GRANT, Head, Run, SUBMISSION, SUCCESSOR, TRIGGER,
+    WAIT,
     fixture::Bindings,
     ledger::Ledger,
     peer,
@@ -16,6 +17,7 @@ pub(super) struct Supervisor {
     peer: MockServer,
     version: TlsVersion,
     signer: AwsLcSigner,
+    durability: Durability,
     ledger: Ledger,
     workers: u8,
 }
@@ -31,6 +33,7 @@ impl Supervisor {
             peer,
             version,
             signer,
+            durability: Durability::Volatile,
             ledger: Ledger::new(bindings),
             workers: 0,
         }
@@ -39,6 +42,10 @@ impl Supervisor {
     pub fn run(&mut self, run: Run) {
         self.workers = self.workers.checked_add(1).unwrap();
         let worker = self.workers;
+        // Select the test guarantee once. Restarts must face the same retry policy.
+        if worker == 1 && run.bad_nonce() && run != Run::Volatile {
+            self.durability = Durability::Durable;
+        }
         pipe::run(run, |channel| self.supervise(channel, run, worker));
         // Release only after kill and wait. A normal worker exit cannot count as a cut.
         if let Some((call, at)) = run.pause() {
@@ -57,10 +64,13 @@ impl Supervisor {
         channel.start(
             run,
             worker,
+            self.durability,
             self.ledger.utc,
             &self.peer,
             self.signer.public().unwrap(),
         );
+        channel.expect(Fact::Open(self.durability));
+        channel.reply(true);
         let here = |call| Exchange(worker, call);
         if run == Run::Held {
             assert!(!self.ledger.allocate(channel, here(Call::Discover)));
@@ -71,9 +81,14 @@ impl Supervisor {
         self.send(channel, run, here(Call::Refresh));
         if worker == 1 {
             self.send(channel, run, CREATION);
-            if matches!(run, Run::Submit | Run::SubmitHead | Run::SubmitLocationCut) {
+            if run.bad_nonce()
+                || matches!(run, Run::Submit | Run::SubmitHead | Run::SubmitLocationCut)
+            {
                 self.ledger.save(channel, CREATION, false);
                 self.send(channel, run, SUBMISSION);
+                if run.bad_nonce() && self.ledger.retry(channel, run) {
+                    self.emit(channel, run, SUCCESSOR);
+                }
             } else if run.pending_order() {
                 self.ledger.save(channel, CREATION, true);
                 self.validate(channel, run, worker);
@@ -83,7 +98,7 @@ impl Supervisor {
         }
         if !run.interrupted() {
             channel.finish();
-        } else if run.pause().is_none() && !run.quarantine_cut() {
+        } else if run.pause().is_none() && !run.quarantine_cut() && !run.bad_nonce() {
             channel.expect(Fact::Cut);
         }
     }
@@ -115,7 +130,7 @@ impl Supervisor {
             assert!(!self.ledger.prepare(channel, read));
             return;
         }
-        if matches!(run, Run::Resolve | Run::Reread) {
+        if matches!(run, Run::Resolve | Run::Reread | Run::Reapprove) {
             assert!(!self.ledger.prepare(channel, here(Call::Unapproved)));
         }
         self.send(channel, run, read);
@@ -132,11 +147,18 @@ impl Supervisor {
         if run.pending_order() {
             self.validate(channel, run, worker);
         }
-        if run == Run::Reread {
+        if matches!(run, Run::Reread | Run::Reapprove) {
             assert!(!self.ledger.allocate(channel, SUBMISSION));
             for call in [Call::Submit, Call::OtherLeaf] {
                 assert!(!self.ledger.prepare(channel, here(call)));
-                self.ledger.assert_owner();
+                if !self.ledger.facts.contains(&Fact::BadNonce(SUBMISSION)) {
+                    self.ledger.assert_owner(SUBMISSION);
+                }
+            }
+            if run == Run::Reapprove {
+                let approved = here(Call::Approved);
+                self.ledger.approve_again(channel, approved, read);
+                self.send(channel, run, approved);
             }
         }
     }
@@ -191,6 +213,10 @@ impl Supervisor {
             assert!(self.ledger.prepare(channel, nonce));
             self.exchange(channel, run, nonce);
         }
+        self.emit(channel, run, x);
+    }
+
+    fn emit(&mut self, channel: &mut Channel, run: Run, x: Exchange) {
         if x.route().0 == Method::Post {
             channel.expect(Fact::Sign);
             self.ledger.facts.push(Fact::Sign);
@@ -200,10 +226,15 @@ impl Supervisor {
     }
 
     fn exchange(&mut self, channel: &mut Channel, run: Run, x: Exchange) {
+        self.ledger.debit(channel, x);
+        if x == SUCCESSOR && run == Run::DispatchCut {
+            // The debit survived but its reply never reached the transport.
+            return;
+        }
         let point = self.signer.public().unwrap().public_key().key_bytes();
         let id = peer::enqueue(&self.peer, point, run, x);
         assert_eq!(self.peer.journal().connections.checked_add(1), Some(id));
-        self.ledger.debit(channel, x);
+        channel.reply(true);
         let (method, purpose, _) = x.route();
         self.ledger.commit(channel, Fact::Handoff(method, purpose));
         self.ledger.commit(channel, Fact::Resolve);
@@ -214,7 +245,12 @@ impl Supervisor {
         let lose_reply =
             pause.is_some() && matches!(head, Head::OrderConflict | Head::ParentConflict);
         if pause != Some((x.1, Barrier::AfterEffect)) {
-            self.ledger.headers(channel, x, head);
+            let status = match x {
+                CREATION => 201,
+                SUBMISSION if run.bad_nonce() => 400,
+                _ => 200,
+            };
+            self.ledger.headers(channel, x, status, head);
             if !lose_reply {
                 channel.reply(true);
             }
@@ -226,7 +262,10 @@ impl Supervisor {
             assert_eq!(event.id, id);
             assert_eq!(event.paused, Some(at));
             assert!(event.request);
-            assert_eq!(event.effect, matches!(x, CREATION | SUBMISSION | TRIGGER));
+            assert_eq!(
+                event.effect,
+                matches!(x, CREATION | SUBMISSION | SUCCESSOR | TRIGGER)
+            );
             assert_eq!(event.body_bytes, 0);
             assert_eq!(event.response_bytes == 0, at == Barrier::AfterEffect);
             if at == Barrier::AfterHead && !lose_reply {
@@ -240,6 +279,13 @@ impl Supervisor {
             self.ledger.commit(channel, Fact::Body);
         }
         let event = peer::done(&self.peer, id, run, x);
+        if x == SUBMISSION && run.bad_nonce() {
+            return;
+        }
+        if x == SUCCESSOR || x.1 == Call::Approved {
+            self.ledger.confirm(channel, x, event.body_bytes);
+            return;
+        }
         let (effect, failure) = match (x.1, run) {
             (Call::Read, Run::Conflict | Run::QuarantineCut | Run::LocationQuarantineCut) => {
                 self.ledger.quarantine(channel, x);
@@ -256,8 +302,10 @@ impl Supervisor {
             _ => (Certainty::NotApplicable, None),
         };
         let bytes = (!(x == CREATION && run == Run::Truncated)).then_some(event.body_bytes);
-        self.ledger
-            .commit(channel, Fact::Settle(x, effect, bytes, failure));
+        self.ledger.commit(
+            channel,
+            Fact::Settle(x, effect, bytes, failure, FinalizeRetry::NoReservation),
+        );
     }
 
     fn status(&self, x: Exchange) -> Option<u16> {
@@ -391,7 +439,7 @@ impl Supervisor {
     }
 
     pub fn assert_owner(&self, reads: usize) {
-        self.ledger.assert_owner();
+        self.ledger.assert_owner(SUBMISSION);
         if reads > 0 {
             self.assert_current(Exchange(self.workers, Call::Read));
         }
@@ -402,7 +450,7 @@ impl Supervisor {
             self.count(|f| matches!(f, Fact::Pin(_))),
             contenders.checked_add(1).unwrap()
         );
-        assert_eq!(self.count(|f| matches!(f, Fact::Release(_))), contenders);
+        assert_eq!(self.count(|f| matches!(f, Fact::Release(..))), contenders);
         assert_eq!(
             self.count(|f| matches!(f, Fact::Save(..))),
             reads.checked_add(1).unwrap()
@@ -419,7 +467,56 @@ impl Supervisor {
         self.ledger.facts.iter().copied().filter(select).count()
     }
 
+    pub fn recover_retry(&mut self, cut: Run) {
+        self.run(cut);
+        self.ledger.assert_cut(cut);
+        assert_eq!(self.status(SUBMISSION), Some(400));
+        assert_eq!(self.status(SUCCESSOR), None);
+        let dispatched = matches!(cut, Run::DispatchCut | Run::RetryEffect);
+        let wire = self.peer.journal();
+        assert_eq!(
+            (wire.requests, wire.effects),
+            if cut == Run::RetryEffect {
+                (6, 2)
+            } else {
+                (5, 1)
+            }
+        );
+        assert_eq!(self.ledger.debits().count(), if dispatched { 6 } else { 5 });
+        if dispatched {
+            self.check_recovery_floor();
+        }
+        // A new ready view, the old ID and competitors with either leaf cannot recover
+        // the dead worker's nonce or disturb the recorded owner or reservation.
+        self.run(Run::Reread);
+        self.assert_current(Exchange(self.workers, Call::Read));
+        self.ledger.assert_cut(cut);
+        let before = self.peer.journal();
+        self.ledger.reconcile_retry();
+        let committed = self.ledger.facts.clone();
+        self.ledger.reconcile_retry();
+        assert_eq!(self.ledger.facts, committed);
+        self.ledger.assert_reconciled(cut);
+        assert_eq!(self.peer.journal(), before);
+        assert!(self.ledger.facts.contains(&Fact::Debit(SUBMISSION, GRANT)));
+        assert!(self.ledger.settled(SUBMISSION));
+        if dispatched {
+            self.run(Run::Reread);
+            self.ledger.assert_owner(SUCCESSOR);
+            assert!(self.ledger.facts.contains(&Fact::Debit(SUCCESSOR, GRANT)));
+            assert_eq!(self.workers, 5);
+        } else {
+            self.run(Run::Reapprove);
+            assert_eq!(self.workers, 3);
+            assert_eq!(self.status(Exchange(3, Call::Approved)), Some(200));
+        }
+    }
+
     pub fn finish(self, expected: Expected) {
+        self.finish_at(expected, None);
+    }
+
+    pub fn finish_at(self, expected: Expected, cut: Option<Run>) {
         let Expected {
             order_calls,
             requests,
@@ -437,16 +534,22 @@ impl Supervisor {
             ),
             (requests, requests, effects, 0)
         );
+        let debit_count = requests
+            .checked_add(usize::from(cut == Some(Run::DispatchCut)))
+            .unwrap();
+        let admissions = debit_count
+            .checked_add(usize::from(cut == Some(Run::TransferCut)))
+            .unwrap();
         assert_eq!(
             self.count(|f| matches!(f, Fact::Allocate(_))),
-            requests.checked_add(refused).unwrap()
+            debit_count.checked_add(refused).unwrap()
         );
         assert_eq!(self.count(|f| matches!(f, Fact::Fenced(_))), refused);
-        assert_eq!(self.count(|f| matches!(f, Fact::Admit(_))), requests);
+        assert_eq!(self.count(|f| matches!(f, Fact::Admit(_))), admissions);
         assert_eq!(self.count(|f| matches!(f, Fact::Handoff(..))), requests);
         assert_eq!(self.count(|f| matches!(f, Fact::Resolve)), requests);
         let debits: Vec<_> = self.ledger.debits().collect();
-        assert_eq!(debits.len(), requests);
+        assert_eq!(debits.len(), debit_count);
         assert_eq!(wire.events.len(), requests);
         let posts = debits
             .iter()
@@ -467,14 +570,24 @@ impl Supervisor {
         assert_eq!(open, unsettled);
         assert_eq!(
             self.count(|f| matches!(f, Fact::Settle(..))),
-            requests.checked_sub(unsettled.len()).unwrap()
+            debit_count.checked_sub(unsettled.len()).unwrap()
         );
-        for (event, x) in wire.events.iter().zip(debits) {
+        let delivered: Vec<_> = debits
+            .into_iter()
+            .filter(|x| !(cut == Some(Run::DispatchCut) && *x == SUCCESSOR))
+            .collect();
+        assert_eq!(delivered.len(), wire.events.len());
+        for (event, x) in wire.events.iter().zip(delivered) {
             assert_eq!(event.purpose.to_be_bytes(), [x.0, x.1 as u8]);
             assert_eq!(event.tls, Some(self.version));
             assert!(event.request && event.sni_present && event.request_bytes > 0);
             assert_eq!(event.resumed, Some(false));
-            assert_eq!(event.effect, matches!(x, CREATION | SUBMISSION | TRIGGER));
+            assert_eq!(
+                event.effect,
+                matches!(x, CREATION | SUCCESSOR | TRIGGER)
+                    || x.1 == Call::Approved
+                    || (x == SUBMISSION && !self.ledger.facts.contains(&Fact::BadNonce(x)))
+            );
             assert_eq!(self.status(x), event.status);
             if !self.ledger.settled(x) {
                 assert!(self.ledger.facts.contains(&Fact::Debit(x, GRANT)));

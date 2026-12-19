@@ -7,16 +7,21 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use certwright::{Digest, KeyFingerprint, ObservationId, OrderReference, PinId, Target};
+use certwright::{
+    Digest, KeyFingerprint, ObservationId, OrderReference, PinId, ReleaseKind, Target,
+};
 use zeroize::Zeroizing;
 
 use super::{
-    BUDGET, CREATION, Call, Exchange, Fact, Head, SUBMISSION,
-    fixture::{Bindings, Csr, ORIGINAL, authorization_expiry, expiry},
-    peer,
+    BUDGET, CREATION, Call, Exchange, Fact, Head, SUBMISSION, SUCCESSOR,
+    fixture::{Bindings, ORIGINAL, authorization_expiry, expiry},
+    journal_id, peer,
     pipe::Channel,
     validation::Validation,
 };
+
+#[path = "retry.rs"]
+mod retry;
 
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct OrderRow {
@@ -39,7 +44,15 @@ struct Owner {
     exchange: Exchange,
     view: OrderRow,
     csr: Zeroizing<Vec<u8>>,
-    in_flight: bool,
+    phase: Phase,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    Admitted,
+    InFlight,
+    Reserved(Option<Exchange>),
+    Confirmed,
 }
 
 pub(super) struct Ledger {
@@ -121,24 +134,48 @@ impl Ledger {
     }
 
     pub fn allocate(&mut self, channel: &mut Channel, x: Exchange) -> bool {
-        let fact = Fact::Allocate(x);
-        channel.expect(fact);
+        let allowed = self.record_allocation(channel, x);
+        channel.reply(allowed);
+        allowed
+    }
+
+    fn check_allocation(&self, channel: &mut Channel, x: Exchange) {
+        channel.expect(Fact::Allocate(x));
         if x.submission() {
-            let csr = Csr::for_exchange(x);
+            let csr = x.csr();
+            let view = self.current().unwrap();
+            channel.check(journal_id().as_bytes());
+            channel.check(x.operation().as_bytes());
+            channel.check(view.order.as_str().as_bytes());
+            channel.check(view.finalize.as_str().as_bytes());
+            channel.check(&view.revision.to_be_bytes());
             channel.check(csr.digest().as_bytes());
             channel.check(csr.leaf().as_bytes());
+            if x == SUCCESSOR {
+                channel.check(SUBMISSION.id().as_bytes());
+            } else {
+                channel.check(&[]);
+            }
         }
-        let allowed = self.utc >= self.hold_until && !self.facts.contains(&fact);
+    }
+
+    fn record_allocation(&mut self, channel: &mut Channel, x: Exchange) -> bool {
+        self.check_allocation(channel, x);
+        let fact = Fact::Allocate(x);
+        let allowed = self.utc >= self.hold_until
+            && !self.facts.contains(&fact)
+            && (x != SUCCESSOR || self.assign_successor());
         if allowed {
             self.facts.push(fact);
         }
-        channel.reply(allowed);
         allowed
     }
 
     fn pin(&mut self, channel: &mut Channel, x: Exchange) {
         channel.expect(Fact::Pin(x));
-        let csr = Csr::for_exchange(x);
+        let csr = x.csr();
+        assert!(self.facts.contains(&Fact::Allocate(x)));
+        assert!(!self.facts.contains(&Fact::Fenced(x)));
         assert_ne!(csr.leaf(), self.bindings.account.claim().fingerprint());
         let pin = Pin {
             id: x.pin(),
@@ -147,12 +184,11 @@ impl Ledger {
         };
         assert!(self.reserved.insert(x, pin).is_none());
         self.facts.push(Fact::Pin(x));
-        channel.reply(true);
     }
 
     fn check_pin(&self, x: Exchange) {
         let pin = self.reserved.get(&x).unwrap();
-        let csr = Csr::for_exchange(x);
+        let csr = x.csr();
         assert_eq!(pin.id, x.pin());
         assert_eq!(pin.digest, csr.digest());
         assert_eq!(pin.leaf, csr.leaf());
@@ -166,7 +202,7 @@ impl Ledger {
         channel.check(&view.revision.to_be_bytes());
         channel.check(view.order.as_str().as_bytes());
         channel.check(view.finalize.as_str().as_bytes());
-        channel.check(&Csr::for_exchange(x).der());
+        channel.check(&x.csr().der());
         assert_eq!(self.approved_location().unwrap().url(), &view.order);
         assert!(
             UNIX_EPOCH
@@ -205,15 +241,24 @@ impl Ledger {
                 channel.check(known.url().as_str().as_bytes());
                 self.approved.contains(&x) && self.approved_location().is_some()
             }
-            Call::Submit | Call::OtherLeaf => {
+            Call::Submit | Call::OtherLeaf | Call::Retry | Call::Approved => {
                 let view = self.check_ready(channel, x);
                 self.current().is_some()
-                    && self.owner.as_ref().is_none_or(|owner| {
-                        owner.exchange == x
-                            && !owner.in_flight
-                            && owner.view == *view
-                            && owner.csr.as_slice() == Csr::for_exchange(x).der()
-                    })
+                    && self.owner.as_ref().map_or_else(
+                        || x == SUBMISSION || self.approved.contains(&x),
+                        |owner| {
+                            let authorized = match owner.phase {
+                                Phase::Admitted => owner.exchange == x,
+                                Phase::Reserved(Some(next)) => {
+                                    owner.exchange == SUBMISSION && x == next
+                                }
+                                _ => false,
+                            };
+                            authorized
+                                && owner.view == *view
+                                && owner.csr.as_slice() == x.csr().der()
+                        },
+                    )
             }
             Call::Authorization
             | Call::RecheckAuthorization
@@ -242,22 +287,23 @@ impl Ledger {
         }
     }
 
-    pub fn prepare(&mut self, channel: &mut Channel, x: Exchange) -> bool {
-        assert!(self.allocate(channel, x));
-        if x.submission() {
-            self.pin(channel, x);
-        }
+    fn admit(&mut self, channel: &mut Channel, x: Exchange) -> bool {
         let fact = Fact::Admit(x);
         channel.expect(fact);
         let granted = self.eligible(channel, x);
         if granted {
-            if x.submission() {
+            if x == SUCCESSOR {
+                let owner = self.owner.as_mut().unwrap();
+                assert_eq!(owner.phase, Phase::Reserved(Some(x)));
+                owner.exchange = x;
+                owner.phase = Phase::Admitted;
+            } else if x.submission() {
                 assert!(self.owner.is_none());
                 self.owner = Some(Owner {
                     exchange: x,
                     view: self.latest.clone().unwrap(),
-                    csr: Zeroizing::new(Csr::for_exchange(x).der()),
-                    in_flight: false,
+                    csr: Zeroizing::new(x.csr().der()),
+                    phase: Phase::Admitted,
                 });
             }
             if matches!(x.1, Call::Acknowledge | Call::UnapprovedAck) {
@@ -265,6 +311,16 @@ impl Ledger {
             }
             self.facts.push(fact);
         }
+        granted
+    }
+
+    pub fn prepare(&mut self, channel: &mut Channel, x: Exchange) -> bool {
+        assert!(self.allocate(channel, x));
+        if x.submission() {
+            self.pin(channel, x);
+            channel.reply(true);
+        }
+        let granted = self.admit(channel, x);
         channel.reply(granted);
         if !granted {
             assert!(!self.debits().any(|seen| seen == x));
@@ -273,11 +329,9 @@ impl Ledger {
                 self.validation.refused(x);
             }
             if x.submission() {
-                channel.expect(Fact::Release(x));
-                assert_ne!(self.owner.as_ref().unwrap().exchange, x);
-                self.check_pin(x);
-                self.reserved.remove(&x).unwrap();
-                self.facts.push(Fact::Release(x));
+                channel.expect(Fact::Release(x, ReleaseKind::Fenced));
+                assert!(self.owner.as_ref().is_none_or(|owner| owner.exchange != x));
+                self.release(x, ReleaseKind::Fenced);
                 channel.reply(true);
             }
         }
@@ -292,17 +346,17 @@ impl Ledger {
         if x.submission() {
             let owner = self.owner.as_mut().unwrap();
             assert_eq!(owner.exchange, x);
-            owner.in_flight = true;
+            assert_eq!(owner.phase, Phase::Admitted);
+            owner.phase = Phase::InFlight;
         }
         if matches!(x.1, Call::Acknowledge | Call::UnapprovedAck) {
             self.validation.dispatch(x);
         }
         self.facts.push(fact);
-        channel.reply(true);
     }
 
-    pub fn headers(&mut self, channel: &mut Channel, x: Exchange, head: Head) {
-        let fact = Fact::Headers(x, if x == CREATION { 201 } else { 200 }, head);
+    pub fn headers(&mut self, channel: &mut Channel, x: Exchange, status: u16, head: Head) {
+        let fact = Fact::Headers(x, status, head);
         channel.expect(fact);
         match head {
             Head::Ordinary => {}
@@ -385,16 +439,17 @@ impl Ledger {
         channel.reply(true);
     }
 
-    pub fn assert_owner(&self) {
+    pub fn assert_owner(&self, x: Exchange) {
         let owner = self.owner.as_ref().unwrap();
-        assert!(owner.in_flight);
-        assert_eq!(owner.exchange, SUBMISSION);
+        assert_eq!(owner.phase, Phase::InFlight);
+        assert_eq!(owner.exchange, x);
         assert_eq!(owner.view.source, CREATION.observation());
         assert_eq!(&owner.view.order, self.approved_location().unwrap().url());
         assert!(owner.csr.as_slice() == ORIGINAL.der());
         assert_eq!(self.reserved.len(), 1);
-        self.check_pin(SUBMISSION);
-        assert!(!self.settled(SUBMISSION));
-        assert!(!self.facts.contains(&Fact::Release(SUBMISSION)));
+        self.check_pin(x);
+        assert!(!self.settled(x));
+        assert!(!self.facts.contains(&Fact::Release(x, ReleaseKind::Settled)));
+        assert!(!self.facts.contains(&Fact::Release(x, ReleaseKind::Fenced)));
     }
 }
