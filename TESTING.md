@@ -113,6 +113,8 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    edges, exact source paths, provider selection, registry releases and checksums. Copy the account,
    order, competing read, finalization and both worker suites to that application. Check required
    names before running the tests, since an unavailable feature could otherwise select zero cases.
+   Subtract the ignored cases from the full listing. A required case must run in a normal
+   invocation.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
@@ -191,23 +193,35 @@ cargo test --locked -p certwright --features https --test orders --test order_re
 
 - The [order suite](dev/certwright/tests/orders.rs) uses the public account, order, DNS-01, listing
   and primary download operations. Check every dispatch against the independent peer. Distinguish
-  HTTP credit, reserved body bytes and delivered representations.
+  HTTP credit, reserved body bytes and delivered representations. Interrupt a
+  [budget inquiry](dev/certwright/tests/orders/budget.rs) before a nonce, its fallback or a
+  signature. Recheck credit after a competing operation spends the last available attempt.
 - The [worker suite](dev/certwright/tests/order_recovery.rs) keeps the journal and peer alive,
   terminates the worker at a selected boundary, then starts another process. Preserve an observed
   Location or a quarantine. Reconcile a lost trigger and a lost finalization by reads. Neither a new
   operation ID nor another ready view authorizes a duplicate effect. Interrupt the header
   acknowledgment for a conflicting Location or challenge parent. An older approval cannot restore
-  the withdrawn reference.
+  the withdrawn reference. Check starts and hard stops for each schedule, including workers that run
+  while another process waits for admission.
 - For a definitive HTTP 400 badNonce during finalization, compare a live retry against the volatile
-  stop. [Interrupt the successor](dev/certwright/tests/order_recovery/retry.rs) at each
-  acknowledgment boundary. After worker loss, restore the committed facts, repeat cleanup and
-  require a separate caller decision for an authenticated new submission. If the successor dispatch
-  committed, keep its debit and fence even when the peer saw no second POST. The surviving parent
-  models durable transactions only for worker loss.
+  stop. [Interrupt the worker](dev/certwright/tests/order_recovery/retry.rs) around rejection,
+  settlement, release, closure, allocation, pinning and admission. Repeat the predecessor's release
+  after transfer and check the new owner's pin. Stop the successor at dispatch, after the peer's
+  effect or while acknowledging headers, settlement or release. A committed dispatch keeps its debit
+  and fence even when the peer saw no second POST. An accepted head alone cannot release the pin. A
+  confirmed settlement permits release but still blocks another submission. After worker loss,
+  repeat cleanup. Require a separate caller decision before any eligible new submission.
+- [Interrupt a primary download](dev/certwright/tests/order_recovery/primary.rs) after its head,
+  during settlement or after delivery to the application but before the artifact commit. Without
+  committed settlement, restore the outstanding byte reservation and then record forfeiture.
+  Otherwise keep the measured charge. None of these projections contains a primary. Check that the
+  original operation and a fresh attempt on a spent grant produce no second download. These cases
+  keep the supervisor alive.
 - The [competing reads](dev/certwright/tests/order_concurrency.rs) pause delivery of two 200
   responses after both header acknowledgments. Check both completion orders, the resulting
   submission and download permissions, and the observer's retained evidence. Also hold an
-  acknowledgment signature while a sibling authorization fails.
+  acknowledgment signature while a sibling authorization fails. Reverse the order of
+  [journal settlements](dev/certwright/tests/order_concurrency/settlement.rs) after publication.
 - The [directory refresh tests](dev/certwright/tests/orders/creation/refresh.rs) keep endpoint URLs
   unchanged while replacing the published observation before or after a debit. Exercise both nonce
   methods and the signed parent under each policy.

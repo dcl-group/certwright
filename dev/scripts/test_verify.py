@@ -23,6 +23,7 @@ from verify import (
     normal_dependencies,
     prepare_consumer,
     read_toml,
+    runnable_cases,
     verify_archive,
     verify_declarations,
     verify_lock,
@@ -324,6 +325,26 @@ class MockPolicy(unittest.TestCase):
         ):
             with self.subTest(line=line), self.assertRaises(ValueError):
                 verify_tree(Mock(return_value=line), self.dev)
+
+    def test_workflow_inventory_excludes_ignored_cases(self):
+        tests = self.local[CLIENT] / "tests"
+        tests.mkdir()
+        (tests / "orders.rs").write_text(
+            "#[test]\nfn active() {}\n#[test]\n#[ignore]\nfn paused() {}\n",
+            encoding="utf-8",
+        )
+        self.metadata("")
+
+        def cargo(*command, cwd, capture):
+            self.assertTrue(capture)
+            return subprocess.check_output(
+                ["cargo", *command], cwd=cwd, env=isolated_build_env(cwd)
+            )
+
+        args = ("test", "--frozen", "--quiet", "--test", "orders", "--all-features")
+        listing = cargo(*args, "--", "--list", cwd=self.dev, capture=True)
+        self.assertIn(b"paused: test", listing.splitlines())
+        self.assertEqual(runnable_cases(cargo, self.dev, args), {"active: test"})
 
     def test_feature_matrix(self):
         features = {"default": [], "aws-lc-rs": [], "https": []}

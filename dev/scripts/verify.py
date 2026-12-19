@@ -674,6 +674,18 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
     return root
 
 
+def runnable_cases(cargo, consumer, args):
+    """Exclude ignored test cases that Cargo still reports in a plain listing."""
+
+    def names(*flags):
+        listing = cargo(*args, "--", "--list", *flags, cwd=consumer, capture=True)
+        return {
+            name for name in listing.decode().splitlines() if name.endswith(": test")
+        }
+
+    return names() - names("--ignored")
+
+
 def verify_pair(output, roots, package, cargo, locked):
     """Run the public workflows in a consumer with both extracted packages."""
     name = "certwright-pair"
@@ -734,9 +746,7 @@ def verify_pair(output, roots, package, cargo, locked):
     flags = [flag for suite in suites for flag in ("--test", suite)]
     args = ("test", "--frozen", "--all-features", *flags)
     # A missing feature or accidental cfg must not turn a required suite into a zero-test pass.
-    names = set(
-        cargo(*args, "--", "--list", cwd=consumer, capture=True).decode().splitlines()
-    )
+    names = runnable_cases(cargo, consumer, args)
     require(
         {
             "creation_needs_an_explicit_role_commit_before_a_bound_read: test",
@@ -744,6 +754,11 @@ def verify_pair(output, roots, package, cargo, locked):
             "a_miss_before_acceptance_cannot_authorize_another_registration: test",
             "an_unconfirmed_update_is_reconciled_by_one_explicit_authenticated_read: test",
             "an_accepted_dns01_trigger_survives_fresh_reads_and_new_propagation_evidence: test",
+            "a_live_finalization_retries_bad_nonce_only_with_durable_acknowledgment: test",
+            "worker_loss_after_bad_nonce_requires_cleanup_and_a_new_finalization_decision: test",
+            "a_dispatched_bad_nonce_successor_keeps_its_own_fence_after_worker_loss: test",
+            "losing_the_successor_reply_preserves_the_committed_outcome_and_pin_state: test",
+            "primary::worker_loss_before_primary_commit_keeps_the_download_charge_without_a_candidate: test",
             "a_later_ready_read_cannot_release_an_interrupted_csr_submission: test",
             "losing_the_quarantine_reply_cannot_restore_the_original_location: test",
             "a_delayed_invalid_read_withdraws_the_winning_ready_view_and_blocks_submission: test",
@@ -752,28 +767,62 @@ def verify_pair(output, roots, package, cargo, locked):
             "a_delayed_valid_read_requires_an_explicit_new_poll_for_download: test",
             "a_delayed_immutable_target_substitution_still_quarantines_the_creation: test",
             "a_concurrent_certificate_change_takes_precedence_over_a_weaker_echo_failure: test",
+            "expiry::a_delayed_unknown_status_suspends_a_ready_view_until_a_fresh_read: test",
+            "expiry::a_delayed_shorter_expiry_suspends_the_winning_ready_view: test",
+            "staggered::different_concurrent_defaults_withdraw_ready_until_a_consistent_read: test",
+            "staggered::agreeing_concurrent_defaults_leave_the_winning_ready_view_usable: test",
+            "staggered::an_overlapping_omission_preserves_late_bounds_for_independent_reads: test",
+            "staggered::distinct_positive_bounds_on_staggered_reads_still_quarantine: test",
+            "settlement::a_late_ready_settlement_cannot_reopen_an_invalid_order: test",
+            "settlement::a_late_processing_settlement_preserves_the_newer_certificate: test",
+            "settlement::a_late_ready_settlement_preserves_the_newer_ready_revision: test",
+            "settlement::a_late_ready_settlement_cannot_lift_a_provisional_profile_suspension: test",
+            "sibling::an_expired_sibling_learned_during_signing_prevents_the_trigger_debit: test",
+            "sibling::a_new_earlier_sibling_expiry_restricts_the_existing_trigger_plan: test",
+            "sibling::a_sibling_outliving_the_order_keeps_the_signed_trigger_eligible: test",
+            "sibling::an_unknown_sibling_status_suspends_a_signed_trigger: test",
             "sibling::a_terminal_sibling_during_signing_prevents_the_trigger_debit: test",
             "losing_the_order_header_reply_requires_fresh_permission_to_read_the_original_order: test",
             "dns::diagnostics::issuance_diagnostics_omit_the_approved_value_and_remote_problem: test",
             "dns::a_terminal_sibling_stops_dns_material_approval_and_submission_on_this_order: test",
+            "dns::eligibility::a_denied_challenge_route_still_preserves_a_terminal_sibling: test",
+            "dns::eligibility::unresolved_siblings_require_a_new_authorization_read_and_approval: test",
+            "dns::eligibility::a_missing_optional_expiry_does_not_extend_a_sibling_window_at_dispatch: test",
+            "dns::eligibility::an_unknown_direct_state_suspends_siblings_until_the_parent_is_refreshed: test",
             "dns::an_invalid_direct_challenge_withdraws_an_earlier_sibling_approval: test",
+            "dns::an_ineligible_authorization_prevents_submission_even_after_a_ready_read: test",
+            "dns::eligibility::a_ready_order_honors_a_reused_authorization_expiry_with_an_unread_sibling: test",
+            "finalize::the_original_signed_csr_can_yield_processing_or_immediate_issuance: test",
+            "read::early_processing_or_valid_requires_reconciliation_before_certificate_access: test",
             "read::a_provisional_reference_does_not_hide_an_already_observed_immutable_target: test",
             "read::older_statuses_cannot_reopen_an_issued_failed_or_processing_order: test",
+            "preflight::a_ready_read_cannot_erase_the_known_order_expiry_by_omission: test",
+            "read::an_order_problem_survives_cancellation_during_settlement_without_authorizing_retry: test",
             "read::an_invalid_validity_interval_cannot_establish_a_conflicting_order: test",
             "creation::refresh::same_map_refresh_stops_profiled_creation_and_its_nonce_children: test",
             "creation::refresh::same_map_refresh_preserves_unprofiled_creation_and_its_nonce_children: test",
             "creation::refresh::same_map_refresh_stops_local_pebble_download_and_its_nonce_children: test",
             "creation::refresh::same_map_refresh_preserves_ordinary_download_and_its_nonce_children: test",
+            "download::bodyless::a_primary_204_keeps_the_path_and_returns_the_byte_grant: test",
+            "download::bodyless::a_primary_304_keeps_the_path_without_charging_the_hypothetical_length: test",
+            "download::bodyless::a_nonce_get_304_keeps_two_http_debits_without_a_path_or_body_charge: test",
+            "download::bodyless::returning_the_byte_grant_never_refunds_an_http_debit: test",
+            "download::bodyless::a_refused_204_or_an_unread_202_forfeits_the_primary_grant: test",
+            "download::bodyless::a_lost_primary_304_acknowledgment_cannot_release_the_grant: test",
             "download::nonce::stopping_at_the_acknowledged_get_preserves_the_grant_but_discards_the_nonce: test",
             "download::nonce::an_unusable_nonce_does_not_spend_a_bodyless_get_grant: test",
             "download::nonce::a_lost_acknowledgment_or_refused_204_cannot_release_the_get_grant: test",
             "download::nonce::an_exhausted_collection_cannot_allocate_the_nonce_fallback: test",
             "download::the_nonce_can_spend_the_last_collection_attempt_without_a_path_request: test",
+            "ledger::budget::a_cooperative_stop_fences_the_parent_while_the_inquiry_is_pending: test",
+            "ledger::budget::a_dropped_inquiry_leaves_the_admission_for_caller_recovery: test",
+            "ledger::budget::an_available_reply_cannot_replace_the_atomic_dispatch_check: test",
             "listing::the_last_search_credit_stops_both_parent_kinds_before_signing: test",
             "listing::shared_budget_decisions_are_distinct_and_fence_the_admitted_parent: test",
             "listing::settled::a_settled_page_error_releases_only_the_page_marker: test",
             "listing::settled::a_settled_inspection_error_releases_only_the_candidate_marker: test",
             "listing::settled::an_incomplete_success_remains_busy_and_uncertain_holds_block_the_scope: test",
+            "listing::settled::settling_a_page_or_inspection_preserves_the_other_unresolved_marker: test",
             "collection::history::a_fresh_order_read_preserves_the_original_download_and_nonce_charges: test",
             "collection::history::a_changed_nonce_endpoint_keeps_both_cold_operations_on_the_same_certificate: test",
             "collection::the_ledger_namespace_must_match_the_creation_even_with_matching_dispatches: test",
