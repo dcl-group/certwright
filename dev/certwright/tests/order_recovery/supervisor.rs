@@ -23,6 +23,7 @@ pub(super) struct Supervisor {
     durability: Durability,
     ledger: Ledger,
     workers: u8,
+    hard_stops: u8,
 }
 
 impl Supervisor {
@@ -39,6 +40,7 @@ impl Supervisor {
             durability: Durability::Volatile,
             ledger: Ledger::new(bindings),
             workers: 0,
+            hard_stops: 0,
         }
     }
 
@@ -49,7 +51,10 @@ impl Supervisor {
         if worker == 1 && run.bad_nonce() && run != Run::Volatile {
             self.durability = Durability::Durable;
         }
-        pipe::run(run, |channel| self.supervise(channel, run, worker));
+        let exit = pipe::run(run, |channel| self.supervise(channel, run, worker));
+        if !exit.success() {
+            self.hard_stops = self.hard_stops.checked_add(1).unwrap();
+        }
         // Release only after kill and wait. A normal worker exit cannot count as a cut.
         if let Some((call, at)) = run.pause() {
             let id = self.peer.journal().connections;
@@ -563,12 +568,16 @@ impl Supervisor {
 
     pub fn finish_at(self, expected: Expected, cut: Option<Run>) {
         let Expected {
+            workers,
+            hard_stops,
             order_calls,
             requests,
             effects,
             refused,
             unsettled,
         } = expected;
+        // Include workers started inside a preloaded worker's admission window.
+        assert_eq!((self.workers, self.hard_stops), (workers, hard_stops));
         let wire = self.peer.journal();
         assert_eq!(
             (

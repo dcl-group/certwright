@@ -302,6 +302,8 @@ fn worker_loss_before_primary_commit_keeps_the_download_charge_without_a_candida
             host.recover_primary(cut);
             host.finish_at(
                 Expected {
+                    workers: 3,
+                    hard_stops: 2,
                     order_calls: &[
                         Call::Create,
                         Call::Submit,

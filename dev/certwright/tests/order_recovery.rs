@@ -355,6 +355,8 @@ enum Fact {
 
 #[derive(Clone, Copy)]
 struct Expected {
+    workers: u8,
+    hard_stops: u8,
     order_calls: &'static [Call],
     requests: usize,
     effects: usize,
@@ -376,6 +378,8 @@ fn an_acknowledged_location_survives_worker_loss_before_body_delivery() {
             host.assert_creation(true, cut == Run::Truncated);
             host.run(Run::Resolve);
             host.finish(Expected {
+                workers: 2,
+                hard_stops: 1,
                 order_calls: &[Call::Create, Call::Read],
                 requests: 8,
                 effects: 1,
@@ -399,6 +403,8 @@ fn a_missing_location_never_authorizes_a_read_or_another_creation() {
             host.assert_creation(false, cut == Run::Missing);
             host.run(Run::Blocked);
             host.finish(Expected {
+                workers: 2,
+                hard_stops: 1,
                 order_calls: &[Call::Create],
                 requests: 7,
                 effects: 1,
@@ -425,6 +431,8 @@ fn a_conflicting_read_revokes_the_creation_even_for_a_previously_approved_worker
         host.assert_quarantined();
         host.run(Run::Blocked);
         host.finish(Expected {
+            workers: 4,
+            hard_stops: 2,
             order_calls: &[Call::Create, Call::Read],
             requests: 14,
             effects: 1,
@@ -447,6 +455,8 @@ fn losing_the_quarantine_reply_cannot_restore_the_original_location() {
             host.assert_quarantined();
             host.run(Run::Blocked);
             host.finish(Expected {
+                workers: 3,
+                hard_stops: 2,
                 order_calls: &[Call::Create, Call::Read],
                 requests: 11,
                 effects: 1,
@@ -470,6 +480,8 @@ fn losing_the_order_header_reply_requires_fresh_permission_to_read_the_original_
         host.run(Run::Resolve);
         host.assert_current(Exchange(5, Call::Read));
         host.finish(Expected {
+            workers: 5,
+            hard_stops: 2,
             order_calls: &[Call::Create, Call::Read, Call::Read, Call::Read],
             requests: 19,
             effects: 1,
@@ -496,6 +508,8 @@ fn a_later_ready_read_cannot_release_an_interrupted_csr_submission() {
                 host.assert_owner(reads);
             }
             host.finish(Expected {
+                workers: if cut == Run::Submit { 5 } else { 3 },
+                hard_stops: 1,
                 order_calls: &[Call::Create, Call::Submit, Call::Read, Call::Read],
                 requests: 13,
                 effects: 2,
@@ -514,6 +528,8 @@ fn a_live_finalization_retries_bad_nonce_only_with_durable_acknowledgment() {
             host.run(run);
             let retry = run == Run::Retry;
             host.finish(Expected {
+                workers: 1,
+                hard_stops: 0,
                 order_calls: if retry {
                     &[Call::Create, Call::Submit, Call::Retry]
                 } else {
@@ -536,6 +552,8 @@ fn worker_loss_after_bad_nonce_requires_cleanup_and_a_new_finalization_decision(
             host.recover_retry(cut);
             host.finish_at(
                 Expected {
+                    workers: 3,
+                    hard_stops: 1,
                     order_calls: &[
                         Call::Create,
                         Call::Submit,
@@ -567,6 +585,8 @@ fn a_dispatched_bad_nonce_successor_keeps_its_own_fence_after_worker_loss() {
             let delivered = cut == Run::RetryEffect;
             host.finish_at(
                 Expected {
+                    workers: 5,
+                    hard_stops: 1,
                     order_calls: &[
                         Call::Create,
                         Call::Submit,
@@ -593,6 +613,8 @@ fn losing_the_successor_reply_preserves_the_committed_outcome_and_pin_state() {
             host.recover_retry(cut);
             host.finish_at(
                 Expected {
+                    workers: 3,
+                    hard_stops: 1,
                     order_calls: &[
                         Call::Create,
                         Call::Submit,
@@ -636,6 +658,8 @@ fn an_accepted_dns01_trigger_survives_fresh_reads_and_new_propagation_evidence()
             host.run(Run::ReconcileProcessing);
             host.assert_trigger(2);
             host.finish(Expected {
+                workers: if cut == Run::Acknowledge { 5 } else { 3 },
+                hard_stops: 1,
                 order_calls: &[
                     Call::Create,
                     Call::Authorization,

@@ -286,7 +286,10 @@ impl Drop for Worker {
     }
 }
 
-pub(super) fn run(run: Run, supervise: impl FnOnce(&mut Channel) + Send) {
+pub(super) fn run(
+    run: Run,
+    supervise: impl FnOnce(&mut Channel) + Send,
+) -> std::process::ExitStatus {
     let mut child = Worker(
         Command::new(env::current_exe().unwrap())
             .args(["--exact", "order_worker", "--nocapture", "--test-threads=1"])
@@ -332,5 +335,6 @@ pub(super) fn run(run: Run, supervise: impl FnOnce(&mut Channel) + Send) {
             !run.interrupted(),
             "worker exit at {run:?}"
         );
-    });
+        status
+    })
 }
