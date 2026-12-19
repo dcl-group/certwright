@@ -5,7 +5,7 @@ use certwright::{DirectoryUrl, ProviderId, Purpose, Receipt, RoutingPolicy, Scop
 
 use crate::{
     BASE, DIRECTORY, limits, measured, parts,
-    protocol::{self, IndexStatus, LinkStatus, ResponseInfo},
+    protocol::{self, IndexStatus, LinkStatus, Relation, ResponseInfo},
     sample,
     transport::ResponseFields,
 };
@@ -54,7 +54,13 @@ fn exercise(input: &[u8]) -> Option<ResponseInfo> {
         let parsed = Target::parse(public.target(), &caps).unwrap();
         assert!(parsed.same_origin(receipt.target()));
         assert_eq!(parsed, Target::parse(resource.target(), &caps).unwrap());
-        assert_eq!(public.relations().len(), resource.relations().len());
+        let kinds = resource.relations().iter().map(|kind| match kind {
+            Relation::Alternate => certwright::Relation::Alternate,
+            Relation::OptionalAlternate => certwright::Relation::OptionalAlternate,
+            Relation::Next => certwright::Relation::Next,
+            Relation::Up => certwright::Relation::Up,
+        });
+        assert!(public.relations().iter().copied().eq(kinds));
     }
     for human in [info.help(), info.terms_of_service_links()] {
         assert!(human.len() <= 32 && human.iter().all(|link| link.as_str().len() <= 8192));
@@ -151,6 +157,8 @@ mod tests {
         let unsafe_anchor = br#"</directory>; rel="index help"; anchor="/a%2fb""#.as_slice();
         let mixed = br#"</directory>; rel="up INDEX alternate""#.as_slice();
         for (a, b, expected) in [
+            (other, other, Mismatch),
+            (other, b"</second>; rel=index".as_slice(), Ambiguous),
             (other, matched, Ambiguous),
             (other, mixed, Ambiguous),
             (matched, unsafe_index, Invalid),

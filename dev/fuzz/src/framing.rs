@@ -282,6 +282,21 @@ mod tests {
     fn declared_lengths_at_the_grant_boundary_remain_metadata() {
         // Design §§4.3 and 4.5. An over-grant length suppresses the GET read without refusal.
         for n in [65_535, 65_536, 65_537] {
+            // Complete the hypothetical GET too. An in-range positive control
+            // distinguishes a mistaken refusal from a shorter test payload.
+            let mut data = crate::DIRECTORY.to_vec();
+            data.resize(n, b' ');
+            let length = n.to_string();
+            let reply = crate::sample(
+                200,
+                &[
+                    ("Content-Length", length.as_bytes()),
+                    ("Content-Type", b"application/json"),
+                ],
+                &data,
+            );
+            assert_eq!(reply.outcome.is_ok(), n <= 65_536);
+            assert_eq!(reply.reads, usize::from(n <= 65_536));
             for (method, frame) in [('G', Fixed(n)), ('H', Bodyless)] {
                 let input = format!("{method}200\0L{n}\0W17");
                 assert_eq!(

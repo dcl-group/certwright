@@ -85,6 +85,8 @@ def index_contexts():
         matched + b'\0<x>; rel="index',
     )
     for first, last in (
+        (other, other),
+        (other, b"</second>; rel=index"),
         (other, matched),
         (other, mixed),
         (matched, unsafe),
