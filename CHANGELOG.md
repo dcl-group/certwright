@@ -220,3 +220,5 @@
   available and require fresh authorization for new changes after operator resolution.
 - Preserve a complete account read or contact update when an optional Location is unusable. Keep the
   header diagnostic and the original authenticated URL.
+- Reject an expired directory observation before checking whether a valid profile name is
+  advertised.

@@ -115,6 +115,17 @@ fn only_successful_publication_or_owner_loss_expires_a_choice() {
         original.select_profile("p", owner.limits()).unwrap_err(),
         FailureKind::BindingMismatch
     );
+    // A superseded capability list cannot answer whether any name is advertised.
+    assert_eq!(
+        original
+            .select_profile("absent", owner.limits())
+            .unwrap_err(),
+        FailureKind::BindingMismatch
+    );
+    assert_eq!(
+        original.select_profile("", owner.limits()).unwrap_err(),
+        FailureKind::InvalidInput
+    );
     let next = fresh.select_profile("p", owner.limits()).unwrap();
     let withdrawn = fetch(&owner, 4).unwrap().value;
     assert_eq!(

@@ -50,8 +50,8 @@ impl DirectorySnapshot {
     ///
     /// Returns [`FailureKind::InvalidInput`] for an empty name, Unicode control character
     /// or excess UTF-8 bytes under either the profile or JSON key limit. Returns
-    /// [`FailureKind::Unsupported`] for an unadvertised name and [`FailureKind::BindingMismatch`]
-    /// for an expired observation.
+    /// [`FailureKind::BindingMismatch`] for an expired observation, then
+    /// [`FailureKind::Unsupported`] for an unadvertised name on a live observation.
     pub fn select_profile(
         &self,
         name: &str,
@@ -60,6 +60,10 @@ impl DirectorySnapshot {
         if !valid_profile_name(name, limits) {
             return Err(FailureKind::InvalidInput);
         }
+        // A superseded list cannot establish whether a valid name is supported.
+        if !self.guard(true).live() {
+            return Err(FailureKind::BindingMismatch);
+        }
         if !self
             .data()
             .profiles()
@@ -67,9 +71,6 @@ impl DirectorySnapshot {
             .any(|profile| profile.name() == name)
         {
             return Err(FailureKind::Unsupported);
-        }
-        if !self.guard(true).live() {
-            return Err(FailureKind::BindingMismatch);
         }
         Ok(ProfileSelection {
             directory: self.clone(),
