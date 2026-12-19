@@ -30,6 +30,8 @@ mod identity;
 #[cfg(test)]
 mod jose;
 mod names;
+#[cfg(test)]
+mod nonce;
 mod protocol;
 mod registry;
 mod routing;
