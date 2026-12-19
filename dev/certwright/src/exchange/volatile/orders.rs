@@ -145,6 +145,11 @@ impl Row {
             && &self.account == intent.account().url()
             && self.input.names() == intent.names()
             && self.input.profile().map(crate::ProfileSelection::name) == intent.requested_profile()
+            && intent.same_predecessor(
+                self.input
+                    .predecessor()
+                    .map(crate::EligiblePredecessor::certificate),
+            )
     }
 
     fn ready(&self, current: &OrderObservation, csr: &CheckedCsr) -> Result<(), FailureKind> {
@@ -281,11 +286,18 @@ impl Orders {
     pub(super) fn admit(&mut self, plan: &Plan) -> Result<(), FailureKind> {
         match plan.issuance() {
             Some(Issuance::Create(input)) => {
-                if self
-                    .rows
-                    .values()
-                    .any(|row| row.unresolved && row.input.names() == input.names())
-                {
+                if self.rows.values().any(|row| {
+                    row.unresolved
+                        && (row.input.names() == input.names()
+                            || row
+                                .input
+                                .predecessor()
+                                .zip(input.predecessor())
+                                .is_some_and(|(previous, requested)| {
+                                    previous.certificate().identifier()
+                                        == requested.certificate().identifier()
+                                }))
+                }) {
                     return Err(FailureKind::PolicyDenied);
                 }
                 let id = ObservationId::new(plan.journal(), plan.attempt());

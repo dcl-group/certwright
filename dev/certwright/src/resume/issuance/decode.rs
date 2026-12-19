@@ -101,6 +101,7 @@ pub(super) struct Request {
     creation_attempt: Option<StoredText>,
     expected_names: Option<Zeroizing<Vec<String>>>,
     requested_profile: Option<StoredText>,
+    replaces: Option<StoredText>,
 }
 
 impl Fields for Request {
@@ -111,7 +112,7 @@ impl Fields for Request {
         map: &mut M,
         limits: &Limits,
     ) -> Result<(), M::Error> {
-        // Design §10.1 and ACME Profiles draft 03 §§3–4. This stage accepts no replaces.
+        // Design §10.1, ACME Profiles draft 03 §§3–4 and RFC 9773 §5.
         match key {
             "intent" => self.intent = Some(text(map, ID_CHARS)?),
             "creation_journal" => self.creation_journal = Some(text(map, ID_CHARS)?),
@@ -124,6 +125,9 @@ impl Fields for Request {
             "requested_profile" => {
                 self.requested_profile = Some(text(map, limits.profile_name_bytes())?);
             }
+            // RFC 9773 §4.1 and design §9.1. 64 and 20 octets encode to 86 and 27
+            // unpadded characters, with a single period between them.
+            "replaces" => self.replaces = Some(text(map, crate::ari::MAX_ID_CHARS)?),
             _ => header.member(key, map, limits)?,
         }
         Ok(())
@@ -133,6 +137,12 @@ impl Fields for Request {
 impl Request {
     pub(super) fn check(self, trusted: &OrderIntent) -> Result<(), ResumeError> {
         let creation = trusted.creation();
+        let predecessor = self
+            .replaces
+            .as_ref()
+            .map(|wire| crate::AriIdentifier::from_canonical(wire.as_str()))
+            .transpose()
+            .map_err(|_| ResumeError::InvalidRecord)?;
         if !matches_binary(&required(self.intent)?, trusted.operation().as_bytes())
             || !matches_binary(
                 &required(self.creation_journal)?,
@@ -144,6 +154,7 @@ impl Request {
             )
             || self.requested_profile.as_ref().map(|value| value.as_str())
                 != trusted.requested_profile()
+            || predecessor.as_ref() != trusted.predecessor().map(crate::Predecessor::identifier)
         {
             return Err(ResumeError::BindingMismatch);
         }

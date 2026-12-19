@@ -89,16 +89,26 @@ pub(super) fn payload(der: &[u8]) -> String {
 // RFC 5280 §§4.1, 4.2.1.3, 4.2.1.9 and Appendix A.1. Keep the signer separate
 // from the loopback TLS root. These two objects exercise syntax and byte preservation only.
 pub(super) fn chain(key: &EcdsaKeyPair) -> [Vec<u8>; 2] {
+    issued_chain(key, NAMES, &[2], None)
+}
+
+// RFC 5280 §§4.1.2.2 and 4.2.1.1. The serial already includes its DER sign octet.
+pub(super) fn issued_chain(
+    key: &EcdsaKeyPair,
+    names: &[&str],
+    serial: &[u8],
+    aki: Option<&[u8]>,
+) -> [Vec<u8>; 2] {
     fn name(common: &[u8]) -> Vec<u8> {
         let pair = sequence(&[field(6, &[0x55, 4, 3]), field(0x0c, common)]);
         sequence(&[field(0x31, &pair)])
     }
     let issuer = leaf();
     let certificate =
-        |serial: u8, subject: &[u8], public: &EcdsaKeyPair, extensions: &[Vec<u8>]| {
+        |number: &[u8], subject: &[u8], public: &EcdsaKeyPair, extensions: &[Vec<u8>]| {
             let tbs = sequence(&[
                 field(0xa0, &field(2, &[2])),
-                field(2, &[serial]),
+                field(2, number),
                 algorithm(),
                 name(b"private-test-issuer"),
                 sequence(&[field(0x17, b"300101000000Z"), field(0x17, b"300201000000Z")]),
@@ -119,9 +129,21 @@ pub(super) fn chain(key: &EcdsaKeyPair) -> [Vec<u8>; 2] {
         critical,
         field(4, &field(3, &[2, 4])),
     ]);
+    let mut extensions = vec![san(names)];
+    if let Some(id) = aki {
+        extensions.push(sequence(&[
+            field(6, &[0x55, 29, 35]),
+            field(4, &sequence(&[field(0x80, id)])),
+        ]));
+    }
     [
-        certificate(2, b"leaf.test", key, &[san(NAMES)]),
-        certificate(1, b"private-test-issuer", &issuer, &[constraints, signing]),
+        certificate(serial, b"leaf.test", key, &extensions),
+        certificate(
+            &[1],
+            b"private-test-issuer",
+            &issuer,
+            &[constraints, signing],
+        ),
     ]
 }
 

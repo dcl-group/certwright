@@ -90,6 +90,7 @@ impl Peer {
             Purpose::ReadAuthorization,
             Purpose::Finalize,
             Purpose::Download,
+            Purpose::RenewalInfo,
         ] {
             routes = routes
                 .with_address(purpose, url.target(), Ipv4Addr::LOCALHOST.into())
@@ -229,7 +230,7 @@ impl Peer {
     pub(super) async fn discover(&self) -> DirectorySnapshot {
         let origin = self.server.origin();
         let body = format!(
-            r#"{{"newNonce":"{origin}{NONCE}","newAccount":"{origin}{REGISTER}","newOrder":"{origin}{NEW_ORDER}","meta":{{"termsOfService":"{TERMS}",{PROFILES}}}}}"#
+            r#"{{"newNonce":"{origin}{NONCE}","newAccount":"{origin}{REGISTER}","newOrder":"{origin}{NEW_ORDER}","renewalInfo":"{origin}/renewal","meta":{{"termsOfService":"{TERMS}",{PROFILES}}}}}"#
         );
         self.queue(
             self.step("GET", DIRECTORY, 200, JSON, &body)
@@ -335,6 +336,10 @@ impl Peer {
         } else {
             (CREATE, "")
         };
+        self.created(nonce, payload, echo)
+    }
+
+    pub(super) fn created(&self, nonce: &str, payload: &str, echo: &str) -> Step {
         let fields = format!("{JSON}Location: {ORDER}\r\nReplay-Nonce: BA\r\n");
         self.signed(
             NEW_ORDER,

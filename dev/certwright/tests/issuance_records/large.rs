@@ -1,6 +1,6 @@
 //! RFC 8555 §§7.1.3 and 7.4, design §§4.3, 10.1 and 15.2.
 //! Mirrors docs/vectors/boundaries.mjs checkOrderSize using public client types.
-//! The maximal local projection excludes the unsupported replacement extension.
+//! The original order has no replacement. An added identifier must fail its protected join.
 
 use certwright::{DnsNames, Limits, OrderRecord, RecordVersion, ResumeError};
 use serde_json::{Value, json, to_vec};
@@ -156,7 +156,7 @@ fn full_wire_example_and_joint_local_maxima_keep_all_fields_and_exact_bytes() {
 }
 
 #[test]
-fn reject_excess_array_entries_url_bytes_and_unsupported_replacements() {
+fn reject_excess_array_entries_url_bytes_and_unrequested_replacements() {
     let mut doc = document(true);
     let routes = routing(&url("d", 512), 1);
     let parent = account(
@@ -173,22 +173,20 @@ fn reject_excess_array_entries_url_bytes_and_unsupported_replacements() {
         &url("o", 8_192),
         &routes,
     );
-    let reject = |doc: &Value| {
+    let error = |doc: &Value| {
         let bytes = to_vec(doc).unwrap();
         assert!(bytes.len() < limits().order_resume_bytes());
-        assert_eq!(
-            OrderRecord::decode(
-                &bytes,
-                RecordVersion::new(id(1), 1),
-                &parent,
-                &trusted,
-                &routes,
-                &limits(),
-            )
-            .unwrap_err(),
-            ResumeError::InvalidRecord
-        );
+        OrderRecord::decode(
+            &bytes,
+            RecordVersion::new(id(1), 1),
+            &parent,
+            &trusted,
+            &routes,
+            &limits(),
+        )
+        .unwrap_err()
     };
+    let reject = |doc: &Value| assert_eq!(error(doc), ResumeError::InvalidRecord);
     for (field, extra) in [
         ("expected_names", json!(name(128, true))),
         ("authorizations", json!(url("extra", 8_192))),
@@ -206,6 +204,98 @@ fn reject_excess_array_entries_url_bytes_and_unsupported_replacements() {
     doc["authorizations"][0] = json!(url("too-long", 8_193));
     reject(&doc);
     doc["authorizations"][0] = json!(url("a0", 8_192));
+    // RFC 9773 §§4.1 and 5. A well-formed identifier cannot change the approved request.
     doc["replaces"] = json!(format!("{}.AQ", IDS[7]));
-    reject(&doc);
+    assert_eq!(error(&doc), ResumeError::BindingMismatch);
+    for malformed in [
+        "no-separator",
+        "AQ.AA",
+        "AQ.gA",
+        "AQ.AQ==",
+        "AQ.AQ.AQ",
+        &"A".repeat(115),
+    ] {
+        doc["replaces"] = json!(malformed);
+        reject(&doc);
+    }
+}
+
+#[cfg(feature = "aws-lc-rs")]
+#[test]
+fn the_longest_canonical_replacement_survives_the_joint_local_maxima() {
+    // RFC 9773 §§4.1 and 5, design §§9.1 and 10.1. This test authenticates a synthetic
+    // history, including a deliberately expired leaf. No new request is authorized.
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use certwright::{AwsLcCrypto, Crypto, IssuanceRecord, OrderReference, Predecessor};
+
+    let mut doc = document(true);
+    let caps = limits();
+    let routes = routing(&url("d", 512), 1);
+    let parent = account(
+        &routes,
+        RecordVersion::new(id(3), 1),
+        "https://ca.example/k",
+        13,
+    );
+    let names = DnsNames::parse((0..128).map(|i| name(i, true)), &caps).unwrap();
+    let original = reference(
+        &parent,
+        names,
+        Some(&"\"".repeat(256)),
+        &url("o", 8192),
+        &routes,
+    );
+    let mut serial = [0x80; 20];
+    serial[0] = 0;
+    let der = super::envelope::leaf(&[1; 64], &serial);
+    let issuance = IssuanceRecord::from_trusted_classic(
+        parent.reference(),
+        id(7),
+        AwsLcCrypto.sha256(&der).unwrap(),
+    );
+    // The published Appendix A object uses year 0001 for both validity bounds.
+    let cutoff = UNIX_EPOCH
+        .checked_sub(Duration::from_hours(17_259_888))
+        .unwrap();
+    let previous = Predecessor::from_trusted(
+        &issuance,
+        &der,
+        DnsNames::parse([name(0, true)], &caps).unwrap(),
+        cutoff,
+        &AwsLcCrypto,
+        &caps,
+    )
+    .unwrap()
+    .unwrap();
+    previous.withdraw();
+    let encoded = format!("{}AQ.AICAgICAgICAgICAgICAgICAgIA", "AQEB".repeat(21));
+    assert_eq!(encoded.len(), 114);
+    assert!(previous.identifier().as_str().eq(&encoded));
+    doc["replaces"] = json!(encoded);
+    let intent = original
+        .intent()
+        .clone()
+        .with_replacement(&previous)
+        .unwrap();
+    let trusted = OrderReference::from_trusted(intent, original.url(), &routes, &caps).unwrap();
+    let bytes = to_vec(&doc).unwrap();
+    let exact = caps.clone().with_order_resume_bytes(bytes.len()).unwrap();
+    let version = RecordVersion::new(id(1), 1);
+    let decode =
+        |limit: &Limits| OrderRecord::decode(&bytes, version, &parent, &trusted, &routes, limit);
+    let restored = decode(&exact).unwrap();
+    let stored = restored.reference().intent().predecessor().unwrap();
+    assert!(stored.is_withdrawn() && stored.identifier().as_str().eq(&encoded));
+    let out = restored.encode().unwrap();
+    assert_eq!(out.as_bytes().len(), bytes.len());
+    assert!(
+        serde_json::from_slice::<Value>(out.as_bytes())
+            .unwrap()
+            .eq(&doc)
+    );
+    let short = caps
+        .with_order_resume_bytes(bytes.len().checked_sub(1).unwrap())
+        .unwrap();
+    assert_eq!(decode(&short).unwrap_err(), ResumeError::LimitExceeded);
 }

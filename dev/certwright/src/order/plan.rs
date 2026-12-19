@@ -87,8 +87,15 @@ impl Issuance {
     }
 
     pub(crate) fn strict_directory(&self) -> bool {
-        matches!(self, Self::Create(input) if input.profile().is_some())
+        matches!(self, Self::Create(input) if input.profile().is_some() || input.predecessor().is_some())
             || matches!(self, Self::Download(request) if request.formats() == crate::Formats::LocalPebble)
+    }
+
+    pub(crate) fn predecessor(&self) -> Option<&crate::EligiblePredecessor> {
+        match self {
+            Self::Create(input) => input.predecessor(),
+            _ => None,
+        }
     }
 }
 
@@ -104,6 +111,9 @@ pub(crate) struct IssuePlan {
 
 impl IssuePlan {
     pub(crate) fn check(&self, now: SystemTime) -> Result<(), FailureKind> {
+        if let Some(predecessor) = self.action.predecessor() {
+            predecessor.check(now)?;
+        }
         if self.expires.is_some_and(|end| now >= end) {
             return Err(FailureKind::Deadline);
         }
@@ -137,7 +147,21 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 if let Some(selected) = input.profile() {
                     selected.check(directory, &self.limits)?;
                 }
-                (None, None)
+                // RFC 9773 §5. A replacement needs the original issuer account, an
+                // advertised ARI endpoint and at least one exact shared identifier.
+                let expiry = if let Some(approval) = input.predecessor() {
+                    if directory.data().renewal_info().is_none() {
+                        return Err(FailureKind::Unsupported);
+                    }
+                    let predecessor = approval.certificate();
+                    if !predecessor.matches(parent, input.names()) {
+                        return Err(FailureKind::BindingMismatch);
+                    }
+                    Some(predecessor.expires())
+                } else {
+                    None
+                };
+                (None, expiry)
             }
             Issuance::ListOrders(page) => {
                 page.before().check(account.state, &self.limits)?;

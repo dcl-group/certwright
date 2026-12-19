@@ -10,7 +10,7 @@ use crate::FailureKind;
 mod open;
 
 // Design §§4.3 and 8.1. A single DER object cannot exceed the entire response.
-const MAX_BYTES: usize = 1_048_576;
+pub(crate) const MAX_BYTES: usize = 1_048_576;
 
 // RFC 5280 §4.1, TBSCertificate. The version and extensions are explicit, the IDs implicit.
 const VERSION: Tag = Tag::ContextSpecific {
@@ -30,8 +30,19 @@ const EXTENSIONS: Tag = Tag::ContextSpecific {
     number: TagNumber(3),
 };
 
+/// Original content octets for renewal. The envelope check does not apply the issuer profile.
+pub(crate) struct Fields<'a> {
+    pub(crate) serial: &'a [u8],
+    pub(crate) authority_key_identifier: Option<&'a [u8]>,
+    pub(crate) not_after: jiff::civil::DateTime,
+}
+
 /// Checks one complete DER Certificate. All failures collapse to a safe response error.
 pub(crate) fn check(bytes: &[u8]) -> Result<(), FailureKind> {
+    inspect(bytes).map(drop)
+}
+
+pub(crate) fn inspect(bytes: &[u8]) -> Result<Fields<'_>, FailureKind> {
     if bytes.len() > MAX_BYTES {
         return Err(FailureKind::InvalidResponse);
     }
@@ -40,16 +51,17 @@ pub(crate) fn check(bytes: &[u8]) -> Result<(), FailureKind> {
         .map_err(|_| FailureKind::InvalidResponse)
 }
 
-fn certificate(input: &mut SliceReader<'_>) -> der::Result<()> {
-    let signature = input.sequence(tbs)?;
+fn certificate<'a>(input: &mut SliceReader<'a>) -> der::Result<Fields<'a>> {
+    let (signature, fields) = input.sequence(tbs)?;
     // RFC 5280 §§4.1.1.2 and 4.1.2.3. Match the entire checked identifier, parameters included.
     if input.decode::<AnyRef<'_>>()? != signature {
         return Err(Tag::Sequence.value_error().into());
     }
-    key_or_signature(input)
+    key_or_signature(input)?;
+    Ok(fields)
 }
 
-fn tbs<'a>(input: &mut SliceReader<'a>) -> der::Result<AnyRef<'a>> {
+fn tbs<'a>(input: &mut SliceReader<'a>) -> der::Result<(AnyRef<'a>, Fields<'a>)> {
     // RFC 5280 §4.1.2.1 and X.690 §11.5. The default v1 must be omitted.
     let version = if Tag::peek(input)? == VERSION {
         match u8::from_der(value(input, VERSION)?)? {
@@ -62,7 +74,8 @@ fn tbs<'a>(input: &mut SliceReader<'a>) -> der::Result<AnyRef<'a>> {
 
     // RFC 5280 §4.1.2.2. Check INTEGER syntax without normalizing the sign octet.
     // Issuer conformance and eligibility for renewal are separate decisions.
-    input.decode::<IntRef<'_>>()?;
+    let serial = input.decode::<AnyRef<'_>>()?;
+    serial.decode_as::<IntRef<'_>>()?;
     let signature = input.decode::<AnyRef<'_>>()?;
     signature.sequence(algorithm)?;
     input.sequence(|issuer| {
@@ -71,7 +84,7 @@ fn tbs<'a>(input: &mut SliceReader<'a>) -> der::Result<AnyRef<'a>> {
         }
         name(issuer)
     })?;
-    input.sequence(open::validity)?;
+    let not_after = input.sequence(open::validity)?;
     input.sequence(name)?;
     input.sequence(|spki| {
         spki.sequence(algorithm)?;
@@ -87,13 +100,22 @@ fn tbs<'a>(input: &mut SliceReader<'a>) -> der::Result<AnyRef<'a>> {
             }
         }
     }
-    if version == 2 && !input.is_finished() {
-        AnyRef::from_der(value(input, EXTENSIONS)?)?.sequence(extensions)?;
-    }
-    Ok(signature)
+    let authority_key_identifier = if version == 2 && !input.is_finished() {
+        AnyRef::from_der(value(input, EXTENSIONS)?)?.sequence(extensions)?
+    } else {
+        None
+    };
+    Ok((
+        signature,
+        Fields {
+            serial: serial.value(),
+            authority_key_identifier,
+            not_after,
+        },
+    ))
 }
 
-fn value<'a>(input: &mut SliceReader<'a>, expected: Tag) -> der::Result<&'a [u8]> {
+pub(crate) fn value<'a>(input: &mut SliceReader<'a>, expected: Tag) -> der::Result<&'a [u8]> {
     let field = input.decode::<AnyRef<'_>>()?;
     field.tag().assert_eq(expected)?;
     Ok(field.value())
@@ -119,7 +141,7 @@ fn key_or_signature(input: &mut SliceReader<'_>) -> der::Result<()> {
 
 // RFC 5280 §§4.1.2.4 and 4.1.2.6. An empty subject is possible. Each RDN is a
 // nonempty SET OF attribute pairs, sorted by complete DER encoding (X.690 §11.6).
-fn name(input: &mut SliceReader<'_>) -> der::Result<()> {
+pub(crate) fn name(input: &mut SliceReader<'_>) -> der::Result<()> {
     while !input.is_finished() {
         let mut rdn = SliceReader::new(value(input, Tag::Set)?)?;
         if rdn.is_finished() {
@@ -142,13 +164,14 @@ fn name(input: &mut SliceReader<'_>) -> der::Result<()> {
 }
 
 // RFC 5280 §§4.1 and 4.2. Each extension occurs once and contains one encoded value.
-fn extensions(input: &mut SliceReader<'_>) -> der::Result<()> {
+fn extensions<'a>(input: &mut SliceReader<'a>) -> der::Result<Option<&'a [u8]>> {
     if input.is_finished() {
         return Err(Tag::Sequence.value_error().into());
     }
     let mut ids = Vec::new();
+    let mut authority_key_identifier = None;
     while !input.is_finished() {
-        let id = input.sequence(|extension| -> der::Result<_> {
+        let (id, data) = input.sequence(|extension| -> der::Result<_> {
             let id = open::oid(extension)?;
             // X.690 §11.5. Omit the DEFAULT FALSE.
             if Tag::peek(extension)? == Tag::Boolean && !extension.decode::<bool>()? {
@@ -158,8 +181,13 @@ fn extensions(input: &mut SliceReader<'_>) -> der::Result<()> {
             let mut reader = SliceReader::new(data)?;
             open::read(&mut reader)?;
             reader.finish()?;
-            Ok(id)
+            Ok((id, data))
         })?;
+        // RFC 5280 §4.2.1.1. Keep the original value of id-ce-authorityKeyIdentifier
+        // (2.5.29.35). The uniqueness check below still covers every extension.
+        if id == [0x55, 0x1d, 0x23] {
+            authority_key_identifier = Some(data);
+        }
         ids.try_reserve(1).map_err(|_| ErrorKind::Overflow)?;
         ids.push(id);
     }
@@ -168,7 +196,7 @@ fn extensions(input: &mut SliceReader<'_>) -> der::Result<()> {
     if !ids.is_sorted_by(|a, b| a < b) {
         return Err(Tag::ObjectIdentifier.value_error().into());
     }
-    Ok(())
+    Ok(authority_key_identifier)
 }
 
 #[cfg(test)]

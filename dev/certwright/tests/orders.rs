@@ -33,6 +33,8 @@ mod preflight;
 mod read;
 #[path = "orders/records.rs"]
 mod records;
+#[path = "orders/renewal.rs"]
+mod renewal;
 
 use peer::{ACCOUNT, Bound, EXPIRY, NEW_ORDER, PROFILE, Peer, Reply, both, cold, head, post};
 

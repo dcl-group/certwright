@@ -81,11 +81,16 @@ pub trait Transport: Send + Sync {
 }
 
 trait ExchangeCheck: Sync {
+    fn utc(&self) -> SystemTime;
     fn check(&self, deadline: &Deadline, cancel: &dyn CancelSignal) -> Result<(), FailureKind>;
     fn check_policy(&self) -> AdapterResult<()>;
 }
 
 impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> ExchangeCheck for Client<T, O, C, K> {
+    fn utc(&self) -> SystemTime {
+        self.time.clock().utc()
+    }
+
     fn check(&self, deadline: &Deadline, cancel: &dyn CancelSignal) -> Result<(), FailureKind> {
         self.check_transport()?;
         self.time.check(deadline, cancel)
@@ -153,11 +158,15 @@ impl Dispatched<'_> {
         self.binding.purpose
     }
 
-    /// Exact Accept field for a certificate download (RFC 8555 §7.4.2).
-    /// Omit this field on other requests, including any associated nonce request.
+    /// Exact Accept field for a certificate download (RFC 8555 §7.4.2) or an
+    /// unauthenticated renewal check (RFC 9773 §4.1). Omit it on nonce requests.
     #[must_use]
     pub fn accept(&self) -> Option<&'static str> {
-        (self.purpose() == Purpose::Download).then_some(protocol::PEM_CHAIN)
+        match self.purpose() {
+            Purpose::Download => Some(protocol::PEM_CHAIN),
+            Purpose::RenewalInfo => Some("application/json"),
+            _ => None,
+        }
     }
 
     /// Borrows the exact approved destination, including wire authority and origin-form.
@@ -201,27 +210,30 @@ impl Dispatched<'_> {
     /// # Errors
     ///
     /// Stop immediately on cancellation, deadline expiry, a mismatched clock domain or a
-    /// superseded directory binding. Registration, explicitly profiled order creation,
+    /// superseded directory binding. Registration, profiled or replacement order creation,
     /// [local Pebble downloads](crate::Formats::LocalPebble) and their nonce children
     /// require the original published observation, including metadata. An identical
     /// endpoint map in a new publication still withdraws that authority. Other operations
     /// can use an unchanged map if their remaining prerequisites hold.
     pub fn check(&self) -> AdapterResult<()> {
-        self.check_endpoints()
-            .map_err(|_| AdapterError::PolicyDenied)?;
+        let refusal = |kind| match kind {
+            FailureKind::Cancelled => AdapterError::Cancelled,
+            FailureKind::Deadline => AdapterError::Deadline,
+            _ => AdapterError::PolicyDenied,
+        };
+        self.check_endpoints().map_err(refusal)?;
         self.client
             .check(self.deadline, self.cancel)
-            .map_err(|kind| match kind {
-                FailureKind::Cancelled => AdapterError::Cancelled,
-                FailureKind::Deadline => AdapterError::Deadline,
-                _ => AdapterError::PolicyDenied,
-            })?;
+            .map_err(refusal)?;
         // A preflight, clock or cancellation callback can overlap a directory refresh.
-        self.check_endpoints()
-            .map_err(|_| AdapterError::PolicyDenied)
+        self.check_endpoints().map_err(refusal)
     }
 
     pub(crate) fn check_endpoints(&self) -> Result<(), FailureKind> {
+        // RFC 9773 §4.3. A delayed dispatch receipt cannot extend the approved lifetime.
+        if let Some(approval) = self.receipt.predecessor() {
+            approval.check(self.client.utc())?;
+        }
         self.receipt.check_endpoints()
     }
 

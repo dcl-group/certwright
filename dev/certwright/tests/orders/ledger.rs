@@ -50,6 +50,7 @@ impl Fact {
 }
 
 type HeadAction = Box<dyn FnOnce() -> AdapterResult<()> + Send>;
+type DispatchAction = (Purpose, Box<dyn FnOnce() + Send>);
 
 #[derive(Default)]
 pub(super) struct Log {
@@ -60,7 +61,8 @@ pub(super) struct Log {
     pub(super) stop_at_order_commit: Option<Arc<super::peer::Stop>>,
     pub(super) conflict: Option<ObservationId>,
     pub(super) budget: Option<AdapterResult<certwright::BudgetStatus>>,
-    pub(super) before_dispatch: Option<(Purpose, Box<dyn FnOnce() + Send>)>,
+    pub(super) before_dispatch: Option<DispatchAction>,
+    pub(super) after_dispatch: Option<DispatchAction>,
     pub(super) after_head: Option<(Method, HeadAction)>,
 }
 
@@ -68,6 +70,7 @@ impl Log {
     // The parent is admitted first, then its nonce children complete before its own dispatch.
     // These scripts use no durable retries or concurrent operations.
     pub(super) fn check(&self, evidence: &Evidence) {
+        assert!(self.before_dispatch.is_none() && self.after_dispatch.is_none());
         assert!(self.stop_at_order_commit.is_none() && self.pause_budget.is_none());
         assert!(self.after_head.is_none() && self.budget.is_none() && self.conflict.is_none());
         let mut expected = Vec::new();
@@ -94,7 +97,9 @@ impl Log {
         if let Some(parent) = rows.first() {
             if parent.dispatched() {
                 completed(&mut expected, parent);
-            } else if parent.stage == Stage::Signed {
+            } else if parent.stage == Stage::Signed
+                || (parent.purpose == Purpose::RenewalInfo && parent.stage == Stage::Admitted)
+            {
                 expected.push(Fact::Dispatch(
                     parent.id,
                     parent.pin.as_ref().and_then(|p| p.id),
@@ -109,7 +114,11 @@ impl Log {
 }
 
 fn completed(expected: &mut Vec<Fact>, row: &AttemptSummary) {
-    assert!(row.handed_off() && row.settled);
+    assert!(row.dispatched() && row.settled);
+    if !row.handed_off() {
+        assert_eq!(row.stage, Stage::Dispatched);
+        assert!(row.status.is_none() && row.body_bytes.is_none());
+    }
     expected.push(Fact::Dispatch(
         row.id,
         row.pin.as_ref().and_then(|p| p.id),
@@ -139,7 +148,15 @@ fn completed(expected: &mut Vec<Fact>, row: &AttemptSummary) {
     } else {
         assert!(!row.headers_recorded);
     }
-    expected.push(Fact::settlement(row));
+    let mut before_ack = Fact::settlement(row);
+    if row.stage == Stage::Dispatched && row.effect == Certainty::Unsent {
+        // A mutation becomes provably unsent only *after* acknowledgment of no handoff.
+        let Fact::Settle(_, _, effect, ..) = &mut before_ack else {
+            panic!("expected a settlement")
+        };
+        *effect = Certainty::Unknown;
+    }
+    expected.push(before_ack);
 }
 
 // Design §8.3. Only the download parent consumes a path slot. Every child shares its budget.
@@ -201,10 +218,34 @@ fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
     match plan.purpose() {
         Purpose::NewNonce => {
             assert!(plan.issuance().is_none() && plan.binding().is_none());
+            assert!(plan.predecessor().is_none());
+            assert!(plan.claim().is_none() && plan.account_url().is_none());
+        }
+        Purpose::RenewalInfo => {
+            let certificate = plan.predecessor().unwrap();
+            assert_eq!(plan.scope(), certificate.account().scope());
+            assert_eq!(plan.expires_at(), Some(certificate.expires()));
+            assert_eq!(plan.method(), Method::Get);
+            assert!(
+                plan.target()
+                    .as_str()
+                    .ends_with(certificate.identifier().as_str())
+            );
+            assert!(plan.issuance().is_none() && plan.binding().is_none());
             assert!(plan.claim().is_none() && plan.account_url().is_none());
         }
         Purpose::NewOrder => {
-            assert!(matches!(plan.issuance(), Some(Issuance::Create(_))));
+            let Some(Issuance::Create(input)) = plan.issuance() else {
+                panic!("missing creation request");
+            };
+            if let Some(approval) = input.predecessor() {
+                let certificate = plan.predecessor().unwrap();
+                assert_eq!(certificate.issuance(), approval.certificate().issuance());
+                assert_eq!(certificate.account().url(), plan.account_url().unwrap());
+                assert_eq!(plan.expires_at(), Some(certificate.expires()));
+            } else {
+                assert!(plan.predecessor().is_none());
+            }
             assert!(plan.account_url().is_some() && plan.binding().is_none());
         }
         Purpose::ListOrders => check_search(plan),
@@ -259,45 +300,46 @@ fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
             );
             assert!(plan.binding().is_none());
         }
-        Purpose::Finalize => {
-            let Some(Issuance::Finalize { order, csr }) = plan.issuance() else {
-                panic!("missing finalization binding")
-            };
-            let ready = order.observation();
-            let binding = plan.binding().unwrap();
-            assert_eq!(binding.attempt(), plan.attempt());
-            assert_eq!(binding.journal(), plan.journal());
-            let intent = binding.intent();
-            assert_eq!(intent.operation(), plan.operation());
-            assert_eq!(Some(intent.claim()), plan.claim());
-            let PinPurpose::Finalize(pin) = intent.purpose() else {
-                panic!("expected a leaf reservation")
-            };
-            assert_eq!(Some(pin.account()), plan.account_url());
-            assert_eq!(pin.account(), ready.reference().intent().account().url());
-            assert_eq!(pin.order(), ready.reference().url());
-            assert_eq!(pin.target(), ready.details().finalize());
-            assert_eq!(pin.target(), plan.target());
-            assert_eq!(pin.revision(), ready.revision());
-            assert_eq!(
-                plan.expires_at(),
-                ready
-                    .details()
-                    .expires()
-                    .into_iter()
-                    .chain(sibling_expiry)
-                    .min()
-            );
-            assert!(pin.retry_of().is_none());
-            assert_ne!(pin.leaf_fingerprint(), intent.claim().fingerprint());
-            assert!(
-                pin.leaf_fingerprint().as_bytes()
-                    == digest(&SHA256, csr.public_key().spki_der()).as_ref()
-            );
-            assert!(pin.csr_digest().as_bytes() == digest(&SHA256, csr.der()).as_ref());
-        }
+        Purpose::Finalize => check_finalization(plan, sibling_expiry),
         _ => {}
     }
+}
+
+fn check_finalization(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
+    let Some(Issuance::Finalize { order, csr }) = plan.issuance() else {
+        panic!("missing finalization binding")
+    };
+    let ready = order.observation();
+    let binding = plan.binding().unwrap();
+    assert_eq!(binding.attempt(), plan.attempt());
+    assert_eq!(binding.journal(), plan.journal());
+    let intent = binding.intent();
+    assert_eq!(intent.operation(), plan.operation());
+    assert_eq!(Some(intent.claim()), plan.claim());
+    let PinPurpose::Finalize(pin) = intent.purpose() else {
+        panic!("expected a leaf reservation")
+    };
+    assert_eq!(Some(pin.account()), plan.account_url());
+    assert_eq!(pin.account(), ready.reference().intent().account().url());
+    assert_eq!(pin.order(), ready.reference().url());
+    assert_eq!(pin.target(), ready.details().finalize());
+    assert_eq!(pin.target(), plan.target());
+    assert_eq!(pin.revision(), ready.revision());
+    assert_eq!(
+        plan.expires_at(),
+        ready
+            .details()
+            .expires()
+            .into_iter()
+            .chain(sibling_expiry)
+            .min()
+    );
+    assert!(pin.retry_of().is_none());
+    assert_ne!(pin.leaf_fingerprint(), intent.claim().fingerprint());
+    assert!(
+        pin.leaf_fingerprint().as_bytes() == digest(&SHA256, csr.public_key().spki_der()).as_ref()
+    );
+    assert!(pin.csr_digest().as_bytes() == digest(&SHA256, csr.der()).as_ref());
 }
 
 impl Observer for Journal {
@@ -360,6 +402,7 @@ impl Observer for Journal {
 
     async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
         let plan = request.plan();
+        let purpose = plan.purpose();
         check_plan(plan, self.log.lock().unwrap().sibling_expiry);
         check_collection(plan, self.log.lock().unwrap().collection);
         let id = plan.attempt();
@@ -385,11 +428,18 @@ impl Observer for Journal {
             Dispatch::Recorded(receipt) => Some(receipt.body_limit()),
             _ => None,
         };
-        self.log
-            .lock()
-            .unwrap()
-            .facts
-            .push(Fact::Dispatch(id, pin, grant));
+        let mut log = self.log.lock().unwrap();
+        log.facts.push(Fact::Dispatch(id, pin, grant));
+        if log
+            .after_dispatch
+            .as_ref()
+            .is_some_and(|(p, _)| *p == purpose)
+        {
+            let (_, action) = log.after_dispatch.take().unwrap();
+            assert!(grant.is_some());
+            drop(log);
+            action();
+        }
         Ok(result)
     }
 
@@ -456,10 +506,15 @@ impl Observer for Journal {
         let response = &settlement.attempt().issuance;
         let grant = settlement.attempt().body_grant.unwrap();
         assert_eq!(settlement.body_limit(), grant);
-        assert_eq!(
-            settlement.body_charge(),
-            settlement.attempt().body_bytes.unwrap_or(grant)
-        );
+        if settlement.attempt().handed_off() {
+            assert_eq!(
+                settlement.body_charge(),
+                settlement.attempt().body_bytes.unwrap_or(grant)
+            );
+        } else {
+            assert_eq!(settlement.body_charge(), 0);
+            assert!(!settlement.may_have_lost_hold());
+        }
         if settlement.attempt().handed_off() && !settlement.attempt().headers_recorded {
             assert!(settlement.may_have_lost_hold());
         }

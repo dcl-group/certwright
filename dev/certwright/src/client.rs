@@ -444,11 +444,16 @@ pub(crate) struct DirectoryGuard {
     pub(crate) account: Option<AccountGuard>,
     pub(crate) mutation: Option<Weak<()>>,
     pub(crate) order: Option<Guard>,
+    pub(crate) predecessor: Option<crate::EligiblePredecessor>,
 }
 
 impl DirectoryGuard {
     pub(crate) fn live(&self) -> bool {
         self.current.strong_count() != 0
+            && self
+                .predecessor
+                .as_ref()
+                .is_none_or(|p| !p.certificate().is_withdrawn())
             && self.account.as_ref().is_none_or(AccountGuard::live)
             && self.order.as_ref().is_none_or(Guard::live)
             && self
@@ -473,6 +478,7 @@ impl DirectorySnapshot {
             account: None,
             mutation: None,
             order: None,
+            predecessor: None,
             current: if require_metadata {
                 self.0.observation.clone()
             } else {

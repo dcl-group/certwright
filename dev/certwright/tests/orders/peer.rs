@@ -31,11 +31,11 @@ use tokio::runtime::{Builder, Runtime};
 
 use super::ledger::{Journal, Log};
 
-const WAIT: Duration = Duration::from_secs(30);
+pub(super) const WAIT: Duration = Duration::from_secs(30);
 const IP: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 // RFC 8555 §§6.4 and 7.1.1–2. None of the expected targets come from a client observation.
-const DIRECTORY: &str = "/directory?scope=%61";
+pub(super) const DIRECTORY: &str = "/directory?scope=%61";
 pub(super) const NONCE: &str = "/nonce";
 const REGISTER: &str = "/register";
 pub(super) const ACCOUNT: &str = "/account/%61?k=%2f&k=%2F";
@@ -157,6 +157,7 @@ pub(super) struct Peer {
     operations: RefCell<BTreeSet<OperationId>>,
     attempts: RefCell<BTreeSet<AttemptId>>,
     pub(super) debits: Cell<usize>,
+    withheld: Cell<usize>,
     pub(super) log: Arc<Mutex<Log>>,
 }
 
@@ -184,12 +185,76 @@ pub(super) fn with_key<T>(
     series(
         requests,
         effects,
+        None,
         |version| {
             let (key, data) = key();
             (Peer::new(version, key, None), data)
         },
         case,
     );
+}
+
+// RFC 9773 §§3 and 4.1. Preserve the advertised base exactly, including its final slash.
+pub(super) fn renewal(
+    base: &str,
+    requests: usize,
+    effects: &[usize],
+    case: impl Fn(&Peer, &Bound<'_>),
+) {
+    series(
+        requests,
+        effects,
+        Some(base),
+        |version| {
+            let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+            (Peer::new(version, key, None), ())
+        },
+        |p, account, ()| case(p, account),
+    );
+}
+
+// Use the protected test identity only to describe a previous issuance. This independent
+// client has no registry, crypto provider, signed account operations or registration.
+pub(super) fn reader(
+    requests: usize,
+    case: impl Fn(&Peer, &Client<HttpsTransport<Loopback>, VolatileObserver, TestClock>),
+) {
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+        let p = Peer::new(version, key, None);
+        let observer =
+            VolatileObserver::new(JournalId::new([54; 16]).unwrap(), p.client.scope().clone());
+        let tls = HttpsTransport::new(p.routes.clone(), Loopback, &[p.server.root_der()]).unwrap();
+        let clock = TestClock {
+            timer: TokioClock::new(),
+            utc: p.utc.clone(),
+            ticks: None,
+        };
+        let client = Client::new(
+            tls,
+            observer,
+            clock,
+            p.client.limits().clone(),
+            p.routes.clone(),
+            TransportIdentity::new(ProductVersion::new("loopback/1").unwrap(), None),
+        );
+        case(&p, &client);
+        assert_eq!(p.signatures(), 0);
+        assert!(p.client.cached_directory().unwrap().is_none());
+        p.server.wait_done(requests, WAIT).unwrap();
+        let journal = p.server.shutdown().unwrap();
+        assert_eq!(
+            (journal.requests, journal.connections, journal.events.len()),
+            (requests, requests, requests)
+        );
+        assert_eq!((journal.effects, journal.exhausted), (0, 0));
+        assert!(
+            journal
+                .events
+                .iter()
+                .all(|e| e.tls == Some(version) && e.request && e.outcome == PeerOutcome::Complete)
+        );
+    }
 }
 
 // Use a single monotonic origin from discovery onward, independent of UTC.
@@ -201,6 +266,7 @@ pub(super) fn timed(
     series(
         requests,
         effects,
+        None,
         |version| {
             let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
             let ticks = Arc::default();
@@ -213,18 +279,22 @@ pub(super) fn timed(
 fn series<T>(
     requests: usize,
     effects: &[usize],
+    renewal: Option<&str>,
     setup: impl Fn(TlsVersion) -> (Peer, T),
     case: impl Fn(&Peer, &Bound<'_>, T),
 ) {
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         let (p, data) = setup(version);
-        let directory = p.discover(PROFILES);
+        let directory = p.discover_with_ari(PROFILES, renewal);
         let identity = p.identity(&directory);
         let confirmed = p.register(&identity);
         case(&p, &Account::new(&identity, &confirmed), data);
         assert!(p.log.lock().unwrap().before_dispatch.is_none());
         assert!(p.log.lock().unwrap().after_head.is_none());
-        assert_eq!(p.debits.get(), requests);
+        assert_eq!(
+            p.debits.get(),
+            requests.checked_add(p.withheld.get()).unwrap()
+        );
         p.server.wait_done(requests, WAIT).unwrap();
         let journal = p.server.shutdown().unwrap();
         assert_eq!(journal.exhausted, 0);
@@ -267,6 +337,7 @@ impl Peer {
             Purpose::Acknowledge,
             Purpose::Finalize,
             Purpose::Download,
+            Purpose::RenewalInfo,
             Purpose::ListOrders,
         ] {
             routes = routes.with_address(purpose, url.target(), IP).unwrap();
@@ -330,6 +401,7 @@ impl Peer {
             operations: RefCell::default(),
             attempts: RefCell::default(),
             debits: Cell::default(),
+            withheld: Cell::default(),
         }
     }
 
@@ -386,6 +458,17 @@ impl Peer {
 
     pub(super) fn before_dispatch(&self, purpose: Purpose, action: impl FnOnce() + Send + 'static) {
         self.log.lock().unwrap().before_dispatch = Some((purpose, Box::new(action)));
+    }
+
+    pub(super) fn after_dispatch(&self, purpose: Purpose, action: impl FnOnce() + Send + 'static) {
+        let mut log = self.log.lock().unwrap();
+        assert!(
+            log.after_dispatch
+                .replace((purpose, Box::new(action)))
+                .is_none()
+        );
+        self.withheld
+            .set(self.withheld.get().checked_add(1).unwrap());
     }
 
     pub(super) fn after_head(
@@ -475,15 +558,23 @@ impl Peer {
         let total = self.debits.get().checked_add(spent).unwrap();
         self.debits.set(total);
         let seen = self.server.journal();
-        assert_eq!((seen.connections, seen.requests), (total, total));
+        let requests = total.checked_sub(self.withheld.get()).unwrap();
+        assert_eq!((seen.connections, seen.requests), (requests, requests));
         result
     }
 
     // RFC 8555 §7.1.1. No discovery, account or profile response is synthesized by the client.
     pub(super) fn discover(&self, meta: &str) -> DirectorySnapshot {
+        self.discover_with_ari(meta, None)
+    }
+
+    fn discover_with_ari(&self, meta: &str, renewal: Option<&str>) -> DirectorySnapshot {
         let origin = self.server.origin();
+        let ari = renewal.map_or_else(String::new, |path| {
+            format!(r#","renewalInfo":"{origin}{path}""#)
+        });
         let body = format!(
-            r#"{{"newNonce":"{origin}{NONCE}","newAccount":"{origin}{REGISTER}","newOrder":"{origin}{NEW_ORDER}","meta":{{{meta}}}}}"#
+            r#"{{"newNonce":"{origin}{NONCE}","newAccount":"{origin}{REGISTER}","newOrder":"{origin}{NEW_ORDER}"{ari},"meta":{{{meta}}}}}"#
         );
         self.queue(
             self.step("GET", DIRECTORY, &Reply::json(200, &body))

@@ -12,6 +12,7 @@ use crate::{
 pub(super) struct Conditions {
     pub(super) origin: AttemptOrigin,
     pub(super) directory: Option<DirectorySnapshot>,
+    pub(super) renewal: Option<crate::EligiblePredecessor>,
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_guard: Option<AccountGuard>,
     pub(super) mutation_guard: Option<std::sync::Weak<()>>,

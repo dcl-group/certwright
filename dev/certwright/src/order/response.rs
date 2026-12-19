@@ -154,6 +154,10 @@ impl IssuePlan {
             limits,
         )
         .ok()?;
+        let intent = match input.predecessor() {
+            Some(prior) => intent.with_replacement(prior.certificate()).ok()?,
+            None => intent,
+        };
         OrderReference::from_trusted(intent, head.info().location_target()?, routing, limits).ok()
     }
 }
@@ -212,13 +216,17 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 )
                 .ok_or(FailureKind::InvalidResponse)?,
         };
-        // A classic order never requests a replacement. An unsolicited echo cannot
-        // establish predecessor authority (RFC 9773 §5 and design §9.2).
+        // RFC 9773 §5. Verify the exact request on creation and every later representation.
+        // An unsolicited echo can never establish predecessor authority.
+        let expected = known
+            .intent()
+            .predecessor()
+            .map(|p| p.identifier().as_str());
         // A missing echo or a newly forbidden routing target must not conceal a
         // complete, contradictory immutable binding (design §§7.1 and 10.3).
         let checked = if let Some(conflict) = plan.prior_conflict(&known, &details) {
             Err(Change::Conflict(conflict))
-        } else if replaces.is_some() {
+        } else if replaces.as_deref() != expected {
             Err(Change::Conflict(BindingConflict::Provisional))
         } else {
             details

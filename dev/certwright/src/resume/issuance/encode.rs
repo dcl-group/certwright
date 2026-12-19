@@ -149,6 +149,10 @@ impl Output<'_> {
         if let Some(profile) = intent.requested_profile() {
             self.text("requested_profile", profile)?;
         }
+        // RFC 9773 §5 and design §10.1. The authenticated request supplies the identity.
+        if let Some(predecessor) = intent.predecessor() {
+            self.text("replaces", predecessor.identifier().as_str())?;
+        }
         Ok(())
     }
 }

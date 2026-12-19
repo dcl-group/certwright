@@ -249,6 +249,50 @@ fn same_map_refresh_preserves_unprofiled_creation_and_its_nonce_children() {
     order(false);
 }
 
+#[test]
+fn same_map_refresh_stops_replacement_creation_and_both_nonce_methods() {
+    // RFC 9773 §§3 and 5. Even the same ARI URL requires a current publication for creation.
+    use crate::{CREATE, peer::NOW, pki::issued_chain};
+    use certwright::{AwsLcCrypto, Crypto, IssuanceRecord, Predecessor};
+    const ECHO: &str = r#","replaces":"AQID.AIA""#;
+    cases(Purpose::NewOrder, true, |case| {
+        let p = case.peer;
+        let [der, _] = issued_chain(&leaf(), NAMES, &[0, 0x80], Some(&[1, 2, 3]));
+        let record = IssuanceRecord::from_trusted_classic(
+            case.confirmed.as_unconfirmed().reference(),
+            RecordId::new([62; 16]).unwrap(),
+            AwsLcCrypto.sha256(&der).unwrap(),
+        );
+        let previous = Predecessor::from_trusted(
+            &record,
+            &der,
+            p.input().names().clone(),
+            UNIX_EPOCH
+                .checked_add(Duration::from_secs(NOW + 31 * 86_400))
+                .unwrap(),
+            &AwsLcCrypto,
+            p.client.limits(),
+        )
+        .unwrap()
+        .unwrap()
+        .approve()
+        .unwrap();
+        let body = format!("{}{ECHO}}}", CREATE.strip_suffix('}').unwrap());
+        let observed = case.exercise(
+            p.client.limits().body_bytes(),
+            |nonce| p.created(nonce, &body, ECHO),
+            &async |op, account, _| {
+                p.client
+                    .new_order(op, account, p.input().replacing(&previous))
+                    .await
+            },
+        );
+        let intent = observed.value.reference().intent();
+        assert_eq!(intent.predecessor().unwrap().issuance(), record.issuance());
+        assert_eq!(observed.value.status(), &OrderStatus::Ready);
+    });
+}
+
 // RFC 8555 §§7.4 and 7.4.2. Only a valid order after the signed CSR supplies this URL.
 fn issued(p: &Peer, account: &Bound<'_>) -> (CertificateRef, String) {
     let key = leaf();

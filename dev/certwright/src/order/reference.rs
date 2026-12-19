@@ -3,8 +3,9 @@
 use std::{sync::Arc, time::SystemTime};
 
 use crate::{
-    AccountReference, AttemptId, Certainty, DnsNames, Failure, FailureKind, JournalId, Limits,
-    OperationId, ProfileSelection, Purpose, RoutingPolicy, Target, protocol::valid_profile_name,
+    AccountReference, AttemptId, Certainty, DnsNames, EligiblePredecessor, Failure, FailureKind,
+    JournalId, Limits, OperationId, Predecessor, ProfileSelection, Purpose, RoutingPolicy, Target,
+    protocol::valid_profile_name,
 };
 
 /// An attempt in its original journal. Preserve both fields across restarts.
@@ -42,6 +43,7 @@ impl ObservationId {
 pub struct OrderInput {
     names: DnsNames,
     profile: Option<ProfileSelection>,
+    replacement: Option<EligiblePredecessor>,
 }
 
 redacted!(OrderInput);
@@ -53,6 +55,7 @@ impl OrderInput {
         Self {
             names,
             profile: None,
+            replacement: None,
         }
     }
 
@@ -61,6 +64,22 @@ impl OrderInput {
     pub fn with_profile(mut self, selection: ProfileSelection) -> Self {
         self.profile = Some(selection);
         self
+    }
+
+    /// Explicitly request a replacement under RFC 9773 §5.
+    ///
+    /// The client rechecks the issuing account, directory, DNS overlap and eligibility before
+    /// sending. It never removes the hint on a failed or uncertain creation.
+    #[must_use]
+    pub fn replacing(mut self, predecessor: &EligiblePredecessor) -> Self {
+        self.replacement = Some(predecessor.clone());
+        self
+    }
+
+    /// The approved predecessor, if the caller requested a replacement.
+    #[must_use]
+    pub const fn predecessor(&self) -> Option<&EligiblePredecessor> {
+        self.replacement.as_ref()
     }
 
     /// The original normalized request set in the caller's order.
@@ -83,12 +102,14 @@ impl OrderInput {
 #[derive(Clone)]
 pub struct OrderIntent(Arc<Intent>);
 
+#[derive(Clone)]
 struct Intent {
     account: AccountReference,
     operation: OperationId,
     creation: ObservationId,
     names: DnsNames,
     profile: Option<String>,
+    replacement: Option<Predecessor>,
 }
 
 redacted!(OrderIntent);
@@ -125,7 +146,38 @@ impl OrderIntent {
             creation,
             names,
             profile: requested_profile.map(str::to_owned),
+            replacement: None,
         })))
+    }
+
+    /// Bind the independently authenticated predecessor of an existing order (RFC 9773 §5).
+    ///
+    /// Only use the predecessor from the original request record. Its current eligibility
+    /// is irrelevant to a reconciliation read. This cannot authorize a new order.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a second binding, a different issuing account or disjoint identifiers.
+    pub fn with_replacement(mut self, predecessor: &Predecessor) -> Result<Self, FailureKind> {
+        if self.predecessor().is_some() || !predecessor.matches(self.account(), self.names()) {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Arc::make_mut(&mut self.0).replacement = Some(predecessor.clone());
+        Ok(self)
+    }
+
+    /// Protected predecessor identity from the original creation, without live approval.
+    #[must_use]
+    pub fn predecessor(&self) -> Option<&Predecessor> {
+        self.0.replacement.as_ref()
+    }
+
+    pub(crate) fn same_predecessor(&self, other: Option<&Predecessor>) -> bool {
+        match (self.predecessor(), other) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same_identity(b),
+            _ => false,
+        }
     }
 
     /// Original local account and exact account URL.
@@ -227,6 +279,7 @@ impl OrderReference {
             && left.operation() == right.operation()
             && left.names() == right.names()
             && left.requested_profile() == right.requested_profile()
+            && left.same_predecessor(right.predecessor())
     }
 
     /// Previous fields to compare at the next read. Absent for a provisional Location.

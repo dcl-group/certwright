@@ -59,9 +59,27 @@ pub enum Rejection {
     AlreadyRevoked,
     /// HTTP 400 badRevocationReason on a revocation attempt (RFC 8555 §7.6).
     BadRevocationReason,
+    /// A replacement request was refused with HTTP 409 alreadyReplaced (RFC 9773 §5).
+    AlreadyReplaced,
+    /// The replacement order was refused with HTTP 400 malformed (RFC 8555 §6.7).
+    /// The refusal does not establish which request field the issuer rejected.
+    MalformedOrder,
 }
 
 impl Rejection {
+    // RFC 9773 §§5 and 7.4, RFC 8555 §6.7 and design §9.2. Only explicit replacement
+    // requests qualify. Neither reason authorizes an automatic fallback order.
+    pub(crate) fn for_replacement(status: u16, problem: &Problem) -> Option<Self> {
+        if !problem.status_matches(status) {
+            return None;
+        }
+        match (status, problem.problem_type()) {
+            (409, "urn:ietf:params:acme:error:alreadyReplaced") => Some(Self::AlreadyReplaced),
+            (400, "urn:ietf:params:acme:error:malformed") => Some(Self::MalformedOrder),
+            _ => None,
+        }
+    }
+
     // RFC 8555 §§6.5 and 7.4. A nested type, different status or different operation
     // must not close an uncertain submission or release its reservation.
     pub(crate) fn for_problem(purpose: Purpose, status: u16, problem: &Problem) -> Option<Self> {

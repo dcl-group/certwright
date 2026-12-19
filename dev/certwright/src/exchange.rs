@@ -40,9 +40,45 @@ pub(crate) async fn directory<T: Transport, O: Observer, C: Clock, K: Send + Syn
         payload: &[],
         body_limit: client.limits.directory_body_bytes(),
     };
-    execute(client, op, spec, Certainty::NotApplicable, |bytes| {
-        protocol::directory(bytes, &client.routing, &client.limits)
-    })
+    execute(
+        client,
+        op,
+        spec,
+        Conditions::default(),
+        Certainty::NotApplicable,
+        |bytes| protocol::directory(bytes, &client.routing, &client.limits),
+    )
+    .await
+}
+
+pub(crate) async fn renewal<T: Transport, O: Observer, C: Clock, K: Send + Sync>(
+    client: &Client<T, O, C, K>,
+    op: &OperationContext<'_>,
+    directory: &crate::DirectorySnapshot,
+    predecessor: &crate::EligiblePredecessor,
+    target: &crate::Target,
+) -> Outcome<crate::RenewalInfo> {
+    // RFC 9773 §4.1. No account authorization, signature or replay nonce for this GET.
+    let spec = RequestSpec {
+        method: Method::Get,
+        purpose: Purpose::RenewalInfo,
+        target,
+        payload: &[],
+        body_limit: client.limits.body_bytes(),
+    };
+    let conditions = Conditions {
+        directory: Some(directory.clone()),
+        renewal: Some(predecessor.clone()),
+        ..Conditions::default()
+    };
+    execute(
+        client,
+        op,
+        spec,
+        conditions,
+        Certainty::NotApplicable,
+        |bytes| crate::ari::parse_renewal(bytes, &client.limits),
+    )
     .await
 }
 
@@ -148,11 +184,12 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
     client: &Client<T, O, C, K>,
     op: &OperationContext<'_>,
     spec: RequestSpec<'_>,
+    conditions: Conditions,
     effect: Certainty,
     decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
 ) -> Outcome<R> {
     let mut evidence = Evidence::local(op);
-    let exchange = match Exchange::allocate(client, op, &spec, Conditions::default()).await {
+    let exchange = match Exchange::allocate(client, op, &spec, conditions).await {
         Ok(exchange) => exchange,
         Err(kind) => {
             evidence.sample_stop(op);
@@ -175,6 +212,38 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
 }
 
 impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O, C, K> {
+    // Keep parent and auxiliary requests bound to the same selection and withdrawal handles.
+    fn directory_guard(
+        client: &Client<T, O, C, K>,
+        conditions: &mut Conditions,
+    ) -> Result<Option<crate::client::DirectoryGuard>, FailureKind> {
+        let Some(selected) = &conditions.directory else {
+            return Ok(None);
+        };
+        let current = client.current_for(selected)?;
+        let strict = conditions.registration
+            || conditions.nonce_for_registration
+            || conditions
+                .issuance
+                .as_ref()
+                .is_some_and(|p| p.action.strict_directory());
+        if strict && (!current.same_observation(selected) || !current.guard(true).live()) {
+            return Err(FailureKind::BindingMismatch);
+        }
+        let mut guard = selected.guard(strict);
+        guard.account = conditions.account_guard.take();
+        guard.mutation = conditions.mutation_guard.take();
+        guard.order = conditions.issuance.as_ref().and_then(|p| p.guard.clone());
+        guard.predecessor = conditions
+            .renewal
+            .take()
+            .or_else(|| conditions.issuance.as_ref()?.action.predecessor().cloned());
+        if !guard.live() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Ok(Some(guard))
+    }
+
     async fn allocate(
         client: &'a Client<T, O, C, K>,
         op: &'a OperationContext<'a>,
@@ -182,28 +251,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         mut conditions: Conditions,
     ) -> Result<Self, FailureKind> {
         client.time.check(&op.deadline, op.cancellation)?;
-        let directory = if let Some(selected) = &conditions.directory {
-            let current = client.current_for(selected)?;
-            let strict = conditions.registration
-                || conditions.nonce_for_registration
-                || conditions
-                    .issuance
-                    .as_ref()
-                    .is_some_and(|p| p.action.strict_directory());
-            if strict && (!current.same_observation(selected) || !current.guard(true).live()) {
-                return Err(FailureKind::BindingMismatch);
-            }
-            let mut guard = selected.guard(strict);
-            guard.account = conditions.account_guard.take();
-            guard.mutation = conditions.mutation_guard.take();
-            guard.order = conditions.issuance.as_ref().and_then(|p| p.guard.clone());
-            if !guard.live() {
-                return Err(FailureKind::BindingMismatch);
-            }
-            Some(guard)
-        } else {
-            None
-        };
+        let directory = Self::directory_guard(client, &mut conditions)?;
         let pin = conditions.intent(op, spec)?;
         let journal = client.observer.namespace();
         if conditions
@@ -313,6 +361,9 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
 
     async fn admit(&self, summary: &mut AttemptSummary) -> Result<Permit<'_>, FailureKind> {
         self.check()?;
+        if let Some(predecessor) = self.plan.approval() {
+            predecessor.check(self.client.time.clock().utc())?;
+        }
         let request = AdmissionRequest {
             plan: &self.plan,
             time: &self.client.time,
@@ -797,7 +848,13 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         // unsigned exchange, subproblem or conflicting body cannot prove rejection.
         // RFC 8555 §7.3.3. Even an incomplete operator challenge withdraws consent.
         // No other attempt's head or problem can supply either display reference.
-        let reason = if self.plan.method() == Method::Post
+        let reason = if self.plan.purpose() == Purpose::NewOrder
+            && self.plan.method() == Method::Post
+            && self.plan.predecessor().is_some()
+            && let Some(reason) = Rejection::for_replacement(status, &problem)
+        {
+            Some(reason)
+        } else if self.plan.method() == Method::Post
             && let Some(reason) = Rejection::for_problem(self.plan.purpose(), status, &problem)
         {
             Some(reason)

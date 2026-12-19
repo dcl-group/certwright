@@ -10,7 +10,7 @@ use crate::{
     protocol::PEM_CHAIN,
 };
 
-mod der;
+pub(crate) mod der;
 pub(crate) use der::check as check_der;
 pub(crate) mod pem;
 

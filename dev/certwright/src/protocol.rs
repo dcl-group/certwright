@@ -49,7 +49,7 @@ pub struct DisplayReference {
 }
 
 impl DisplayReference {
-    fn new(value: String, limits: &Limits) -> Result<Self, FailureKind> {
+    pub(crate) fn new(value: String, limits: &Limits) -> Result<Self, FailureKind> {
         if value.len() > limits.url_bytes() {
             return Err(FailureKind::InvalidResponse);
         }

@@ -22,7 +22,7 @@ use crate::{
 };
 
 use super::{
-    Admission, AdmissionRequest, Allocation, AllocationRequest, CloseRequest, Dispatch,
+    Admission, AdmissionRequest, Allocation, AllocationRequest, CloseRequest, Conditions, Dispatch,
     DispatchRequest, Observation, ObservationKind, Observer, Plan, Settlement, UnsentProof,
     execute,
 };
@@ -605,13 +605,20 @@ impl Fixture {
             payload,
             body_limit,
         };
-        execute(&self.client, &op, spec, effect, |bytes| {
-            if bytes == COMPLETE {
-                Ok(())
-            } else {
-                Err(FailureKind::InvalidResponse)
-            }
-        })
+        execute(
+            &self.client,
+            &op,
+            spec,
+            Conditions::default(),
+            effect,
+            |bytes| {
+                if bytes == COMPLETE {
+                    Ok(())
+                } else {
+                    Err(FailureKind::InvalidResponse)
+                }
+            },
+        )
         .await
     }
 

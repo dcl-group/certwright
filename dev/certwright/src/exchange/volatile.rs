@@ -314,6 +314,10 @@ impl Ledger {
 
 impl VolatileObserver {
     /// Bind one new volatile journal to the exact provider configuration without I/O.
+    ///
+    /// This mode permits discovery and unsigned renewal checks. It has no account signer.
+    /// Keep a single approved predecessor per issuance and withdraw it across all local
+    /// users at replacement. Use a durable application journal to coordinate other processes.
     #[must_use]
     pub fn new(journal: JournalId, scope: Scope) -> Self {
         Self {
@@ -443,6 +447,15 @@ impl VolatileObserver {
                 plan.target() == self.scope.directory().target()
                     && plan.claim().is_none()
                     && plan.binding().is_none()
+            }
+            // RFC 9773 §4.1. A renewal read has no account credential or nonce child.
+            (Purpose::RenewalInfo, Method::Get, AttemptOrigin::Initial) => {
+                plan.predecessor()
+                    .is_some_and(|p| p.account().scope() == &self.scope && !p.is_withdrawn())
+                    && plan.claim().is_none()
+                    && plan.account_url().is_none()
+                    && plan.binding().is_none()
+                    && plan.endpoint_revision().is_some()
             }
             (Purpose::NewNonce, Method::Head | Method::Get, AttemptOrigin::NonceFor(_)) => {
                 claim.is_some()
@@ -595,7 +608,9 @@ impl VolatileObserver {
             .ok_or(AdapterError::PolicyDenied)?;
         // The journal and inventory share one linearization point. A child checks the
         // admitted parent's current role and pin without receiving authority over either.
-        let role = if plan.purpose() == Purpose::Directory || !sample.live() {
+        let role = if matches!(plan.purpose(), Purpose::Directory | Purpose::RenewalInfo)
+            || !sample.live()
+        {
             Ok(None)
         } else if let Some(registry) = &self.registry {
             match registry.try_guard_dispatch(

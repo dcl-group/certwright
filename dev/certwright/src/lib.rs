@@ -34,6 +34,14 @@
 //! signed CSR with [`Client::finalize_csr`] only while the order remains eligible.
 //! [`Client::download`] returns one unverified [`Primary`]. Verify identity and trust separately.
 //!
+//! Use a [`Predecessor`] from the protected issuance record to authorize a
+//! [`Client::renewal_info`] GET or [`OrderInput::replacing`]. The caller owns scheduling
+//! and withdraws the approval when the certificate has been replaced.
+//!
+//! Authenticate the original [`IssuanceRecord`] before [`Client::revoke`]. Use
+//! [`Confirmed::as_revocation_only`] for an active account. A retired issuer requires a
+//! separate [`Client::read_account_for_revocation`] for that exact issuance.
+//!
 //! Use [`Failure::creation_action`] after a failed creation. A listed [`CandidateEvidence`]
 //! never grants order authority. [`OrderRecord`], [`ListCursorRecord`] and [`CollectionRecord`]
 //! require authenticated inputs and an independent durable journal across restarts.
@@ -42,6 +50,7 @@
 
 mod account;
 mod approval;
+mod ari;
 mod certificate;
 mod client;
 mod clock;
@@ -61,6 +70,7 @@ mod nonce;
 mod order;
 mod protocol;
 mod registry;
+mod renewal;
 mod resume;
 mod routing;
 mod transport;
@@ -68,6 +78,7 @@ mod validation;
 
 pub use account::*;
 pub use approval::{OperatorAction, ProfileSelection, TermsConsent};
+pub use ari::{AriIdentifier, AriInputError, RenewalInfo};
 pub use certificate::{CollectionBudget, Download, Formats, Primary};
 pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
@@ -86,6 +97,7 @@ pub use nonce::NonceStatus;
 pub use order::*;
 pub use protocol::*;
 pub use registry::*;
+pub use renewal::{EligiblePredecessor, Predecessor};
 pub use resume::*;
 pub use routing::*;
 pub use transport::{

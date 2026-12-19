@@ -457,11 +457,30 @@ impl Plan {
         }
     }
 
+    pub(super) fn approval(&self) -> Option<&crate::EligiblePredecessor> {
+        self.directory.as_ref()?.predecessor.as_ref()
+    }
+
+    /// The certificate selected for an ARI check or an explicit replacement request.
+    ///
+    /// Recheck the approved issuer, expiration and current replacement state in the
+    /// authoritative inventory at admission and dispatch. A nonce child carries its parent ID.
+    #[must_use]
+    pub fn predecessor(&self) -> Option<&crate::Predecessor> {
+        if matches!(self.origin(), AttemptOrigin::NonceFor(_)) {
+            return None;
+        }
+        self.approval().map(crate::EligiblePredecessor::certificate)
+    }
+
     /// The upper bound on this resource's UTC lifetime, if any. Apply independent local
     /// and stored deadlines at both admission and dispatch, including on nonce children.
     #[must_use]
     pub fn expires_at(&self) -> Option<std::time::SystemTime> {
-        self.issuance.as_ref().and_then(|plan| plan.expires)
+        self.issuance
+            .as_ref()
+            .and_then(|plan| plan.expires)
+            .or_else(|| self.approval().map(|p| p.certificate().expires()))
     }
 
     /// Executable endpoint revision used to select this target, absent for discovery.
@@ -848,6 +867,10 @@ pub struct DispatchReceipt {
 redacted!(DispatchReceipt);
 
 impl DispatchReceipt {
+    pub(crate) fn predecessor(&self) -> Option<&crate::EligiblePredecessor> {
+        self.directory.as_ref()?.predecessor.as_ref()
+    }
+
     pub(crate) fn check_endpoints(&self) -> Result<(), FailureKind> {
         if self.directory.as_ref().is_none_or(DirectoryGuard::live) {
             Ok(())

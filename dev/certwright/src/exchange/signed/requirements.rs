@@ -184,6 +184,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         Conditions {
             origin,
             directory: Some(r.directory.clone()),
+            renewal: None,
             claim: Some(r.claim.clone()),
             account_url: match r.access {
                 Access::Account { kid, .. } => Some(kid.clone()),

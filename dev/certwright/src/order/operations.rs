@@ -14,6 +14,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     ///
     /// The caller commits the creation evidence before acting on the result. Inspect
     /// [the origin](super::OrderObservation::requires_reconciliation) and the CA status.
+    /// [`OrderInput::replacing`] requests the exact RFC 9773 §5 predecessor. A refusal
+    /// never causes the client to retry without it. Preserve that binding on every read.
     /// No authorization fetch, DNS update or CSR submission follows automatically.
     ///
     /// # Cancellation
@@ -23,7 +25,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     ///
     /// # Errors
     ///
-    /// Rejects stale account or profile authority, an unsupported observer, invalid input,
+    /// Rejects stale account, profile or replacement authority, an unsupported observer, invalid input,
     /// transport or commitment failures, and inconsistent replies. See
     /// [the creation decision](crate::Failure::creation_action).
     pub async fn new_order<S: Signer, G: Registry>(
@@ -39,7 +41,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let payload = wire::creation(
             input.names(),
             input.profile().map(crate::ProfileSelection::name),
-            None,
+            input
+                .predecessor()
+                .map(|value| value.certificate().identifier().as_str()),
             &self.limits,
         )
         .map_err(local)?;

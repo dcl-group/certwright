@@ -53,7 +53,7 @@ fn read_value(input: &mut SliceReader<'_>, remaining: u8) -> der::Result<()> {
         Tag::BmpString => wide(bytes, |unit| u32::from(u16::from_be_bytes(unit))),
         Tag::NumericString if bytes.iter().all(|b| b.is_ascii_digit() || *b == b' ') => Ok(()),
         Tag::VisibleString if bytes.iter().all(|b| (0x20..=0x7e).contains(b)) => Ok(()),
-        Tag::UtcTime | Tag::GeneralizedTime => time(field),
+        Tag::UtcTime | Tag::GeneralizedTime => time(field).map(drop),
         Tag::OctetString
         | Tag::TeletexString
         | Tag::VideotexString
@@ -110,18 +110,20 @@ pub(super) fn bits(value: BitStringRef<'_>) -> der::Result<()> {
 }
 
 // RFC 5280 §4.1.2.5. Both ends of the interval require whole seconds.
-pub(super) fn validity(input: &mut SliceReader<'_>) -> der::Result<()> {
-    for _ in 0..2 {
+pub(super) fn validity(input: &mut SliceReader<'_>) -> der::Result<DateTime> {
+    let mut bound = || {
         let field = input.decode::<AnyRef<'_>>()?;
         if field.tag() == Tag::GeneralizedTime && field.value().len() != 15 {
             return Err(Tag::GeneralizedTime.value_error().into());
         }
-        time(field)?;
-    }
-    Ok(())
+        time(field)
+    };
+    bound()?;
+    // Preserve the actual notAfter for the renewal cutoff. This parser does not grant trust.
+    bound()
 }
 
-fn time(field: AnyRef<'_>) -> der::Result<()> {
+fn time(field: AnyRef<'_>) -> der::Result<DateTime> {
     str::from_utf8(field.value())
         .ok()
         .and_then(|text| calendar(field.tag(), text))
@@ -130,7 +132,7 @@ fn time(field: AnyRef<'_>) -> der::Result<()> {
 
 // RFC 5280 §§4.1.2.5.1–4.1.2.5.2. Check both Time choices as civil dates, including
 // 1950–1969, without requiring an epoch conversion or consulting a clock.
-fn calendar(tag: Tag, text: &str) -> Option<()> {
+fn calendar(tag: Tag, text: &str) -> Option<DateTime> {
     let mut digits = text.strip_suffix('Z')?;
     // X.690 §11.7 permits fractions in an open GeneralizedTime outside Validity.
     if tag == Tag::GeneralizedTime
@@ -171,5 +173,4 @@ fn calendar(tag: Tag, text: &str) -> Option<()> {
         0,
     )
     .ok()
-    .map(drop)
 }

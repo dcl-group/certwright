@@ -20,6 +20,9 @@ use serde_json::{Map, Value};
 mod bounds;
 #[path = "issuance_records/children.rs"]
 mod children;
+#[cfg(feature = "aws-lc-rs")]
+#[path = "support/ari.rs"]
+mod envelope;
 #[path = "issuance_records/large.rs"]
 mod large;
 #[path = "issuance_records/orders.rs"]
