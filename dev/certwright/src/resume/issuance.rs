@@ -18,6 +18,7 @@ enum Kind {
     Authorization,
     Challenge,
     Certificate,
+    ListCursor,
 }
 
 impl Kind {
@@ -28,6 +29,7 @@ impl Kind {
             Self::Authorization => "authorization",
             Self::Challenge => "challenge",
             Self::Certificate => "certificate",
+            Self::ListCursor => "list_cursor",
         }
     }
 
@@ -123,6 +125,8 @@ macro_rules! record {
 }
 
 mod children;
+mod cursor;
+pub use cursor::ListCursorRecord;
 mod decode;
 mod encode;
 
@@ -187,7 +191,7 @@ impl ProvisionalOrderRecord {
             Self::KIND,
             version,
             parent.version(),
-            trusted.url(),
+            Some(trusted.url()),
             routing,
             limits,
         )?;
@@ -261,7 +265,7 @@ impl OrderRecord {
             Self::KIND,
             version,
             parent.version(),
-            trusted.url(),
+            Some(trusted.url()),
             routing,
             limits,
         )?;

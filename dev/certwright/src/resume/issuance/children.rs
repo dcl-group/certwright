@@ -100,7 +100,7 @@ impl AuthorizationRecord {
             Self::KIND,
             version,
             parent.version(),
-            trusted_url,
+            Some(trusted_url),
             routing,
             limits,
         )?;
@@ -232,7 +232,7 @@ impl ChallengeRecord {
             Self::KIND,
             version,
             parent.version(),
-            trusted_url,
+            Some(trusted_url),
             routing,
             limits,
         )?;
@@ -329,7 +329,7 @@ impl CertificateRecord {
             Self::KIND,
             version,
             parent.version(),
-            trusted_url,
+            Some(trusted_url),
             routing,
             limits,
         )?;

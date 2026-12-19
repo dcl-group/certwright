@@ -225,3 +225,50 @@ impl Fields for CertificateRecord {
         output.binary("issuance", self.issuance().as_bytes())
     }
 }
+
+impl Output<'_> {
+    fn hashes(&mut self, key: &str, values: &[crate::Digest]) -> Result<(), ResumeError> {
+        use base64ct::{Base64UrlUnpadded, Encoding};
+        use zeroize::Zeroizing;
+        self.has_array = true;
+        self.elements = self
+            .elements
+            .checked_add(values.len())
+            .ok_or(ResumeError::LimitExceeded)?;
+        self.doc.key(key).map_err(capacity)?;
+        self.doc.write_char('[').map_err(capacity)?;
+        let mut buffer = Zeroizing::new([0; crate::resume::HASH_CHARS]);
+        for (index, value) in values.iter().enumerate() {
+            if index != 0 {
+                self.doc.write_char(',').map_err(capacity)?;
+            }
+            let encoded = Base64UrlUnpadded::encode(value.as_bytes(), &mut *buffer)
+                .map_err(|_| ResumeError::Capacity)?;
+            write!(self.doc, r#""{encoded}""#).map_err(capacity)?;
+        }
+        self.doc.write_char(']').map_err(capacity)
+    }
+}
+
+impl Fields for super::ListCursorRecord {
+    fn emit(&self, output: &mut Output<'_>) -> Result<(), ResumeError> {
+        let cursor = self.cursor();
+        output.binary("intent", cursor.budget().intent().as_bytes())?;
+        if let Some(next) = cursor.next() {
+            output.text("next", next.as_str())?;
+        }
+        output.number(
+            "pages_left",
+            u64::try_from(cursor.pages_left()).map_err(|_| ResumeError::LimitExceeded)?,
+        )?;
+        output.number(
+            "candidates_left",
+            u64::try_from(cursor.candidates_left()).map_err(|_| ResumeError::LimitExceeded)?,
+        )?;
+        output.hashes("pages", cursor.pages())?;
+        output.hashes("candidates", cursor.candidates())?;
+        output.time("expires", cursor.budget().expires())?;
+        output.doc.key("incomplete").map_err(capacity)?;
+        write!(output.doc, "{}", cursor.incomplete()).map_err(capacity)
+    }
+}

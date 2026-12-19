@@ -308,6 +308,8 @@ pub enum ResumeError {
     /// The entire input or a locally measured projection exceeds an active limit.
     /// For an individual field rejected during parsing see [`Self::InvalidRecord`].
     LimitExceeded,
+    /// The local provider could not recompute the required protected resource digest.
+    Crypto,
     /// A protected buffer could not be allocated or written within its measured size.
     Capacity,
 }
@@ -322,6 +324,7 @@ impl fmt::Display for ResumeError {
             Self::InvalidTime => "invalid or unrepresentable UTC instant",
             Self::PolicyDenied => "resume target denied by routing policy",
             Self::LimitExceeded => "resume record exceeds an active limit",
+            Self::Crypto => "resume resource digest unavailable",
             Self::Capacity => "resume buffer unavailable",
         })
     }

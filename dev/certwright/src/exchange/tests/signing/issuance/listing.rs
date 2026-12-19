@@ -193,3 +193,102 @@ fn cycles_ambiguous_continuations_invalid_candidates_and_excess_entries_fail_clo
         });
     }
 }
+
+#[test]
+fn the_authenticated_cursor_can_continue_but_cannot_restore_more_slots() {
+    use crate::{AccountRecord, ListCursorRecord, RecordVersion, Target};
+    use serde_json::{Value, json};
+    let h = isolated(pages([body("Ag", "Aw", TWO)]));
+    registered(&h, |account, tag| {
+        let c = &h.client;
+        let grant = budget(4, 2, 2);
+        let limits = c.limits();
+        let routes = &c.routing;
+        let first = drive(c.list_orders(&op(&h, tag, 2), account, None, &grant))
+            .unwrap()
+            .value;
+        let record = AccountRecord::new(
+            RecordVersion::new(RecordId::new([2; 16]).unwrap(), 4),
+            first.cursor().account(),
+            first.observed_at(),
+            "valid",
+            Some(first.cursor().root()),
+            routes,
+            limits,
+        )
+        .unwrap();
+        let version = RecordVersion::new(grant.search(), u64::MAX);
+        let snapshot = ListCursorRecord::new(version, &record, &first, routes, limits).unwrap();
+        let bytes = snapshot.encode().unwrap();
+        let decode = |input: &[u8]| {
+            ListCursorRecord::decode(
+                input,
+                version,
+                &record,
+                &grant,
+                routes,
+                limits,
+                &AwsLcCrypto,
+            )
+        };
+        let saved = decode(bytes.as_bytes()).unwrap();
+        assert_eq!(saved.parent(), record.version());
+        assert_eq!(saved.observed_at(), first.observed_at());
+        assert_eq!(saved.encode().unwrap().as_bytes(), bytes.as_bytes());
+        assert!(!format!("{saved:?} {bytes:?}").contains("ca.example"));
+        let target = first.candidates()[0].url();
+        let restored = saved
+            .candidate(target, routes, limits, &AwsLcCrypto)
+            .unwrap();
+        assert_eq!(restored.url(), target);
+        let similar = Target::parse("https://ca.example/o1", limits).unwrap();
+        assert!(
+            saved
+                .candidate(&similar, routes, limits, &AwsLcCrypto)
+                .is_err()
+        );
+        let original: Value = serde_json::from_slice(bytes.as_bytes()).unwrap();
+        let page = original["pages"][0].clone();
+        for (field, value) in [
+            ("pages", json!([])),
+            ("pages", json!([page, page])),
+            ("pages", original["candidates"].clone()),
+            ("candidates", json!(["!!!"])),
+            ("candidates_left", json!(2)),
+            ("pages_left", json!(2)),
+            ("pages_left", json!(1.0)),
+            ("incomplete", json!(false)),
+            ("next", json!("https://ca.example/orders")),
+            ("next", json!("https://foreign.example/orders")),
+            ("parent_revision", json!(5)),
+            ("url", json!("https://ca.example/orders")),
+            ("expires", json!("1970-01-01T00:01:01Z")),
+            ("unrecognized", json!("extra")),
+        ] {
+            let mut changed = original.clone();
+            changed[field] = value;
+            assert!(
+                decode(&serde_json::to_vec(&changed).unwrap()).is_err(),
+                "{field}"
+            );
+        }
+        let lower = limits.clone().with_listing_pages(1).unwrap();
+        assert!(
+            ListCursorRecord::decode(
+                bytes.as_bytes(),
+                version,
+                &record,
+                &grant,
+                routes,
+                &lower,
+                &AwsLcCrypto
+            )
+            .is_err()
+        );
+        let page = drive(c.list_orders(&op(&h, tag, 3), account, Some(saved.cursor()), &grant))
+            .unwrap()
+            .value;
+        assert_eq!(page.cursor().pages_left(), 0);
+        assert!(page.cursor().next().is_none());
+    });
+}

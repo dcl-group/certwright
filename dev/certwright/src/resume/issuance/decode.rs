@@ -1,5 +1,5 @@
 //! Strict v1 objects. Reuse the account envelope and the shared JSON boundary (design
-//! §§10.1 and 14.2). All kinds require a pinned parent and an independently trusted URL.
+//! §§10.1 and 14.2). Check the parent revision and any required independent URL.
 
 use std::{collections::BTreeSet, time::SystemTime};
 
@@ -33,7 +33,7 @@ pub(super) fn read<T: Fields>(
     kind: Kind,
     version: RecordVersion,
     parent: RecordVersion,
-    trusted_url: &Target,
+    trusted_url: Option<&Target>,
     routing: &RoutingPolicy,
     limits: &Limits,
 ) -> Result<(SystemTime, T), ResumeError> {
@@ -49,8 +49,11 @@ pub(super) fn read<T: Fields>(
         return Err(ResumeError::VersionMismatch);
     }
     // RFC 8555 §6.4 and design §3.1. Never adopt the resource URL from the document.
-    if required(saved.url)?.as_str() != trusted_url.as_str() {
-        return Err(ResumeError::BindingMismatch);
+    match (trusted_url, saved.url) {
+        (Some(url), Some(value)) if value.as_str() == url.as_str() => {}
+        (None, None) => {}
+        (Some(_), Some(_)) => return Err(ResumeError::BindingMismatch),
+        _ => return Err(ResumeError::InvalidRecord),
     }
     Ok((observed_at, saved.fields))
 }
