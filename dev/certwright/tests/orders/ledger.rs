@@ -349,6 +349,24 @@ impl Observer for Journal {
     }
 
     async fn observe(&self, event: Observation<'_>) -> AdapterResult<()> {
+        let bound = match event.plan().issuance() {
+            Some(Issuance::ReadOrder(reference)) => Some(reference),
+            Some(Issuance::Finalize { order, .. }) => Some(order.observation().reference()),
+            _ => None,
+        };
+        let expected = match (event.kind(), event.receipt(), bound) {
+            (ObservationKind::Headers, certwright::Receipt::Headers(head), Some(reference))
+                if head.status() == 200
+                    && head
+                        .info()
+                        .location()
+                        .is_some_and(|url| url != reference.url().as_str()) =>
+            {
+                Some(reference.intent().creation())
+            }
+            _ => None,
+        };
+        assert_eq!(event.conflicting_order_location(), expected);
         let fact = Fact::Observe(
             event.plan().attempt(),
             event.receipt().status(),

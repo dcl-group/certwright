@@ -323,9 +323,10 @@ fn unusable_read_responses_never_replace_the_saved_location() {
                     Stage::Headers
                 }
             );
-            assert!(
-                failed.evidence.provisional_order.is_none()
-                    && failed.evidence.binding_conflict.is_none()
+            assert!(failed.evidence.provisional_order.is_none());
+            assert_eq!(
+                failed.evidence.binding_conflict,
+                (status == 200).then_some(BindingConflict::Provisional)
             );
             assert_eq!(head(row).info().location_status(), LocationStatus::Valid);
             assert!(created.reference().url().as_str().eq(&p.url(ORDER)));
@@ -376,6 +377,64 @@ fn rate_limited_and_unavailable_reads_record_the_hold_before_returning() {
                 (Stage::Allocated, Certainty::NotApplicable)
             );
             assert_ne!(failed.evidence.operation, deferred.evidence.operation);
+        });
+    }
+}
+
+// A different usable 200 Location is independent of the subsequently interrupted
+// body (RFC 9110 §10.2.2, RFC 8555 §7.4 and design §3.2). Retire the earlier permissions
+// before delivery, and never turn this comparison into a new read target.
+#[test]
+fn an_interrupted_order_read_with_an_unexpected_location_suspends_the_prior_ready_revision() {
+    use certwright_mock::Barrier;
+    for cut in [Barrier::AfterHead, Barrier::AfterBody(12)] {
+        both(9, &[3, 5], |p, account| {
+            let created = p.created(account, "ready");
+            let prior = created.ready().unwrap();
+            let known = created.reference();
+            let body = p.order("ready", "");
+            p.nonce("BA");
+            let reply = Reply::json(200, &body)
+                .field("Location", "/order/other")
+                .nonce("BQ");
+            p.queue(p.kid(ORDER, "BA", "", &reply).disconnect_at(cut).unwrap());
+            let failed = p
+                .run(p.client.read_order(&p.op(), account, known))
+                .unwrap_err();
+            let attempt = post(
+                &failed.evidence,
+                Purpose::ReadOrder,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(attempt.stage, Stage::Headers);
+            assert!(created.ready().is_none());
+            assert_eq!(
+                failed.evidence.binding_conflict,
+                Some(BindingConflict::Provisional)
+            );
+            assert_eq!(attempt.issuance.creation(), Some(known.intent().creation()));
+            assert!(
+                failed.evidence.provisional_order.is_none() && attempt.issuance.order().is_none()
+            );
+            let before = p.identities();
+            let denied = p
+                .run(p.client.finalize_csr(&p.op(), account, &prior, &[]))
+                .unwrap_err();
+            local(&denied, FailureKind::BindingMismatch, Certainty::Unsent);
+            assert_eq!(p.identities(), before);
+
+            p.nonce("Bg");
+            p.queue(p.kid(
+                ORDER,
+                "Bg",
+                "",
+                &Reply::json(200, &body).field("Location", ORDER),
+            ));
+            let fresh = p.run(p.client.read_order(&p.op(), account, known)).unwrap();
+            cold(&fresh.evidence);
+            p.check_order(&fresh, OrderOrigin::Read);
+            assert!(fresh.value.ready().is_some() && created.ready().is_none());
         });
     }
 }

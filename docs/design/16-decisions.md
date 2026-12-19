@@ -358,3 +358,23 @@ evidence and leaves JSON, ordinary certificate and extended format validation un
 request policy and one observed media variant. Match extensible enums with a fallback. Callers using
 the ordinary policy need no migration. Recheck the upstream field on a fixture update and retire the
 exception once the pinned server no longer needs it.
+
+## 16.15 Order Location evidence
+
+[HTTP Location semantics](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.2) depend on the
+response. [RFC 8555 §7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4) illustrates a
+successful finalization with an order Location. A matching 200 field is optional in this client. A
+different validated Location on a bound order read or submission suspends prior permissions before
+waiting for the header acknowledgment. This is a local consistency decision.
+
+Waiting for a decoded body left a previous ready view live after a conflicting head and a dropped
+connection. Permanently quarantining on the head alone would let an optional, context-dependent
+field settle the identity question without an order object. Instead, retain the original binding and
+a provisional conflict. On a complete contradictory representation quarantine the creation.
+Otherwise a fresh authorized read of the original URL can provide a new observation. Disregard
+in-flight reads that predate suspension. Preserve the finalization fence separately.
+
+Issuance observers need to commit this suspension in their existing head transaction. The
+single-process observer orders allocations by a non-wrapping counter. Other stores must compare
+their own committed sequence or revision. Opaque attempt IDs carry no general chronological order.
+Account-only observers and v1 resource encodings are unchanged.

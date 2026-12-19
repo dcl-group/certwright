@@ -143,7 +143,9 @@ pub trait Observer: Send + Sync {
     /// [`ObservationKind::BodyLimit`], merge the hold even for another status. Never shorten a
     /// hold. Block unusable advice or use a positive caller-supplied fallback. Commit a
     /// definitive [rejection](ObservationKind::Rejected) even without a replacement nonce.
-    /// Never record the raw nonce or launch a retry from this callback.
+    /// Suspend use of a [conflicting order](Observation::conflicting_order_location)
+    /// in the same header transaction. Never record the raw nonce or launch a retry
+    /// from this callback.
     ///
     /// # Errors
     ///
@@ -325,6 +327,24 @@ impl Plan {
             return None;
         }
         self.issuance.as_ref().map(|plan| &plan.action)
+    }
+
+    // RFC 8555 §7.4 and design §3.2. A 200 echo is optional. Only compare a single
+    // usable Location on a bound operation. A listing hit has no order authority.
+    pub(super) fn conflicting_order_location(
+        &self,
+        receipt: &Receipt,
+    ) -> Option<crate::ObservationId> {
+        let Receipt::Headers(head) = receipt else {
+            return None;
+        };
+        let order = match self.issuance()? {
+            crate::Issuance::ReadOrder(reference) => reference,
+            crate::Issuance::Finalize { order, .. } => order.observation().reference(),
+            _ => return None,
+        };
+        (head.status() == 200 && head.info().location_target()? != order.url())
+            .then(|| order.intent().creation())
     }
 
     /// Shared search grant for a page, a read-only candidate or an auxiliary nonce exchange.
@@ -841,6 +861,19 @@ impl Observation<'_> {
     #[must_use]
     pub fn kind(&self) -> ObservationKind {
         self.kind
+    }
+
+    /// Original creation affected by a different, usable Location at a bound 200 head.
+    /// Suspend permissions derived from prior observations before acknowledging the head.
+    /// Keep the original URL for a separately approved reconciliation read. Only a later
+    /// [quarantine](ObservationKind::Quarantine) establishes a confirmed conflict.
+    #[must_use]
+    pub fn conflicting_order_location(&self) -> Option<crate::ObservationId> {
+        if self.kind == ObservationKind::Headers {
+            self.plan.conflicting_order_location(self.receipt)
+        } else {
+            None
+        }
     }
 
     /// Observed head or refusal. A body hold refers to the same accepted head and timestamp.

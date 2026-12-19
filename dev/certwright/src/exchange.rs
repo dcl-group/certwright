@@ -624,18 +624,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt.summary.metadata = Some(head);
         // Keep the exact Location across a dropped observer future. A local conflict
         // still owes the journal its head and cannot replace a failed acknowledgment.
-        let comparison = if self
-            .plan
-            .directory
-            .as_ref()
-            .is_some_and(|guard| guard.account.is_some())
-            && let Some(target) = attempt.summary.account_comparison()
-            && let Some(claim) = self.plan.claim()
-        {
-            client.accounts.remember(claim, target)
-        } else {
-            Ok(())
-        };
+        let comparison = self.compare_location(&mut attempt.summary);
         let receipt = attempt
             .summary
             .metadata
@@ -647,6 +636,30 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         client.time.check(deadline, self.op.cancellation)?;
         self.decode_response(deadline, attempt, stream, at, decode)
             .await
+    }
+
+    fn compare_location(&self, summary: &mut AttemptSummary) -> Result<(), FailureKind> {
+        if let Some(head) = summary.metadata.as_ref()
+            && let Some(id) = self.plan.conflicting_order_location(head)
+        {
+            // Keep a provisional discrepancy even if the body or observer never returns.
+            // A complete contradictory order will upgrade it before settlement.
+            let conflict = crate::BindingConflict::Provisional;
+            summary.issuance.creation = Some(id);
+            summary.issuance.conflict = Some(conflict);
+            return self.client.orders.withdraw(id, conflict);
+        }
+        if self
+            .plan
+            .directory
+            .as_ref()
+            .is_some_and(|guard| guard.account.is_some())
+            && let Some(target) = summary.account_comparison()
+            && let Some(claim) = self.plan.claim()
+        {
+            self.client.accounts.remember(claim, target)?;
+        }
+        Ok(())
     }
 
     async fn decode_response<R>(

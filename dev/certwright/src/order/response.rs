@@ -142,11 +142,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         };
         // A complete mismatch takes precedence over a missing echo or Location. The
         // original reference must remain quarantined even if committing that fact fails.
-        if &doc.identifiers != names
-            || prior
-                .zip(reply.head.info().location_target())
-                .is_some_and(|(known, url)| known.url() != url)
-        {
+        // A provisional Location discrepancy was recorded before body access.
+        if &doc.identifiers != names || facts.conflict == Some(BindingConflict::Provisional) {
             return Err(refuse(facts, BindingConflict::Confirmed));
         }
         let known = match prior {

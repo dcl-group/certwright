@@ -109,6 +109,17 @@ reread, bind the observing attempt to that original record through its plan. A r
 NotApplicable effect even on a confirmed conflict. A failed commit blocks further work until the
 evidence has been reconciled. Permit no automatic read, adoption or mutation through that reference.
 
+On an accepted HTTP 200 head for an existing order read or a finalization, compare a single usable
+Location with the exact original order URL. A different value is an independent provisional
+discrepancy. Withdraw the old views immediately, including when a later body is lost or malformed.
+The observer suspends their use in the header transaction identified by
+[`Observation::conflicting_order_location`](../../dev/certwright/src/exchange/authority.rs). A
+complete decoded order with that discrepancy confirms a conflict. Otherwise, reconcile only by a
+freshly authorized read of the original order. Never derive a new reference, release an unresolved
+CSR or restore the earlier view. Missing, invalid and duplicate fields supply no comparison. A
+listing inspection grants no authority to withdraw or replace an order. See
+[the decision](16-decisions.md#1615-order-location-evidence).
+
 The operation handles eligible badNonce retries internally. A later success includes every earlier
 rejection. Stop on any failed prerequisite, cancellation, invalid nonce or exhaustion, returning the
 decisive cause and prior evidence. A failed attempt to acquire a fresh permit after a rejection does

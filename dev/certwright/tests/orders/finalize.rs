@@ -466,3 +466,46 @@ fn an_effect_before_any_response_keeps_the_pin_and_blocks_new_traffic() {
         );
     });
 }
+
+// A contradictory 200 head cannot confirm a submission or release its pin after a body cut.
+// A separate matching read restores the view, while the independent CSR fence persists.
+#[test]
+fn a_conflicting_finalize_header_suspends_the_order_and_preserves_the_submission_fence() {
+    both(9, &[3, 5, 7], |p, account| {
+        let created = p.created(account, "ready");
+        let ready = created.ready().unwrap();
+        let der = signed(&leaf(), NAMES);
+        p.nonce("BA");
+        let body = p.order("processing", "");
+        let reply = Reply::json(200, &body).field("Location", "/order/other");
+        p.queue(
+            p.kid(FINALIZE, "BA", &payload(&der), &reply)
+                .effect()
+                .disconnect_at(Barrier::AfterHead)
+                .unwrap(),
+        );
+        let failed = p
+            .run(p.client.finalize_csr(&p.op(), account, &ready, &der))
+            .unwrap_err();
+        let row = post(&failed.evidence, Purpose::Finalize, 200, Certainty::Unknown);
+        assert!(created.ready().is_none());
+        assert_eq!(row.stage, Stage::Headers);
+        assert_eq!(
+            row.issuance.creation(),
+            Some(created.reference().intent().creation())
+        );
+        assert_eq!(
+            failed.evidence.binding_conflict,
+            Some(BindingConflict::Provisional)
+        );
+        assert!(row.rejection.is_none() && row.pin.as_ref().unwrap().released.is_none());
+
+        p.nonce("BQ");
+        p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &p.order("ready", ""))));
+        let fresh = p
+            .run(p.client.read_order(&p.op(), account, created.reference()))
+            .unwrap();
+        p.check_order(&fresh, OrderOrigin::Read);
+        fenced(p, account, &fresh.value.ready().unwrap(), &der);
+    });
+}

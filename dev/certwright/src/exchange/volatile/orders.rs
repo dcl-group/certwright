@@ -29,6 +29,8 @@ struct Row {
     unresolved: bool,
     quarantined: bool,
     latest: Option<OrderObservation>,
+    // Only a read allocated after the discrepancy can restore a current observation.
+    suspended_through: Option<usize>,
     fence: Fence,
 }
 
@@ -138,6 +140,13 @@ impl Row {
     }
 
     fn commit(&mut self, observed: &OrderObservation) {
+        if self.suspended_through.is_some_and(|floor| {
+            observed.origin() != crate::OrderOrigin::Read
+                || u128::from_be_bytes(*observed.observed_by().attempt().as_bytes())
+                    <= floor as u128
+        }) {
+            return;
+        }
         if !self.matches(observed.reference()) {
             self.quarantined = true;
             return;
@@ -154,6 +163,7 @@ impl Row {
             .is_none_or(|old| observed.revision() > old.revision())
         {
             self.latest = Some(observed.clone());
+            self.suspended_through = None;
             self.unresolved = false;
         }
     }
@@ -256,6 +266,7 @@ impl Orders {
                         unresolved: true,
                         quarantined: false,
                         latest: None,
+                        suspended_through: None,
                         fence: Fence::default(),
                     },
                 );
@@ -300,7 +311,11 @@ impl Orders {
         let row = self
             .rows
             .get(&id)
-            .filter(|row| !row.quarantined)
+            .filter(|row| {
+                !row.quarantined
+                    && (row.suspended_through.is_none()
+                        || matches!(plan.issuance(), Some(Issuance::ReadOrder(_))))
+            })
             .ok_or(FailureKind::PolicyDenied)?;
         if let Some(Issuance::Finalize { order, csr }) = plan.issuance() {
             row.ready(order.observation(), csr)?;
@@ -338,10 +353,22 @@ impl Orders {
         }
     }
 
-    pub(super) fn observe(&mut self, event: &Observation<'_>) -> AdapterResult<()> {
+    pub(super) fn observe(
+        &mut self,
+        event: &Observation<'_>,
+        allocated: usize,
+    ) -> AdapterResult<()> {
         let Some(id) = creation(event.plan()) else {
             return Ok(());
         };
+        if let Some(source) = event.conflicting_order_location() {
+            if source != id {
+                return Err(AdapterError::PolicyDenied);
+            }
+            let row = self.rows.get_mut(&id).ok_or(AdapterError::PolicyDenied)?;
+            row.suspended_through = Some(allocated);
+            row.latest = None;
+        }
         if event.kind() == ObservationKind::Headers
             && matches!(event.plan().issuance(), Some(Issuance::Create(_)))
             && let Receipt::Headers(head) = event.receipt()

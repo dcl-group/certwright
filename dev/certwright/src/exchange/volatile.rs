@@ -604,7 +604,8 @@ impl VolatileObserver {
         {
             ledger.enrollment = Some(event.plan().attempt());
         }
-        ledger.orders.observe(event)?;
+        let allocated = ledger.allocated;
+        ledger.orders.observe(event, allocated)?;
         ledger.hold.merge(event);
         Ok(())
     }

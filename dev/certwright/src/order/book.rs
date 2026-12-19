@@ -132,7 +132,7 @@ impl OrderBook {
 
     // Before reporting a confirmed conflict to the observer, invalidate every retained
     // local permission. Never resurrect it if the external acknowledgment is lost.
-    pub(super) fn withdraw(
+    pub(crate) fn withdraw(
         &self,
         id: ObservationId,
         strength: BindingConflict,
