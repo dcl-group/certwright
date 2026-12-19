@@ -21,12 +21,14 @@ use tokio::runtime::Builder;
 use zeroize::Zeroizing;
 
 use crate::{
-    AccountClaim, AccountId, AdapterResult, AwsLcCrypto, AwsLcSigner, BodyBytes, BodyLimits,
-    Certainty, Client, CorrelationToken, DirectorySnapshot, DirectoryUrl, Dispatched, EabHandle,
-    Evidence, FailureKind, FramingPolicy, HttpsBody, HttpsTransport, IsolatedRegistry, Limits,
-    Method, NeverCancel, OperationContext, OperationId, ProductVersion, ProviderId, Purpose,
-    Received, RegistryId, ReleaseKind, ResolvedAddresses, Resolver, RoutingPolicy, Scope, Signer,
-    Target, TokioClock, Transport, TransportIdentity,
+    AccountClaim, AccountId, AccountIdentity, AccountOrigin, AccountRole, AdapterResult,
+    AwsLcCrypto, AwsLcSigner, BodyBytes, BodyLimits, Certainty, Client, CorrelationToken,
+    DirectorySnapshot, DirectoryUrl, Dispatched, EabHandle, Evidence, ExternalAssociation,
+    FailureKind, FramingPolicy, HttpsBody, HttpsTransport, IsolatedRegistry, Limits, Method,
+    NeverCancel, OperationContext, OperationId, PendingAccount, ProductVersion, ProviderId,
+    Purpose, Received, Registration as Enrollment, Registry, RegistryId, ReleaseKind,
+    ResolvedAddresses, Resolver, RoutingPolicy, Scope, Signer, Target, TokioClock, Transport,
+    TransportIdentity,
     exchange::signed::{self, Access, Request},
 };
 
@@ -196,6 +198,10 @@ fn expected(url: &str, jwk: &str) -> Zeroizing<String> {
 }
 
 fn script(peer: &MockServer, mode: Mode, signer: &AwsLcSigner) {
+    script_response(peer, mode, signer, REGISTERED);
+}
+
+fn script_response(peer: &MockServer, mode: Mode, signer: &AwsLcSigner, created: &[u8]) {
     // RFC 8555 sections 6.5 and 7.2. Each acquisition and each signed attempt consumes one step.
     let refused = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET\r\n\r\n";
     peer.enqueue(step(peer, "HEAD", NONCE, refused, &[]))
@@ -259,10 +265,10 @@ fn script(peer: &MockServer, mode: Mode, signer: &AwsLcSigner) {
         let accepted = format!(
             "HTTP/1.1 201 Created\r\nLocation: {}/acct/%61?ref=%2F\r\nContent-Type: application/json\r\nReplay-Nonce: {fresh}\r\nContent-Length: {}\r\n\r\n",
             peer.origin(),
-            REGISTERED.len(),
+            created.len(),
         );
         peer.enqueue(
-            post(current, &accepted, REGISTERED)
+            post(current, &accepted, created)
                 .issue_nonce(fresh)
                 .unwrap()
                 .effect(),
@@ -881,4 +887,80 @@ fn empty_paths_preserve_signed_bytes_and_wait_for_the_receipt() {
             }
         }
     }
+}
+
+// RFC 8555 §6.5 and §7.3.4. Exercise the public operation with the durable test
+// observer. Every outer signature changes while the peer requires one exact inner MAC.
+#[test]
+fn public_registration_binds_the_original_credential_on_the_sixth_post() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        runtime.block_on(enroll_with_retry(version));
+    }
+}
+
+async fn enroll_with_retry(version: TlsVersion) {
+    let peer = MockServer::start_with(version).unwrap();
+    let log = Arc::new(Log {
+        permit_lifetime: Some(WAIT),
+        ..Log::default()
+    });
+    let client = client(&peer, log.clone());
+    let directory = discover(&client, &peer).await;
+    let url = directory.data().new_account();
+    let registration = Registration::new(&client, url);
+    let binding = expected(url.as_str(), registration.signer.public().unwrap().jwk());
+    let created = Zeroizing::new(format!(
+        r#"{{"status":"valid",{}"#,
+        binding.strip_prefix('{').unwrap()
+    ));
+    script_response(
+        &peer,
+        Mode::LastAccepted,
+        &registration.signer,
+        created.as_bytes(),
+    );
+    let identity = AccountIdentity::new(
+        &directory,
+        &registration.signer,
+        &registration.inventory,
+        &registration.claim,
+    )
+    .require_external_association();
+    let pending = PendingAccount::new(&identity).with_eab(&registration.external);
+    let tag = CorrelationToken::new("durable-enrollment").unwrap();
+    let mut op = operation(&client, &tag, 2);
+    // One nonce HEAD, the eligible GET and six signed attempts exactly.
+    op.attempt_limit = 8;
+    let result = client
+        .register_account(&op, &pending, Enrollment::new())
+        .await
+        .unwrap();
+    check_series(&result.evidence, Mode::LastAccepted);
+    assert_eq!(result.value.origin(), AccountOrigin::Created);
+    let reference = result.value.usable().unwrap().as_unconfirmed().reference();
+    assert_eq!(reference.association(), ExternalAssociation::Reflected);
+    assert!(
+        reference
+            .url()
+            .as_str()
+            .eq(&format!("{}/acct/%61?ref=%2F", peer.origin()))
+    );
+    let registry = &registration.inventory;
+    assert_eq!(
+        registry
+            .account_role(client.scope(), &registration.claim)
+            .await
+            .unwrap(),
+        AccountRole::Pending
+    );
+    registry
+        .record_confirmation(client.scope(), &registration.claim, reference.url())
+        .unwrap();
+    let role = registry
+        .account_role(client.scope(), &registration.claim)
+        .await
+        .unwrap();
+    assert_eq!(role.active_target().unwrap(), reference.url());
+    check_journal(peer, version, Mode::LastAccepted, &log);
 }
