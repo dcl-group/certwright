@@ -245,7 +245,10 @@ the journal and registry namespaces, opaque pin identifier and
 [exact binding](05-crypto-jose.md#55-reservation-lifetime). Adapters construct it through a checked
 binding supplied by the library. It has no authority outside the issuing registry. Dispatch
 validates that registry and binding atomically with the debit or verifies a durable cross-store pin.
-Unrelated adapter combinations fail closed.
+Unrelated adapter combinations fail closed. For an isolated process, pass the same
+`Arc<IsolatedRegistry>` to `VolatileObserver::for_account` once and retain the handle to that
+inventory. The journal derives its namespace, scope and claim from the inventory. See the
+[in-process dispatch rule](05-crypto-jose.md#55-reservation-lifetime).
 [Registry errors and pre-admission deferrals](05-crypto-jose.md#registry-outcomes) have distinct
 outcomes. Fallible callbacks return bounded categories. No adapter error becomes a raw public error
 source.

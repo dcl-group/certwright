@@ -8,8 +8,9 @@ use std::{
 
 use crate::{
     AdapterResult, AttemptId, AttemptOrigin, BodyBytes, BodyLimits, Certainty, Client, Dispatched,
-    Durability, FailureKind, FramingPolicy, JournalId, Limits, Method, Observer, Purpose, Received,
-    RoutingPolicy, Stage, Target, Transport, VolatileObserver, transport::RequestSpec,
+    Durability, FailureKind, FramingPolicy, IsolatedRegistry, JournalId, Limits, Method, Observer,
+    PinReservation, Purpose, Received, Registry, RoutingPolicy, Stage, Target, Transport,
+    VolatileObserver, transport::RequestSpec,
 };
 
 use super::super::{Attempt, Conditions, Exchange};
@@ -52,16 +53,20 @@ impl Transport for Peer {
     }
 }
 
-fn client(f: &Fixture, replies: Vec<(Method, u16)>) -> TestClient {
+fn client(f: &Fixture, replies: Vec<(Method, u16)>) -> (TestClient, Arc<IsolatedRegistry>) {
     let scope = f.client.scope();
-    let observer = VolatileObserver::for_account(
-        JournalId::new([1; 16]).unwrap(),
-        scope.clone(),
-        claim(scope),
-    )
-    .unwrap();
+    let registry = Arc::new(
+        IsolatedRegistry::new(
+            scope.clone(),
+            claim(scope),
+            JournalId::new([1; 16]).unwrap(),
+            super::delay(),
+        )
+        .unwrap(),
+    );
+    let observer = VolatileObserver::for_account(registry.clone()).unwrap();
     assert_eq!(observer.durability(), Durability::Volatile);
-    Client::new(
+    let client = Client::new(
         Peer(Mutex::new(replies.into())),
         observer,
         ManualClock(Arc::new(Control::default())),
@@ -71,7 +76,8 @@ fn client(f: &Fixture, replies: Vec<(Method, u16)>) -> TestClient {
             .unwrap(),
         RoutingPolicy::new(scope.clone()),
         f.client.identity.clone(),
-    )
+    );
+    (client, registry)
 }
 
 fn child<'a>(
@@ -98,7 +104,8 @@ fn child<'a>(
         &spec,
         Conditions {
             origin: AttemptOrigin::NonceFor(parent),
-            directory: Some(client.install_fixture(super::ENDPOINTS).unwrap()),
+            directory: client.cached_directory().unwrap(),
+            nonce_for_registration: true,
             ..Conditions::default()
         },
     ))
@@ -108,7 +115,7 @@ fn child<'a>(
 fn two_nonce_debits_exhaust_the_parent_even_when_the_ledger_checks_last() {
     for status in [405, 501] {
         let f = Fixture::new(Script::default());
-        let client = client(&f, vec![(Method::Head, status), (Method::Get, 204)]);
+        let (client, registry) = client(&f, vec![(Method::Head, status), (Method::Get, 204)]);
         let mut op = f.operation();
         op.deadline = client.deadline_after(SECOND).unwrap();
         op.attempt_limit = 2;
@@ -126,6 +133,7 @@ fn two_nonce_debits_exhaust_the_parent_even_when_the_ledger_checks_last() {
             &spec,
             Conditions {
                 claim: Some(claim(op.scope)),
+                registration: true,
                 directory: Some(client.install_fixture(super::ENDPOINTS).unwrap()),
                 ..Conditions::default()
             },
@@ -136,7 +144,14 @@ fn two_nonce_debits_exhaust_the_parent_even_when_the_ledger_checks_last() {
             child(&client, &op, parent, Method::Head),
             Err(FailureKind::PolicyDenied)
         ));
-        let mut attempt = Attempt::new(&exchange.plan, Certainty::NotApplicable);
+        let mut attempt = Attempt::new(&exchange.plan, Certainty::Unsent);
+        let binding = exchange.plan.binding().unwrap();
+        let PinReservation::Pinned(witness) =
+            drive(registry.reserve_account_key(&claim(op.scope), binding)).unwrap()
+        else {
+            panic!("expected registration pin")
+        };
+        attempt.witness = Some(witness);
         let permit = drive(exchange.admit(&mut attempt.summary)).unwrap();
         for method in [Method::Head, Method::Get] {
             let item = child(&client, &op, parent, method).unwrap();
@@ -161,6 +176,16 @@ fn two_nonce_debits_exhaust_the_parent_even_when_the_ledger_checks_last() {
         let decision = drive(exchange.send(permit, &mut attempt, OPAQUE, |_, _| Ok(())));
         assert_eq!(decision, Err(FailureKind::BudgetExhausted));
         assert!(!attempt.summary.dispatched());
+        drive(registry.release_pin(binding, &attempt.release.unwrap())).unwrap();
         assert!(client.transport.0.lock().unwrap().is_empty());
     }
+}
+
+#[test]
+fn an_inventory_cannot_be_linked_to_a_fresh_ledger_even_after_drop() {
+    let f = Fixture::new(Script::default());
+    let (client, registry) = client(&f, Vec::new());
+    assert!(VolatileObserver::for_account(registry.clone()).is_err());
+    drop(client);
+    assert!(VolatileObserver::for_account(registry).is_err());
 }

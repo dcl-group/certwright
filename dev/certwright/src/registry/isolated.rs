@@ -1,6 +1,6 @@
 //! A bounded single-account inventory. Every state transition fits in one critical section.
 
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::{AttemptId, Deferral, JournalId, KeyFingerprint, PinId, RegistryId, Scope, Target};
 
@@ -50,9 +50,15 @@ pub struct IsolatedRegistry {
     journal: JournalId,
     deferral: Deferral,
     inventory: Mutex<Inventory>,
+    linked: OnceLock<()>,
 }
 
 redacted!(IsolatedRegistry);
+
+// Only the built-in journal takes this guard. Do not retain it across callbacks or suspension.
+pub(crate) struct CheckedRole<'a> {
+    _inventory: MutexGuard<'a, Inventory>,
+}
 
 #[derive(Default)]
 struct Inventory {
@@ -241,6 +247,48 @@ impl IsolatedRegistry {
             journal,
             deferral,
             inventory: Mutex::default(),
+            linked: OnceLock::new(),
+        })
+    }
+
+    // A second journal would lose prior debits and reuse attempt IDs even after the first drops.
+    pub(crate) fn link_journal(&self) -> RegistryResult<(JournalId, Scope)> {
+        self.linked
+            .set(())
+            .map_err(|()| RegistryError::InvalidBinding)?;
+        Ok((self.journal, self.scope.clone()))
+    }
+
+    pub(crate) fn claim(&self) -> &AccountClaim {
+        &self.claim
+    }
+
+    /// Keep the role and any active pin unchanged through the volatile ledger update.
+    /// The caller holds the journal mutex first. Registry operations never take that mutex.
+    pub(crate) fn guard_dispatch(
+        &self,
+        parent: Option<&PinBinding>,
+        witness: Option<&ExclusionWitness>,
+        child: bool,
+    ) -> RegistryResult<CheckedRole<'_>> {
+        let inventory = self.inventory()?;
+        if let Some(binding) = parent {
+            self.check_stores(binding)?;
+            let Some(Phase::Pinned(pin)) = inventory.phase(binding)? else {
+                return Err(RegistryError::InvalidBinding);
+            };
+            if !child && !witness.is_some_and(|w| w.binding() == binding && w.pin() == pin) {
+                return Err(RegistryError::InvalidBinding);
+            }
+            if binding.intent().claim() != &self.claim || !inventory.eligible(binding) {
+                return Err(RegistryError::KeyConflict);
+            }
+        } else {
+            // The only unpinned signed use admitted here is original-key lookup.
+            inventory.role()?.lookup_target()?;
+        }
+        Ok(CheckedRole {
+            _inventory: inventory,
         })
     }
 

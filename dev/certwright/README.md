@@ -33,13 +33,17 @@ Read the last published value with `client.cached_directory()?`. A missing snaps
 `Ok(None)` without I/O. Both `FailureKind` from this getter and `Failure` from a request implement
 `std::error::Error`. Only the request failure carries exchange evidence.
 
-`VolatileObserver::new` permits discovery only. `VolatileObserver::for_account` additionally binds
-the in-process journal to a single caller-supplied claim. The limit of 1,024 attempts counts each
-nonce request separately. No debit is evicted. This journal cannot recover after exit or authorize
-an automatic retry. Missing delay evidence on a required hold, a lost response head or an abandoned
-dispatch can block the instance. A service that must survive restart needs a durable `Observer`.
-Persist each debit, head and applicable hold before acknowledging the corresponding callback. Never
-replay a request because a future was dropped.
+`VolatileObserver::new` permits discovery only. To link one fresh account inventory, create an
+`Arc<IsolatedRegistry>` and call `VolatileObserver::for_account(Arc::clone(&inventory))?` once.
+Retain that same inventory for every worker. The journal and registry check the current key role and
+any parent pin together when committing a debit. The inventory cannot be linked again after dropping
+the journal.
+
+The limit of 1,024 attempts counts each nonce request separately. No debit is evicted. This journal
+cannot recover after exit or authorize an automatic retry. Missing delay evidence on a required
+hold, a lost response head or an abandoned dispatch can block the instance. A service that must
+survive restart needs a durable `Observer`. Persist each debit, head and applicable hold before
+acknowledging the corresponding callback. Never replay a request because a future was dropped.
 
 A failed body can leave a committed hold even when the primary failure is `InvalidResponse` or
 `Deadline`. On the decisive attempt, inspect `status`, `metadata` and its retry advice,

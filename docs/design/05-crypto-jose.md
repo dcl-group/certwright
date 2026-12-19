@@ -239,8 +239,18 @@ consumer must commit these together in the registry. Keep that same pin through 
 and at the signed dispatch. With one store, validate the witness and record that dispatch in a
 single transaction.
 
-An in-memory example enforces the same key exclusions for its lifetime and only accepts a fresh,
-isolated key inventory. It cannot safely reopen an installation whose key history was lost.
+The [in-memory journal](../../dev/certwright/src/exchange/volatile.rs) accepts one shared
+`Arc<IsolatedRegistry>` for its lifetime. Each registry accepts a single journal attachment. Select
+the same instance for every key operation. At debit, the volatile journal holds its ledger lock,
+takes the registry lock and validates the current role, exact binding and applicable pin. An
+unsigned child checks its admitted parent's eligibility without receiving a witness. Release both
+locks before any callback, wake or suspension. Registry methods never take the ledger lock. A
+refused attempt is fenced without a debit.
+
+An earlier lookup followed by a separate journal write would race confirmation or retirement. The
+old claim-only constructor could not enforce this check. Replace its journal, scope and claim
+arguments with a shared inventory created from those values. Other registries require a coordinated
+observer. An in-memory inventory cannot safely reopen an installation whose key history was lost.
 
 With separate stores, the registry must first pin the exclusion durably to the intent and attempt. A
 pin cannot expire, be reassigned or be revoked under a dispatched or unresolved attempt. The

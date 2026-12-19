@@ -9,9 +9,9 @@ use std::{
 };
 
 use crate::{
-    AccountClaim, AdapterError, AdapterResult, AttemptId, AttemptOrigin, Deadline, Deferral,
-    FailureKind, JournalId, Method, OperationId, PinBinding, PinPurpose, Purpose, Rejection, Scope,
-    Stage,
+    AdapterError, AdapterResult, AttemptId, AttemptOrigin, Deadline, Deferral, FailureKind,
+    IsolatedRegistry, JournalId, Method, OperationId, PinBinding, PinPurpose, Purpose, Rejection,
+    Scope, Stage,
 };
 
 use super::{
@@ -48,7 +48,7 @@ const MAX_ATTEMPTS: usize = 1_024;
 pub struct VolatileObserver {
     journal: JournalId,
     scope: Scope,
-    claim: Option<AccountClaim>,
+    registry: Option<Arc<IsolatedRegistry>>,
     domain: OnceLock<Deadline>,
     state: Mutex<Ledger>,
 }
@@ -234,33 +234,37 @@ impl VolatileObserver {
         Self {
             journal,
             scope,
-            claim: None,
+            registry: None,
             domain: OnceLock::new(),
             state: Mutex::default(),
         }
     }
 
-    /// Allow the approved account claim and its nonce requests in addition to discovery.
+    /// Link a single process-local journal to a fresh [`IsolatedRegistry`].
     ///
-    /// The caller still supplies a registry and explicit authorization for each operation.
-    /// This process-local journal cannot authorize automatic retries or survive a restart.
+    /// Retain the same [`Arc`] for every key operation. The journal checks the live role and
+    /// any applicable pin in the same critical section as the debit. A new journal cannot
+    /// recover lost debits or authorize an automatic retry. Other registries require a
+    /// caller-supplied [`Observer`] that coordinates dispatch with that inventory.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use certwright::{AdapterResult, IsolatedRegistry, VolatileObserver};
+    ///
+    /// fn link(inventory: &Arc<IsolatedRegistry>) -> AdapterResult<VolatileObserver> {
+    ///     VolatileObserver::for_account(Arc::clone(inventory))
+    /// }
+    /// ```
     ///
     /// # Errors
     ///
-    /// Rejects a foreign provider or directory and a reused journal and registry ID.
-    pub fn for_account(
-        journal: JournalId,
-        scope: Scope,
-        claim: AccountClaim,
-    ) -> AdapterResult<Self> {
-        if scope.provider() != claim.provider()
-            || scope.directory() != claim.directory()
-            || journal.as_bytes() == claim.registry().as_bytes()
-        {
-            return Err(AdapterError::PolicyDenied);
-        }
+    /// Rejects an inventory already linked to a volatile observer, including one later dropped.
+    pub fn for_account(registry: Arc<IsolatedRegistry>) -> AdapterResult<Self> {
+        let (journal, scope) = registry
+            .link_journal()
+            .map_err(|_| AdapterError::PolicyDenied)?;
         Ok(Self {
-            claim: Some(claim),
+            registry: Some(registry),
             ..Self::new(journal, scope)
         })
     }
@@ -339,6 +343,7 @@ impl VolatileObserver {
         {
             return false;
         }
+        let claim = self.registry.as_ref().map(|registry| registry.claim());
         match (plan.purpose(), plan.method(), plan.origin()) {
             (Purpose::Directory, Method::Get, AttemptOrigin::Initial) => {
                 plan.target() == self.scope.directory().target()
@@ -346,18 +351,18 @@ impl VolatileObserver {
                     && plan.binding().is_none()
             }
             (Purpose::NewNonce, Method::Head | Method::Get, AttemptOrigin::NonceFor(_)) => {
-                self.claim.is_some()
+                claim.is_some()
                     && plan.claim().is_none()
                     && plan.binding().is_none()
                     && plan.endpoint_revision().is_some()
             }
             (Purpose::NewAccount, Method::Post, AttemptOrigin::Initial) => {
-                self.claim.is_some()
-                    && plan.claim() == self.claim.as_ref()
+                claim.is_some()
+                    && plan.claim() == claim
                     && plan.endpoint_revision().is_some()
                     && plan.account_url().is_none()
                     && plan.binding().is_none_or(|binding| {
-                        Some(binding.intent().claim()) == self.claim.as_ref()
+                        Some(binding.intent().claim()) == claim
                             && matches!(binding.intent().purpose(), PinPurpose::Register(target)
                                 if target == plan.target())
                     })
@@ -404,18 +409,43 @@ impl VolatileObserver {
         // Run caller-supplied clock and cancellation callbacks outside the mutex. A candidate
         // receipt has no authority until all ledger checks and the debit commit below.
         let live = Arc::downgrade(request.live);
+        let witness = request.witness;
         let candidate = request.record(plan.body_limit());
         let mut ledger = self.ledger()?;
         let operation = ledger
             .operations
             .get(&plan.operation())
             .ok_or(AdapterError::PolicyDenied)?;
+        // The journal and inventory share one linearization point. A child checks the
+        // admitted parent's current role and pin without receiving authority over either.
+        let role = if plan.purpose() == Purpose::Directory
+            || !matches!(candidate, Dispatch::Recorded(_))
+        {
+            Ok(None)
+        } else {
+            self.registry
+                .as_ref()
+                .ok_or(FailureKind::PolicyDenied)
+                .and_then(|registry| {
+                    registry
+                        .guard_dispatch(
+                            operation.first.binding.as_ref(),
+                            witness,
+                            matches!(plan.origin(), AttemptOrigin::NonceFor(_)),
+                        )
+                        .map(Some)
+                        .map_err(|error| error.failure_kind())
+                })
+        };
         let decision = if self.allows(plan) && operation.matches(plan) {
             match ledger.check(now) {
                 Ok(()) if !operation.has_credit() => {
                     Dispatch::unsent(plan, FailureKind::BudgetExhausted)
                 }
-                Ok(()) => candidate,
+                Ok(()) => match role.as_ref() {
+                    Err(reason) => Dispatch::unsent(plan, *reason),
+                    Ok(_) => candidate,
+                },
                 Err(reason) => Dispatch::unsent(plan, reason),
             }
         } else {
@@ -432,6 +462,7 @@ impl VolatileObserver {
         } else {
             row.phase = Phase::Closed;
         }
+        drop(role);
         Ok(decision)
     }
 

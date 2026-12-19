@@ -28,6 +28,7 @@ mod acquisition;
 mod cases;
 mod journal;
 mod recovery;
+mod volatile;
 mod wire;
 
 use self::wire::{Reply, Wire};
@@ -153,7 +154,7 @@ impl Signer for Key {
 }
 
 struct Inventory {
-    isolated: IsolatedRegistry,
+    isolated: Arc<IsolatedRegistry>,
     log: Arc<Log>,
 }
 
@@ -181,16 +182,18 @@ fn setup(log: Log, replies: Vec<Reply>) -> Scenario<Journal> {
 fn scenario<O: crate::Observer>(
     log: Log,
     replies: Vec<Reply>,
-    observer: impl FnOnce(Arc<Log>, &AccountClaim) -> O,
+    observer: impl FnOnce(Arc<Log>, Arc<IsolatedRegistry>) -> O,
 ) -> Scenario<O> {
     let source = Fixture::new(Script::default());
     let scope = source.client.scope().clone();
     let claim = claim(&scope);
     let log = Arc::new(log);
-    let observer = observer(log.clone(), &claim);
+    let isolated = Arc::new(
+        IsolatedRegistry::new(scope.clone(), claim.clone(), journal_id(), delay()).unwrap(),
+    );
+    let observer = observer(log.clone(), isolated.clone());
     let registry = Inventory {
-        isolated: IsolatedRegistry::new(scope.clone(), claim.clone(), journal_id(), delay())
-            .unwrap(),
+        isolated,
         log: log.clone(),
     };
     let provider = Provider(log.clone());

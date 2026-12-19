@@ -10,10 +10,7 @@ use crate::{
     Target, VolatileObserver,
 };
 
-use super::{
-    Access, Fixture, Log, Mark, Reply, SECOND, Script, Zeroizing, drive, journal_id, registration,
-    scenario, setup,
-};
+use super::{Access, Log, Mark, Reply, SECOND, Zeroizing, drive, registration, scenario, setup};
 
 use Mark::{
     Admit, Allocate, Body, Close, Debit, Head, Mac, Reject, Release, Reserve, Settle, Sign, Verify,
@@ -265,11 +262,10 @@ fn a_rejection_alone_never_creates_a_retry_or_substitute_fetch() {
 
 #[test]
 fn an_ephemeral_journal_stops_on_the_first_definitive_rejection() {
-    let scope = Fixture::new(Script::default()).client.scope().clone();
     let h = scenario(
         Log::default(),
         vec![fresh(), Reply::rejection("AA", Some("AQ"))],
-        |_, claim| VolatileObserver::for_account(journal_id(), scope, claim.clone()).unwrap(),
+        |_, registry| VolatileObserver::for_account(registry).unwrap(),
     );
     let failure = h.register(1, 8).unwrap_err();
     assert_eq!(failure.effect, Certainty::Rejected);

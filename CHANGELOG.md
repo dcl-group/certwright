@@ -144,3 +144,5 @@
   crates and offline consumers. Added a full verification run after fresh MSRV resolution.
 - Bound registration and its nonce children to the exact directory observation through dispatch and
   transport checks. Metadata refreshes preserve the endpoint-based cache for ordinary lookup.
+- Changed `VolatileObserver::for_account` to accept one shared isolated registry. Eligibility and a
+  live registration pin are now checked together with the debit, including on nonce children.
