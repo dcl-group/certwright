@@ -381,6 +381,26 @@ fn envelope_and_content_type_must_be_unambiguous() -> TestResult {
 }
 
 #[test]
+fn buffered_surplus_after_a_signed_request_prevents_effect_and_replay() -> TestResult {
+    // RFC 8555 §6.5 and design §14.3. Offer the envelope and surplus in one TLS write.
+    let peer = MockServer::start()?;
+    issue(&peer, READ.nonce)?;
+    let id = peer.enqueue(read_step(READ)?.effect())?;
+    let mut body = envelope(READ);
+    let len = body.len();
+    let head =
+        format!("POST {TARGET} HTTP/1.1\r\nHost: {HOST}\r\n{MEDIA}Content-Length: {len}\r\n\r\n");
+    body.push(b'x');
+    let _tls = send(&peer, &head, &body)?;
+    let event = peer.wait_done(id, WAIT)?;
+    assert_eq!(event.outcome, Outcome::InvalidRequest);
+    assert!(!event.effect && event.response_bytes == 0);
+    reject(&peer, read_step(READ)?, TARGET, MEDIA, &envelope(READ))?;
+    assert_eq!(peer.shutdown()?.effects, 0);
+    Ok(())
+}
+
+#[test]
 fn a_late_octet_during_a_signed_pause_prevents_the_effect_and_replay() -> TestResult {
     // RFC 9112 §6.3 and design §14.3. Synchronize on the extra byte.
     let peer = MockServer::start()?;

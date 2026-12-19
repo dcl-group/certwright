@@ -51,8 +51,10 @@ effect. A raw script continues to work without signing assumptions.
 
 A complete mismatched signed request cannot reach `BeforeEffect`. An attempted use spends its
 presented nonce, even if the signature fails. An ambiguous envelope forfeits its scripted value.
-Inspect `Journal` for requests, effects and terminal categories. The mock does not derive account
-state, retry eligibility or certificate issuance from a script.
+Once the declared body is complete, the grant is spent even if surplus bytes arrive in the same
+read. The peer rejects observed surplus before the effect. A truncated body never reaches the
+verifier. Inspect `Journal` for requests, effects and terminal categories. The mock does not derive
+account state, retry eligibility or certificate issuance from a script.
 
 The wire rules follow
 [RFC 8555 sections 6.2–6.5](https://www.rfc-editor.org/rfc/rfc8555#section-6.2) and

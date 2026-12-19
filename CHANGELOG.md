@@ -158,3 +158,5 @@
   limit. Preserved the failed exchange's actual evidence and debit.
 - Capped each signed response by the operation, client and observer limits, including successful
   responses.
+- Made the mock spend the nonce of a complete signed request independently of where surplus input
+  appears in the read sequence.

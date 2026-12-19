@@ -215,3 +215,67 @@ fn canonical_unpadded_base64url_and_exact_widths_are_required() {
         assert_eq!(super::fixed::<64>(encoded.as_bytes()).is_ok(), size == 64);
     }
 }
+
+#[tokio::test]
+async fn every_split_of_a_complete_signed_message_spends_one_grant_before_surplus_refusal() {
+    // RFC 8555 §6.5, RFC 9112 §6.3 and design §14.3. Keep the same declared
+    // envelope across all segmentations, including coalesced head and body.
+    use crate::server::{Control, request::read};
+    use tokio::io::AsyncReadExt as _;
+
+    let pair = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+    let body = envelope(&outer(&jwk(&pair)), "{}", |input| {
+        encode(pair.sign(&SystemRandom::new(), input).unwrap().as_ref())
+    });
+    let head = format!(
+        "POST /new? HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/jose+json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let signed = || step().expect_jwk(URL, point(&pair), NONCE, b"{}").unwrap();
+    let grant = || {
+        let mut grants = Nonces::default();
+        grants.issue(nonce::checked(NONCE).unwrap()).unwrap();
+        grants
+    };
+    let control = Control::new().unwrap();
+    let exact = format!("{head}{body}");
+    let surplus = format!("{exact}x");
+    for split in 0..=surplus.len() {
+        let mut grants = grant();
+        let (first, last) = surplus.as_bytes().split_at(split);
+        let mut stream = first.chain(last);
+        assert_eq!(
+            read(&mut stream, &control, Some(&mut signed()), &mut grants).await,
+            Err(Outcome::InvalidRequest)
+        );
+        assert_eq!(
+            read(
+                &mut exact.as_bytes(),
+                &control,
+                Some(&mut signed()),
+                &mut grants
+            )
+            .await,
+            Ok(false),
+            "split {split}"
+        );
+    }
+
+    // An incomplete envelope has no complete declared representation to verify.
+    let mut grants = grant();
+    let mut truncated = &exact.as_bytes()[..exact.len() - 1];
+    assert_eq!(
+        read(&mut truncated, &control, Some(&mut signed()), &mut grants).await,
+        Err(Outcome::Disconnected)
+    );
+    assert_eq!(
+        read(
+            &mut exact.as_bytes(),
+            &control,
+            Some(&mut signed()),
+            &mut grants
+        )
+        .await,
+        Ok(true)
+    );
+}

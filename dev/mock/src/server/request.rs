@@ -30,10 +30,12 @@ pub(super) async fn read(
         step.as_deref(),
     )?;
     let prefix = scratch.get(end..filled).ok_or(Outcome::InvalidRequest)?;
-    if prefix.len() > length {
-        // Never interpret buffered surplus as a second request.
-        return Err(Outcome::InvalidRequest);
-    }
+    // RFC 9112 §6.3. Never interpret surplus as another request. Retain the
+    // declared bytes so every complete signed body reaches the same nonce ledger.
+    let mut surplus = prefix.len() > length;
+    let prefix = prefix
+        .get(..prefix.len().min(length))
+        .ok_or(Outcome::InvalidRequest)?;
 
     // Take the single-use verifier after matching the head. Even a canceled
     // read drops its key. Raw comparisons keep their streaming behavior.
@@ -53,9 +55,8 @@ pub(super) async fn read(
             .get_mut(..remaining.saturating_add(1).min(MAX_HEAD))
             .ok_or(Outcome::InvalidRequest)?;
         let count = read_some(tls, control, buffer).await?;
-        if count > remaining {
-            return Err(Outcome::InvalidRequest);
-        }
+        surplus |= count > remaining;
+        let count = count.min(remaining);
         let end = consumed.checked_add(count).ok_or(Outcome::InvalidRequest)?;
         matched &= expected.is_none_or(|body| body.get(consumed..end) == buffer.get(..count));
         if signed.is_some() {
@@ -73,6 +74,9 @@ pub(super) async fn read(
         // Hand control back to the worker after bounded synchronous crypto.
         // A pending stop or timeout must win before crossing the effect gate.
         tokio::task::yield_now().await;
+    }
+    if surplus {
+        return Err(Outcome::InvalidRequest);
     }
     // RFC 9112 §§6.3 and 9.3.2. The declared length ends the request. This single-use
     // mock also refuses pipelined plaintext that is ready in another buffer. Never wait

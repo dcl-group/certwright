@@ -137,8 +137,11 @@ independently signed fixtures and the [offline checker](../vectors/check.mjs).
 An explicit [nonce grant](../../dev/mock/src/server/nonce.rs) takes effect on flushing its final
 head. Up to 128 distinct values can be granted or spent on a worker. For a signed expectation the
 mock spends the presented nonce before signature verification. An undecodable header costs its
-scripted grant. A grant cannot revive a previously spent value. An early request cannot be
-authorized by a later grant. These deterministic test rules extend the protocol's
+scripted grant. Verify exactly the declared body as soon as it is complete, even if the read also
+contains surplus data. A surplus rejection prevents the effect and leaves the grant spent. This
+avoids a different result when TLS fragments the same input differently. A truncated body does not
+reach verification. Repeating a grant cannot revive a previously spent value. An early request
+cannot be authorized by a later grant. These deterministic test rules extend the protocol's
 [single-use requirement](https://www.rfc-editor.org/rfc/rfc8555#section-6.5). Raw scripts can still
 send unparseable response fields without entering this grant path.
 
