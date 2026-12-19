@@ -335,6 +335,15 @@ impl OperatorAction {
         Some(Self(action))
     }
 
+    // Only a clone of the observation that blocked this client can release that block.
+    // Reconstructing the same strings from another reply must not approve a later challenge.
+    pub(crate) fn same_challenge(&self, other: &Self) -> bool {
+        matches!((&self.0, &other.0),
+            (Action::Complete { instance: a, .. }, Action::Complete { instance: b, .. })
+                if Arc::ptr_eq(a, b)
+        )
+    }
+
     /// Whether both required display references were present, unambiguous and valid.
     #[must_use]
     pub const fn is_complete(&self) -> bool {

@@ -41,6 +41,8 @@ impl fmt::Debug for OperationContext<'_> {
 pub enum Rejection {
     /// HTTP 400 with a unique, matching top-level badNonce problem (RFC 8555 §6.5).
     BadNonce,
+    /// HTTP 403 with a matching top-level userActionRequired problem (RFC 8555 §7.3.3).
+    UserActionRequired,
 }
 
 /// A refusal validated by this process and the status of the observer transaction.
@@ -98,6 +100,8 @@ pub struct AttemptSummary {
     pub effect: Certainty,
     /// A definitive refusal, including on loss of its journal acknowledgment.
     pub rejection: Option<RejectionEvidence>,
+    /// Verified operator request from this signed attempt, including an incomplete challenge.
+    pub operator_action: Option<crate::OperatorAction>,
     /// The observer acknowledged the accepted or refused head.
     pub headers_recorded: bool,
     /// The observer acknowledged a top-level rate limit discovered in the body.
@@ -148,6 +152,7 @@ impl AttemptSummary {
             problem: None,
             effect,
             rejection: None,
+            operator_action: None,
             headers_recorded: false,
             body_limit_recorded: false,
             settled: false,
@@ -200,6 +205,13 @@ impl Evidence {
     pub fn decisive_attempt(&self) -> Option<&AttemptSummary> {
         let id = self.decisive?;
         self.attempts.iter().find(|attempt| attempt.id == id)
+    }
+
+    /// Returns the decisive signed attempt's operator challenge. It grants no consent.
+    /// Keep a complete challenge for explicit resolution on the client that observed it.
+    #[must_use]
+    pub fn operator_action(&self) -> Option<crate::OperatorAction> {
+        self.decisive_attempt()?.operator_action.clone()
     }
 
     pub(crate) fn failure(self, kind: FailureKind) -> Failure {

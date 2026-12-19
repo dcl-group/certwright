@@ -238,6 +238,8 @@ pub struct Plan {
     pub(super) directory: Option<DirectoryGuard>,
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_url: Option<Target>,
+    pub(super) consent: Option<crate::TermsConsent>,
+    pub(super) external: bool,
     pub(super) binding: Option<PinBinding>,
     pub(super) operation: OperationId,
     pub(super) scope: Scope,
@@ -299,6 +301,22 @@ impl Plan {
     #[must_use]
     pub fn binding(&self) -> Option<&PinBinding> {
         self.binding.as_ref()
+    }
+
+    /// Local approval for advertised terms on a registration. Compare this with the
+    /// authoritative revision and current operator decision in the dispatch transaction.
+    /// No approval is implied by an absent receipt.
+    #[must_use]
+    pub fn terms_consent(&self) -> Option<&crate::TermsConsent> {
+        self.consent.as_ref()
+    }
+
+    /// Whether this registration uses the external credential bound to the operation.
+    /// The host revalidates the original protected credential reference and its eligibility
+    /// at dispatch. A nonce child carries no credential and must recheck its parent.
+    #[must_use]
+    pub fn uses_external_binding(&self) -> bool {
+        self.external
     }
 
     /// The provider, generation and directory to revalidate.

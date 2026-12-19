@@ -294,6 +294,74 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         Ok(snapshot)
     }
 
+    // RFC 8555 §7.3.3. In-flight discovery may still return the old terms. Exclude its
+    // publication without changing the map revision or disrupting original-key recovery.
+    pub(crate) fn withdraw_terms(&self, action: &crate::OperatorAction) -> Result<(), FailureKind> {
+        let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
+        state.operator = Some(action.clone());
+        state.observation = Arc::new(());
+        state.published = state.issued;
+        Ok(())
+    }
+
+    /// Records that the operator completed this client's latest challenge out of band.
+    ///
+    /// After human action, explicitly fetch the directory again, review the new HTTPS terms
+    /// and supply a fresh receipt. Use the exact challenge from [`Evidence::operator_action`].
+    /// The caller attests to completion and must also update its authoritative shared policy.
+    /// This local call does not send an acceptance, retry a request or waive an existing hold.
+    ///
+    /// # Errors
+    ///
+    /// Rejects an incomplete, foreign or superseded challenge, an inline fixture, a stale
+    /// approval, mismatched terms or a failed publication lock. An incomplete challenge needs
+    /// independent operator resolution and a new approved configuration or a complete challenge.
+    pub fn confirm_operator_action(
+        &self,
+        action: &crate::OperatorAction,
+        consent: &crate::TermsConsent,
+    ) -> Result<(), FailureKind> {
+        let mut state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
+        if consent.is_local_fixture()
+            || !state
+                .operator
+                .as_ref()
+                .is_some_and(|known| known.same_challenge(action))
+            || action.terms() != Some(consent.reference())
+        {
+            return Err(FailureKind::PolicyDenied);
+        }
+        consent.check(state.current.as_ref().ok_or(FailureKind::BindingMismatch)?)?;
+        state.operator = None;
+        Ok(())
+    }
+
+    pub(crate) fn check_enrollment(
+        &self,
+        directory: &DirectorySnapshot,
+        consent: Option<&crate::TermsConsent>,
+    ) -> Result<(), FailureKind> {
+        let state = self.publication.lock().map_err(|_| FailureKind::Observer)?;
+        if state.operator.is_some() {
+            return Err(FailureKind::PolicyDenied);
+        }
+        let current = state.current.as_ref().ok_or(FailureKind::BindingMismatch)?;
+        if !current.same_observation(directory) || !current.guard(true).live() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        match (current.data().terms_of_service(), consent) {
+            (None, None) => Ok(()),
+            (Some(_), Some(receipt)) => {
+                receipt.check(current)?;
+                if receipt.is_local_fixture() {
+                    self.routing.check_fixture(current, &self.limits)?;
+                }
+                Ok(())
+            }
+            _ => Err(FailureKind::PolicyDenied),
+        }
+    }
+
     pub(crate) fn current_for(
         &self,
         selected: &DirectorySnapshot,
@@ -316,6 +384,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
 
 #[derive(Default)]
 struct Publication {
+    operator: Option<crate::OperatorAction>,
     observation: Arc<()>,
     endpoints: Arc<()>,
     issued: u64,

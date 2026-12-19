@@ -326,6 +326,7 @@ async fn bound(
             claim,
             signer,
             registry,
+            consent: None,
             target,
             purpose: Purpose::NewOrder,
             access: Access::Account {
@@ -407,6 +408,7 @@ impl Registration {
             claim: &self.claim,
             signer: &self.signer,
             registry: &self.inventory,
+            consent: None,
             access: Access::Register {
                 external: Some(&self.external),
                 encode: &registration_with_eab,

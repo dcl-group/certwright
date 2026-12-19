@@ -28,6 +28,7 @@ mod account;
 mod acquisition;
 mod bounds;
 mod cases;
+mod consent;
 mod journal;
 mod lookup;
 mod privacy;
@@ -266,6 +267,18 @@ impl<O: crate::Observer> Scenario<O> {
         access: Access<'_>,
         resource: Purpose,
     ) -> Outcome<()> {
+        self.approved_submission(id, credit, access, resource, None)
+            .await
+    }
+
+    async fn approved_submission(
+        &self,
+        id: u128,
+        credit: u32,
+        access: Access<'_>,
+        resource: Purpose,
+        consent: Option<&crate::TermsConsent>,
+    ) -> Outcome<()> {
         let op = OperationContext {
             scope: self.client.scope(),
             operation: OperationId::new(id.to_be_bytes()).unwrap(),
@@ -310,6 +323,7 @@ impl<O: crate::Observer> Scenario<O> {
             claim: &self.claim,
             signer: &self.key,
             registry: &self.registry,
+            consent,
             access,
             target,
             purpose,

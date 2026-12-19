@@ -67,6 +67,7 @@ pub(crate) struct Request<'a, S, G> {
     pub(crate) signer: &'a S,
     pub(crate) registry: &'a G,
     pub(crate) access: Access<'a>,
+    pub(crate) consent: Option<&'a crate::TermsConsent>,
     pub(crate) target: &'a Target,
     pub(crate) purpose: Purpose,
     pub(crate) effect: Certainty,

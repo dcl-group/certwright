@@ -200,3 +200,6 @@
   after failed delivery permits comparison during recovery with the original key.
 - Added explicit profile selection, terms receipts bound to one directory observation, and complete
   or incomplete operator-action diagnostics. A directory refresh requires a new decision.
+- Withdraw registration consent on a signed operator challenge. Require a later discovery, exact
+  HTTPS terms and explicit operator confirmation to resume. Check loopback pins for the local test
+  exception.

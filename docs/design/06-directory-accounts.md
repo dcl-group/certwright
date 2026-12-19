@@ -174,6 +174,15 @@ blocked and report the incomplete challenge. A wrong status or malformed problem
 change of terms or authorize a retry. Never fetch either reference, render embedded content or sign
 acceptance automatically.
 
+On a signed attempt, `Evidence::operator_action()` returns the client's original challenge. A
+classification reconstructed from a head and problem is for inspection only. After the operator
+completes the action, discover again and explicitly approve the same HTTPS terms. Call
+`Client::confirm_operator_action` with the original complete challenge and the fresh receipt. A new
+publication alone cannot clear the block. An incomplete challenge requires independent operator
+resolution and a new approved configuration or a later complete challenge. No local confirmation
+changes the shared ledger. Persist the withdrawal and require a current shared approval at dispatch
+in every worker. [Decision 16.11](16-decisions.md#1611-withdrawing-consent) explains the scope.
+
 Before any EAB capability probe, check the operation context, the claim's provider and directory,
 the registry and journal identities and the credential binding. A capability check can inspect a
 provisioned handle. It therefore requires the same credential checks as MAC generation. Match the
@@ -188,19 +197,21 @@ claim, registration target and exact payload, including any nested EAB. Follow t
 [registration pin rules](05-crypto-jose.md#role-identity-and-repeated-calls). Recheck consent and
 credential eligibility before retrying. A conflict or changed prerequisite stops the retry.
 
-The private registration path conservatively requires the same published directory observation
-through dispatch and transport checks. Each successful publication invalidates a separate marker for
-that observation. The signed parent and any unsigned nonce child carry its weak reference. A newer
-observation, even with unchanged executable endpoints, requires the caller to recheck registration
-inputs. Before a debit, reject stale authority and fence the attempt. After a debit but before
-handoff, settle with no handoff and retain the charge. Once transport starts, a local stop cannot
-establish that the request was unsent.
+Registration requires the same published directory observation through dispatch and transport
+checks. Each successful publication invalidates a separate marker for that observation. The signed
+parent and any unsigned nonce child carry its weak reference. A newer observation, even with
+unchanged executable endpoints, requires the caller to recheck registration inputs. Before a debit,
+reject stale authority and fence the attempt. After a debit but before handoff, settle with no
+handoff and retain the charge. Once transport starts, a local stop cannot establish that the request
+was unsent.
 
 Using only the endpoint revision here would miss updates to terms or EAB policy. Flushing every
 nonce and blocking ordinary lookup on every refresh would discard valid same-map state. A separate
 marker leaves an unchanged nonce partition intact. This check is local to the client. The caller
-must still enforce consent and generation in the shared dispatch transaction. No automatic
-acceptance, discovery or fallback follows a failed check.
+must still enforce consent and generation in the shared dispatch transaction. Compare the parent's
+`Plan::terms_consent` with the trusted revision and use `Plan::uses_external_binding` to recheck the
+operation's protected credential reference. A nonce child must recheck the parent by its attempt ID.
+No automatic acceptance, discovery or fallback follows a failed check.
 
 ### Lost registration
 

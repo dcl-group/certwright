@@ -257,3 +257,20 @@ from a complete, validated account binding. A generic URL-to-account conversion 
 let an incomplete response bypass original-key lookup. Persist a provisional observation only with
 its authenticated operation, journal, attempt and key claim. A caller constructing an
 `AccountReference` from trusted storage vouches for the independent confirmation of the account.
+
+## 16.11 Withdrawing consent
+
+A verified [terms challenge](06-directory-accounts.md#63-consent-and-external-binding) invalidates
+the current observation before the observer acknowledges the rejection. Exclude every discovery
+already in flight from publication. It may have observed the old terms. Preserve the endpoint map
+for original-key lookup. Flushing all state would interfere with recovering a pending registration.
+
+Remember one outstanding challenge per client. An identical string can appear in separate
+challenges. Accept only the original complete challenge and a receipt from a later observation.
+Persist the provider's blocked state and the operator's decision independently. A process-local
+handle cannot carry that decision across a restart. Applications adding a worker must load the
+current policy before dispatch. The built-in in-memory observer is for isolated use.
+
+The inline test exception also requires explicit loopback address pins on the directory, nonce and
+registration endpoints. Reviewing the pinned fixture alone cannot bind a future socket to the
+intended test environment.

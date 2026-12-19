@@ -175,7 +175,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         let directory = if let Some(selected) = &conditions.directory {
             let current = client.current_for(selected)?;
             let strict = conditions.registration || conditions.nonce_for_registration;
-            if strict && !current.same_observation(selected) {
+            if strict && (!current.same_observation(selected) || !current.guard(true).live()) {
                 return Err(FailureKind::BindingMismatch);
             }
             Some(selected.guard(strict))
@@ -235,6 +235,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             directory,
             claim: conditions.claim,
             account_url: conditions.account_url,
+            consent: conditions.consent,
+            external: conditions.external,
             operation: op.operation,
             scope: op.scope.clone(),
             correlation: op.correlation.clone(),
@@ -674,15 +676,31 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             && status == 400
             && problem.status_matches(status)
             && problem.problem_type() == "urn:ietf:params:acme:error:badNonce";
+        // RFC 8555 §7.3.3. Even an incomplete operator challenge withdraws consent.
+        // No other attempt's head or problem can supply either display reference.
+        let reason = if rejected {
+            Some(Rejection::BadNonce)
+        } else if let Receipt::Headers(head) = receipt
+            && self.plan.method() == Method::Post
+            && let Some(action) = crate::OperatorAction::from_problem(head, &problem)
+        {
+            attempt.summary.operator_action = Some(action);
+            Some(Rejection::UserActionRequired)
+        } else {
+            None
+        };
         // Keep ownership on the HTTP attempt through a retry or a later cleanup failure.
         attempt.summary.problem = Some(Arc::new(problem));
-        if rejected {
+        if let Some(reason) = reason {
             let evidence = attempt.summary.rejection.insert(RejectionEvidence {
-                reason: Rejection::BadNonce,
+                reason,
                 acknowledged: false,
             });
             if attempt.summary.effect == Certainty::Unknown {
                 attempt.summary.effect = Certainty::Rejected;
+            }
+            if let Some(action) = &attempt.summary.operator_action {
+                self.client.withdraw_terms(action)?;
             }
             self.observe(ObservationKind::Rejected(evidence.reason), receipt, at)
                 .await?;

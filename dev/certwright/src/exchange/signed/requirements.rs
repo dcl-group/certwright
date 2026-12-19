@@ -33,6 +33,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 {
                     return Err(FailureKind::BindingMismatch);
                 }
+                client.check_enrollment(r.directory, r.consent)?;
                 if let Some(handle) = external {
                     handle
                         .check_binding(
@@ -120,6 +121,14 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 _ => None,
             },
             registration: matches!(r.access, Access::Register { .. }),
+            consent: r.consent.cloned(),
+            external: matches!(
+                r.access,
+                Access::Register {
+                    external: Some(_),
+                    ..
+                }
+            ),
             nonce_for_registration: false,
             leaf: None,
         }

@@ -14,6 +14,8 @@ pub(super) struct Conditions {
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_url: Option<Target>,
     pub(super) registration: bool,
+    pub(super) consent: Option<crate::TermsConsent>,
+    pub(super) external: bool,
     // A nonce child can depend on current metadata without inheriting a pin.
     pub(super) nonce_for_registration: bool,
     pub(super) leaf: Option<Leaf>,
@@ -33,6 +35,9 @@ impl Conditions {
         op: &OperationContext<'_>,
         spec: &RequestSpec<'_>,
     ) -> Result<Option<PinIntent>, FailureKind> {
+        if !self.registration && (self.consent.is_some() || self.external) {
+            return Err(FailureKind::BindingMismatch);
+        }
         if matches!(self.origin, AttemptOrigin::NonceFor(_))
             && (self.claim.is_some()
                 || self.account_url.is_some()

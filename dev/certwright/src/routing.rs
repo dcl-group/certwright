@@ -214,6 +214,28 @@ impl RoutingPolicy {
         self.checked_pins(purpose, target, limits).map(|_| ())
     }
 
+    // Design §15.3. The out-of-band terms fixture grants no exception for an arbitrary
+    // provider. Its entire registration path, including any nonce request, stays on loopback.
+    pub(crate) fn check_fixture(
+        &self,
+        directory: &crate::DirectorySnapshot,
+        limits: &Limits,
+    ) -> Result<(), crate::FailureKind> {
+        for (purpose, target) in [
+            (Purpose::Directory, self.scope.directory().target()),
+            (Purpose::NewNonce, directory.data().new_nonce()),
+            (Purpose::NewAccount, directory.data().new_account()),
+        ] {
+            if !target.is_loopback_name()
+                || !matches!(self.checked_pins(purpose, target, limits), Ok(Some(pins))
+                    if pins.iter().all(IpAddr::is_loopback))
+            {
+                return Err(crate::FailureKind::PolicyDenied);
+            }
+        }
+        Ok(())
+    }
+
     fn checked_pins(
         &self,
         purpose: Purpose,
