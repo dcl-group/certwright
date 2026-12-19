@@ -86,6 +86,7 @@ def main():
             TARGET + name + ": test"
             for name in (
                 "rejection_and_eab_over_both_tls_versions",
+                "the_sixth_post_can_succeed_but_a_lower_budget_still_wins",
                 "volatile_rejection_and_lost_delivery_stop",
             )
         }

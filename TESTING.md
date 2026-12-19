@@ -141,8 +141,13 @@ On each of TLS 1.2 and 1.3 the script checks the exact protected URL and indepen
 inner and outer signatures. For the durable simulation, it requires one effect across the first five
 connections, then a cold KID request and another using its response nonce. With volatile
 acknowledgment the first refusal stops all work. A separate disconnect after an effect must yield an
-unknown outcome and exactly one effect. The peer validates wire bytes and counts synthetic effects.
-These tests establish no consent, account, order or certificate lifecycle.
+unknown outcome and exactly one effect.
+
+Use ten credits to check the separate six-POST ceiling. The sixth POST may succeed after five
+rejections. Six rejections stop all work even if another valid nonce arrives. With four credits the
+HEAD, fallback GET and two rejected POSTs exhaust the budget. The peer checks the same EAB payload
+and each new outer signature, counts requests and records synthetic effects. These cases establish
+no consent, account, order or certificate lifecycle.
 
 For signed interruption tests, run
 `cargo test -p certwright --locked --lib exchange::tests::signing::recovery` from the same

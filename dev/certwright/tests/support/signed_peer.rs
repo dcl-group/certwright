@@ -2,6 +2,7 @@
 //! The test runner adds only this test module in a disposable copy. No public raw POST API.
 
 use std::{
+    collections::HashSet,
     future::ready,
     net::{IpAddr, Ipv4Addr},
     sync::Arc,
@@ -19,10 +20,10 @@ use zeroize::Zeroizing;
 
 use crate::{
     AccountClaim, AccountId, AdapterResult, AwsLcCrypto, AwsLcSigner, Certainty, Client,
-    CorrelationToken, DirectorySnapshot, DirectoryUrl, EabHandle, FailureKind, HttpsTransport,
-    IsolatedRegistry, Limits, NeverCancel, OperationContext, OperationId, ProductVersion,
-    ProviderId, Purpose, RegistryId, ResolvedAddresses, Resolver, RoutingPolicy, Scope, Signer,
-    Target, TokioClock, TransportIdentity,
+    CorrelationToken, DirectorySnapshot, DirectoryUrl, EabHandle, Evidence, FailureKind,
+    HttpsTransport, IsolatedRegistry, Limits, Method, NeverCancel, OperationContext, OperationId,
+    ProductVersion, ProviderId, Purpose, RegistryId, ReleaseKind, ResolvedAddresses, Resolver,
+    RoutingPolicy, Scope, Signer, Target, TokioClock, TransportIdentity,
     exchange::signed::{self, Access, Request},
 };
 
@@ -54,8 +55,23 @@ type Host = Client<HttpsTransport<Loopback>, Journal, TokioClock, AwsLcCrypto>;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Retry,
+    LastAccepted,
+    Exhausted,
+    Budget,
     Volatile,
     Lost,
+}
+
+impl Mode {
+    fn refusals(self) -> usize {
+        match self {
+            Self::Retry | Self::Volatile => 1,
+            Self::LastAccepted => 5,
+            Self::Exhausted => 6,
+            Self::Budget => 2,
+            Self::Lost => 0,
+        }
+    }
 }
 
 fn step(peer: &MockServer, method: &str, path: &str, head: &str, body: &[u8]) -> Step {
@@ -170,7 +186,7 @@ fn script(peer: &MockServer, mode: Mode, signer: &AwsLcSigner) {
     let key = signer.public().unwrap();
     let url = format!("{}{ACCOUNT}", peer.origin());
     let payload = expected(&url, key.jwk());
-    let post = |nonce, head, body| {
+    let post = |nonce: &str, head: &str, body: &[u8]| {
         step(peer, "POST", ACCOUNT, head, body)
             .expect_jwk(
                 &url,
@@ -195,21 +211,35 @@ fn script(peer: &MockServer, mode: Mode, signer: &AwsLcSigner) {
         return;
     }
     let problem = br#"{"type":"urn:ietf:params:acme:error:badNonce","status":400}"#;
-    let rejection = format!(
-        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nReplay-Nonce: Ag\r\nContent-Length: {}\r\n\r\n",
-        problem.len()
-    );
-    peer.enqueue(post("AQ", &rejection, problem).issue_nonce("Ag").unwrap())
+    // RFC 8555 §6.5. Even the last rejected POST receives a valid fresh replacement.
+    // The local budget and the six-POST ceiling are independent stopping conditions.
+    let mut current = "AQ";
+    for next in ["Ag", "Aw", "BA", "BQ", "Bg", "Bw"]
+        .into_iter()
+        .take(mode.refusals())
+    {
+        let rejection = format!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/problem+json\r\nReplay-Nonce: {next}\r\nContent-Length: {}\r\n\r\n",
+            problem.len()
+        );
+        peer.enqueue(
+            post(current, &rejection, problem)
+                .issue_nonce(next)
+                .unwrap(),
+        )
         .unwrap();
-    if mode == Mode::Retry {
+        current = next;
+    }
+    if matches!(mode, Mode::Retry | Mode::LastAccepted) {
+        let fresh = if mode == Mode::Retry { "Aw" } else { "Bw" };
         let accepted = format!(
-            "HTTP/1.1 201 Created\r\nLocation: {}/acct/%61?ref=%2F\r\nContent-Type: application/json\r\nReplay-Nonce: Aw\r\nContent-Length: {}\r\n\r\n",
+            "HTTP/1.1 201 Created\r\nLocation: {}/acct/%61?ref=%2F\r\nContent-Type: application/json\r\nReplay-Nonce: {fresh}\r\nContent-Length: {}\r\n\r\n",
             peer.origin(),
             REGISTERED.len(),
         );
         peer.enqueue(
-            post("Ag", &accepted, REGISTERED)
-                .issue_nonce("Aw")
+            post(current, &accepted, REGISTERED)
+                .issue_nonce(fresh)
                 .unwrap()
                 .effect(),
         )
@@ -224,7 +254,7 @@ fn encode(eab: Option<&[u8]>) -> Result<Zeroizing<Vec<u8>>, FailureKind> {
     Ok(body)
 }
 
-// RFC 8555 `6.2 and 6.5. This checks KID signing and partition selection. The stub
+// RFC 8555 sections 6.2 and 6.5. This checks KID signing and partition selection. The stub
 // represents accepted payloads only and has no order creation or account policy.
 async fn bound(
     client: &Host,
@@ -345,7 +375,10 @@ async fn exercise(version: TlsVersion, mode: Mode) {
     .unwrap();
     script(&peer, mode, &signer);
     let tag = CorrelationToken::new("signed-peer").unwrap();
-    let op = operation(&client, &tag, 2);
+    let mut op = operation(&client, &tag, 2);
+    if matches!(mode, Mode::LastAccepted | Mode::Exhausted) {
+        op.attempt_limit = 10;
+    }
     let request = Request {
         directory: &directory,
         claim: &claim,
@@ -379,24 +412,23 @@ async fn exercise(version: TlsVersion, mode: Mode) {
     .await;
     match mode {
         Mode::Retry => {
-            let evidence = result.unwrap().evidence;
-            let [initial, head, get, retry] = evidence.attempts.as_slice() else {
-                panic!("expected four attempts")
-            };
-            assert_eq!(initial.effect, Certainty::Rejected);
-            assert!(initial.rejection.unwrap().acknowledged);
-            assert_eq!(head.parent, Some(initial.id));
-            assert_eq!(get.parent, Some(initial.id));
-            assert_eq!(retry.retry_of, Some(initial.id));
-            assert_eq!(retry.effect, Certainty::Confirmed);
-            assert_ne!(
-                initial.pin.as_ref().unwrap().id,
-                retry.pin.as_ref().unwrap().id
-            );
+            check_series(&result.unwrap().evidence, mode);
             bound(
                 &client, &peer, &directory, &signer, &claim, &inventory, &kid,
             )
             .await;
+        }
+        Mode::LastAccepted => check_series(&result.unwrap().evidence, mode),
+        Mode::Exhausted | Mode::Budget => {
+            let failure = result.unwrap_err();
+            let reason = if mode == Mode::Budget {
+                FailureKind::BudgetExhausted
+            } else {
+                FailureKind::Acme
+            };
+            assert_eq!(failure.kind, reason);
+            assert_eq!(failure.effect, Certainty::Rejected);
+            check_series(&failure.evidence, mode);
         }
         Mode::Volatile => assert_eq!(result.unwrap_err().effect, Certainty::Rejected),
         Mode::Lost => assert_eq!(result.unwrap_err().effect, Certainty::Unknown),
@@ -404,9 +436,56 @@ async fn exercise(version: TlsVersion, mode: Mode) {
     check_journal(peer, version, mode, &log);
 }
 
+fn check_series(evidence: &Evidence, mode: Mode) {
+    let [first, head, get, retries @ ..] = evidence.attempts.as_slice() else {
+        panic!("a cold attempt requires both nonce exchanges in this script")
+    };
+    assert_eq!((head.method, get.method), (Method::Head, Method::Get));
+    for child in [head, get] {
+        assert_eq!(child.parent, Some(first.id));
+        assert!(child.pin.is_none() && child.retry_of.is_none());
+    }
+    let mut ids = HashSet::new();
+    for row in &evidence.attempts {
+        assert!(ids.insert(row.id));
+        assert!(row.handed_off() && row.headers_recorded && row.settled);
+    }
+    let posts = if matches!(mode, Mode::Budget | Mode::Retry) {
+        2
+    } else {
+        6
+    };
+    let mut pins = HashSet::new();
+    let mut prior = None;
+    for (index, row) in std::iter::once(first).chain(retries).enumerate() {
+        assert_eq!(row.method, Method::Post);
+        assert!(row.parent.is_none());
+        assert_eq!(row.retry_of, prior);
+        prior = Some(row.id);
+        let pin = row.pin.as_ref().unwrap();
+        assert!(pins.insert(pin.id.unwrap()));
+        assert_eq!(pin.released, Some(ReleaseKind::Settled));
+        if index < mode.refusals() {
+            assert_eq!(row.status, Some(400));
+            assert_eq!(row.effect, Certainty::Rejected);
+            assert!(row.rejection.unwrap().acknowledged && row.problem.is_some());
+        } else {
+            assert!(matches!(mode, Mode::LastAccepted | Mode::Retry));
+            assert_eq!(row.status, Some(201));
+            assert_eq!(row.effect, Certainty::Confirmed);
+            assert!(row.rejection.is_none() && row.problem.is_none());
+        }
+    }
+    assert_eq!(pins.len(), posts);
+    assert_eq!(evidence.decisive, prior);
+}
+
 fn check_journal(peer: MockServer, version: TlsVersion, mode: Mode, log: &Log) {
     let (count, effects): (usize, &[usize]) = match mode {
         Mode::Retry => (8, &[5, 7, 8]),
+        Mode::LastAccepted => (9, &[9]),
+        Mode::Exhausted => (9, &[]),
+        Mode::Budget => (5, &[]),
         Mode::Lost => (4, &[4]),
         Mode::Volatile => (4, &[]),
     };
@@ -418,7 +497,7 @@ fn check_journal(peer: MockServer, version: TlsVersion, mode: Mode, log: &Log) {
     assert_eq!(journal.effects, effects.len());
     assert_eq!(log.count(Mark::Debit), count);
     assert_eq!(log.count(Mark::Settle), count);
-    assert_eq!(log.count(Mark::Reject), usize::from(mode != Mode::Lost));
+    assert_eq!(log.count(Mark::Reject), mode.refusals());
     for event in journal.events {
         assert_eq!(event.tls, Some(version));
         assert!(event.request && event.sni_present);
@@ -443,6 +522,16 @@ fn rejection_and_eab_over_both_tls_versions() {
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         runtime.block_on(exercise(version, Mode::Retry));
+    }
+}
+
+#[test]
+fn the_sixth_post_can_succeed_but_a_lower_budget_still_wins() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        for mode in [Mode::LastAccepted, Mode::Exhausted, Mode::Budget] {
+            runtime.block_on(exercise(version, mode));
+        }
     }
 }
 

@@ -115,11 +115,18 @@ returns 204. The server verifies both signatures in a bound request before any e
 | -------------------------------------------------------- | ------------: | ----------------: | ----------------------------------------------------------------------------------------- |
 | Durable retry through the second registration POST       |             5 |                 1 | Definitive refusal, fresh pin, fresh admission, new outer signature and identical payload |
 | Same scenario through two additional account-bound POSTs |             8 |                 3 | Cold account partition followed by checkout of a successful response nonce                |
+| Sixth POST accepted after five definitive refusals       |             9 |                 1 | Six distinct signed attempts and six individually released reservations                   |
+| Sixth POST rejected with a fresh replacement             |             9 |                 0 | Rejected, no seventh POST despite remaining credit                                        |
+| Four credits with two rejected POSTs                     |             5 |                 0 | Budget exhausted, no third POST despite a valid replacement                               |
 | Volatile refusal                                         |             4 |                 0 | Acknowledged refusal ends the operation                                                   |
 | Disconnect after accepting the first POST                |             4 |                 1 | Unknown outcome, zero response bytes on the final connection, no automatic retry          |
 
-The first two rows are checkpoints in one scenario. The synthetic resources are sufficient for wire
-verification only. The script does not implement ACME account policy or issue a certificate.
+The first two rows are checkpoints in one scenario. The other rows use independent peer instances.
+The two six-POST scenarios have ten credits in the signed operation. Discovery has its own budget.
+Compare every HTTP debit and settlement with the peer count. Check parent references on the two
+nonce children, the chain of rejected predecessors, distinct pin IDs, release acknowledgments and
+the decisive attempt. The synthetic resources are sufficient for wire verification only. The script
+does not implement ACME account policy or issue a certificate.
 
 ## Worker loss
 
