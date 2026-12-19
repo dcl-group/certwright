@@ -2,7 +2,7 @@
 
 use certwright_mock::{Barrier, Event, MockServer, Outcome, Step};
 
-use super::{CREATION, Call, Exchange, Run, WAIT, fixture::ORIGINAL};
+use super::{CREATION, Call, Exchange, Head, Run, WAIT, fixture::ORIGINAL};
 
 // RFC 8555 §§6.4 and 7.1.1–3. Preserve escape spelling, duplicate query keys and order.
 pub(super) const DIR: &str = "/directory";
@@ -12,6 +12,10 @@ pub(super) const NEW: &str = "/new-order?x=%2b";
 pub(super) const ORDER: &str = "/orders/%31?view=%2B&view=%2b";
 pub(super) const AUTHORIZATION: &str = "/authz/1";
 pub(super) const CHALLENGE: &str = "/challenges/%31?token=%2F&token=%2f";
+
+// RFC 9110 §10.2.2 and RFC 8555 §§7.1 and 7.4. These are comparison values only.
+pub(super) const OTHER_ORDER: &str = "/orders/%32?view=%2B&view=%2b";
+pub(super) const OTHER_PARENT: &str = "/authz/2";
 
 // Synthetic literal token (RFC 8555 §8.4). Its length is 1 mod 4, valid for a token.
 pub(super) const TOKEN: &str = "RjU80vqbI81BhMAQ8X_0u45zt";
@@ -129,17 +133,19 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
         Call::Acknowledge => (CHALLENGE, "{}".to_owned(), challenge(&origin, true), 4),
         _ => panic!("unexpected signed operation"),
     };
-    let location = if x == CREATION && !matches!(run, Run::Missing | Run::MissingHead) {
-        format!("Location: {origin}{ORDER}\r\n")
-    } else {
-        String::new()
+    // Design §16.15. Only a complete order can confirm the Location discrepancy.
+    let fields = match run.head(x.1) {
+        Head::Ordinary => String::new(),
+        Head::Located => format!("Location: {origin}{ORDER}\r\n"),
+        Head::OrderConflict => format!("Location: {origin}{OTHER_ORDER}\r\n"),
+        Head::ParentConflict => format!("Link: <{OTHER_PARENT}>; rel=\"up\"\r\n"),
     };
     // RFC 8555 §§6.5 and 7.2. Distinct test-only nonces, starting cold per process.
     let nonce = format!("n{:02x}{slot}", x.0);
     let next = format!("n{:02x}{}", x.0, slot.checked_add(1).unwrap());
     let code = if x == CREATION { 201 } else { 200 };
     let head = format!(
-        "HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nReplay-Nonce: {next}\r\n{location}Content-Length: {}\r\n\r\n",
+        "HTTP/1.1 {code} Status\r\nContent-Type: application/json\r\nReplay-Nonce: {next}\r\n{fields}Content-Length: {}\r\n\r\n",
         body.len()
     );
     let response = step(server, "POST", path, &head, &body)
@@ -158,13 +164,13 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
     } else {
         response
     };
-    let response = if run.pause() == Some((x, Barrier::AfterEffect)) {
+    let response = if run.pause() == Some((x.1, Barrier::AfterEffect)) {
         response
     } else {
         response.status(code).unwrap()
     };
     if let Some((cut, at)) = run.pause()
-        && x == cut
+        && x.1 == cut
     {
         response.pause_at(at).unwrap().disconnect_at(at).unwrap()
     } else if x == CREATION && run == Run::Truncated {
@@ -223,7 +229,7 @@ pub(super) fn done(server: &MockServer, id: usize, run: Run, x: Exchange) -> Eve
         matches!(x.1, Call::Create | Call::Submit | Call::Acknowledge)
     );
     if let Some((cut, at)) = run.pause()
-        && x == cut
+        && x.1 == cut
     {
         assert_eq!(event.outcome, Outcome::Abrupt);
         assert_eq!(event.body_bytes, 0);

@@ -63,15 +63,20 @@ pub(super) fn start() -> Startup {
         Run::Missing,
         Run::Resolve,
         Run::Preloaded,
+        Run::PreloadedLocation,
         Run::Conflict,
         Run::QuarantineCut,
+        Run::LocationQuarantineCut,
+        Run::ReadLocationCut,
         Run::Blocked,
         Run::Submit,
         Run::SubmitHead,
+        Run::SubmitLocationCut,
         Run::Held,
         Run::Reread,
         Run::Acknowledge,
         Run::AcknowledgeHead,
+        Run::AcknowledgeParentCut,
         Run::ReconcilePending,
         Run::ReconcileProcessing,
     ]
@@ -186,6 +191,11 @@ impl Channel {
             read(&mut self.input).as_slice() == expected,
             "mismatched transaction field"
         );
+    }
+
+    pub fn check_observation(&mut self, expected: ObservationId) {
+        self.check(expected.journal().as_bytes());
+        self.check(expected.attempt().as_bytes());
     }
 
     pub fn send_text(&mut self, value: &str) {

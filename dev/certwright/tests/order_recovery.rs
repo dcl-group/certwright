@@ -1,4 +1,4 @@
-//! Order recovery with real process loss and a surviving supervisor (design §§7.3–4 and 10).
+//! Order recovery with real process loss and a surviving supervisor (design §§3.2, 7.3–4 and 10).
 //!
 //! The supervisor keeps the signing key separate from its journal of approvals, order evidence
 //! and leaf pins. It serializes every journal transaction before acknowledging it.
@@ -145,15 +145,20 @@ enum Run {
     Missing,
     Resolve,
     Preloaded,
+    PreloadedLocation,
     Conflict,
     QuarantineCut,
+    LocationQuarantineCut,
+    ReadLocationCut,
     Blocked,
     Submit,
     SubmitHead,
+    SubmitLocationCut,
     Held,
     Reread,
     Acknowledge,
     AcknowledgeHead,
+    AcknowledgeParentCut,
     ReconcilePending,
     ReconcileProcessing,
 }
@@ -164,29 +169,54 @@ impl Run {
             self,
             Self::Acknowledge
                 | Self::AcknowledgeHead
+                | Self::AcknowledgeParentCut
                 | Self::ReconcilePending
                 | Self::ReconcileProcessing
         )
     }
 
-    fn pause(self) -> Option<(Exchange, Barrier)> {
+    fn pause(self) -> Option<(Call, Barrier)> {
         match self {
-            Self::LocatedHead | Self::MissingHead => Some((CREATION, Barrier::AfterHead)),
-            Self::Submit => Some((SUBMISSION, Barrier::AfterEffect)),
-            Self::SubmitHead => Some((SUBMISSION, Barrier::AfterHead)),
-            Self::Acknowledge => Some((TRIGGER, Barrier::AfterEffect)),
-            Self::AcknowledgeHead => Some((TRIGGER, Barrier::AfterHead)),
+            Self::LocatedHead | Self::MissingHead => Some((Call::Create, Barrier::AfterHead)),
+            Self::ReadLocationCut => Some((Call::Read, Barrier::AfterHead)),
+            Self::Submit => Some((Call::Submit, Barrier::AfterEffect)),
+            Self::SubmitHead | Self::SubmitLocationCut => Some((Call::Submit, Barrier::AfterHead)),
+            Self::Acknowledge => Some((Call::Acknowledge, Barrier::AfterEffect)),
+            Self::AcknowledgeHead | Self::AcknowledgeParentCut => {
+                Some((Call::Acknowledge, Barrier::AfterHead))
+            }
             _ => None,
         }
     }
 
+    fn head(self, call: Call) -> Head {
+        match (call, self) {
+            (Call::Create, Self::Missing | Self::MissingHead) => Head::Ordinary,
+            (Call::Create, _) => Head::Located,
+            (Call::Read, Self::ReadLocationCut | Self::LocationQuarantineCut)
+            | (Call::Submit, Self::SubmitLocationCut) => Head::OrderConflict,
+            (Call::Acknowledge, Self::AcknowledgeParentCut) => Head::ParentConflict,
+            _ => Head::Ordinary,
+        }
+    }
+
+    fn quarantine_cut(self) -> bool {
+        matches!(self, Self::QuarantineCut | Self::LocationQuarantineCut)
+    }
+
     fn interrupted(self) -> bool {
         self.pause().is_some()
-            || matches!(
-                self,
-                Self::Truncated | Self::Missing | Self::Conflict | Self::QuarantineCut
-            )
+            || self.quarantine_cut()
+            || matches!(self, Self::Truncated | Self::Missing | Self::Conflict)
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Head {
+    Ordinary,
+    Located,
+    OrderConflict,
+    ParentConflict,
 }
 
 // Only bounded categories and aliases cross the control channel. Confidential coordinates,
@@ -202,7 +232,7 @@ enum Fact {
     Debit(Exchange, usize),
     Handoff(Method, Purpose),
     Resolve,
-    Headers(Exchange, u16, bool),
+    Headers(Exchange, u16, Head),
     Body,
     Quarantine(Exchange, Exchange),
     Settle(Exchange, Certainty, Option<usize>, Option<FailureKind>),
@@ -300,17 +330,43 @@ fn a_conflicting_read_revokes_the_creation_even_for_a_previously_approved_worker
 #[test]
 fn losing_the_quarantine_reply_cannot_restore_the_original_location() {
     for version in VERSIONS {
+        for cut in [Run::QuarantineCut, Run::LocationQuarantineCut] {
+            let mut host = Supervisor::new(version);
+            host.run(Run::LocatedHead);
+            host.assert_creation(true, false);
+            // Either different identifiers or a different Location with a complete
+            // order confirms the conflict. Lose the reply to that second transaction.
+            host.run(cut);
+            host.assert_quarantined();
+            host.run(Run::Blocked);
+            host.finish(Expected {
+                order_calls: &[Call::Create, Call::Read],
+                requests: 11,
+                effects: 1,
+                refused: 2,
+                unsettled: &[Call::Create, Call::Read],
+            });
+        }
+    }
+}
+
+#[test]
+fn losing_the_order_header_reply_requires_fresh_permission_to_read_the_original_order() {
+    for version in VERSIONS {
         let mut host = Supervisor::new(version);
         host.run(Run::LocatedHead);
-        host.assert_creation(true, false);
-        host.run(Run::QuarantineCut);
-        host.assert_quarantined();
-        host.run(Run::Blocked);
+        host.run(Run::Resolve);
+        // The creation, ready observation and conflicting read are distinct. Withdraw
+        // even an unused read approval granted before the conflicting head (§16.15).
+        host.run(Run::PreloadedLocation);
+        host.assert_suspended(Exchange(4, Call::Read), Exchange(2, Call::Read));
+        host.run(Run::Resolve);
+        host.assert_current(Exchange(5, Call::Read));
         host.finish(Expected {
-            order_calls: &[Call::Create, Call::Read],
-            requests: 11,
+            order_calls: &[Call::Create, Call::Read, Call::Read, Call::Read],
+            requests: 19,
             effects: 1,
-            refused: 2,
+            refused: 7,
             unsettled: &[Call::Create, Call::Read],
         });
     }
@@ -319,12 +375,14 @@ fn losing_the_quarantine_reply_cannot_restore_the_original_location() {
 #[test]
 fn a_later_ready_read_cannot_release_an_interrupted_csr_submission() {
     for version in VERSIONS {
-        for cut in [Run::Submit, Run::SubmitHead] {
+        for cut in [Run::Submit, Run::SubmitHead, Run::SubmitLocationCut] {
             let mut host = Supervisor::new(version);
             host.run(cut);
             host.assert_owner(0);
             if cut == Run::Submit {
                 host.check_recovery_floor();
+            } else if cut == Run::SubmitLocationCut {
+                host.assert_suspended(SUBMISSION, CREATION);
             }
             for reads in 1..=2 {
                 host.run(Run::Reread);
@@ -344,12 +402,18 @@ fn a_later_ready_read_cannot_release_an_interrupted_csr_submission() {
 #[test]
 fn an_accepted_dns01_trigger_survives_fresh_reads_and_new_propagation_evidence() {
     for version in VERSIONS {
-        for cut in [Run::Acknowledge, Run::AcknowledgeHead] {
+        for cut in [
+            Run::Acknowledge,
+            Run::AcknowledgeHead,
+            Run::AcknowledgeParentCut,
+        ] {
             let mut host = Supervisor::new(version);
             host.run(cut);
             host.assert_trigger(0);
             if cut == Run::Acknowledge {
                 host.check_recovery_floor();
+            } else if cut == Run::AcknowledgeParentCut {
+                host.assert_withdrawn();
             }
             host.run(Run::ReconcilePending);
             host.assert_trigger(1);

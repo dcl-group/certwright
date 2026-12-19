@@ -50,6 +50,7 @@ struct Trigger {
 #[derive(Default)]
 pub(super) struct Validation {
     selected: Option<Selection>,
+    pub withdrawn: Option<ObservationId>,
     direct: Option<(Exchange, bool)>,
     // In-memory scheduling grant. Forget it on dispatch, refusal or a changed observation.
     approval: Option<(Exchange, ObservationId)>,
@@ -57,6 +58,17 @@ pub(super) struct Validation {
 }
 
 impl Validation {
+    pub fn withdraw(&mut self, channel: &mut Channel) {
+        let source = self.selected.take().unwrap().source.observation();
+        channel.check_observation(source);
+        assert!(self.withdrawn.replace(source).is_none());
+        self.approval = None;
+    }
+
+    pub fn selected_by(&self) -> Option<Exchange> {
+        self.selected.as_ref().map(|selection| selection.source)
+    }
+
     pub fn authorization(
         &mut self,
         channel: &mut Channel,
@@ -69,6 +81,11 @@ impl Validation {
         let challenge = channel.target(bindings);
         assert_eq!(authorization, bindings.target(peer::AUTHORIZATION));
         assert_eq!(challenge, bindings.target(peer::CHALLENGE));
+        if let Some(withdrawn) = self.withdrawn.take() {
+            assert!(self.selected.is_none() && self.approval.is_none());
+            assert_ne!(x.observation(), withdrawn);
+            assert_eq!(x.1, Call::Authorization);
+        }
         if x.1 == Call::RecheckAuthorization {
             assert_eq!(
                 self.direct,

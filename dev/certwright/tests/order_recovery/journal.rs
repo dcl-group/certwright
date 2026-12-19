@@ -7,12 +7,13 @@ use std::{future::ready, time::Duration};
 use certwright::{
     AdapterError, AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest,
     BindingConflict, ChallengeRef, CloseRequest, Deferral, Dispatch, DispatchRequest, FailureKind,
-    FinalizeRetry, Issuance, JournalId, MediaType, Method, NonceStatus, Observation,
-    ObservationKind, Observer, Plan, Purpose, Receipt, Settlement, UnsentProof,
+    FinalizeRetry, Issuance, JournalId, LinkStatus, LocationStatus, MediaType, Method, NonceStatus,
+    Observation, ObservationId, ObservationKind, Observer, Plan, Purpose, Receipt, Relation,
+    Settlement, UnsentProof,
 };
 
 use super::{
-    BUDGET, CREATION, Call, Exchange, Fact, SUBMISSION,
+    BUDGET, CREATION, Call, Exchange, Fact, Head, SUBMISSION,
     adapters::Inventory,
     dns,
     fixture::{Csr, authorization_expiry, expiry},
@@ -295,19 +296,52 @@ impl Observer for Journal<'_> {
         if x.1 != Call::Discover {
             assert_eq!(head.nonce_status(), NonceStatus::Valid);
         }
+        let order = event.conflicting_order_location();
+        let selection = event.conflicting_challenge();
         match event.kind() {
             ObservationKind::Headers => {
-                let location = head.info().location();
-                let fact = Fact::Headers(x, head.status(), location.is_some());
-                if let Some(url) = location {
-                    assert_eq!(x, CREATION);
-                    assert!(url.eq(self.0.bindings.target(peer::ORDER).as_str()));
-                    assert!(pipe::ask(fact, &[url.as_bytes()]));
-                } else {
-                    pipe::commit(fact);
+                let info = head.info();
+                let fact = |kind| Fact::Headers(x, head.status(), kind);
+                // Send the API's actual source and resolved comparison target in the
+                // same transaction as the head. Only the supervisor can acknowledge it.
+                let suspend = |kind, source: ObservationId, target: &str| {
+                    assert!(pipe::ask(
+                        fact(kind),
+                        &[
+                            source.journal().as_bytes(),
+                            source.attempt().as_bytes(),
+                            target.as_bytes(),
+                        ]
+                    ));
+                };
+                match (order, selection) {
+                    (Some(source), None) => {
+                        assert_eq!(info.location_status(), LocationStatus::Valid);
+                        suspend(Head::OrderConflict, source, info.location().unwrap());
+                    }
+                    (None, Some(source)) => {
+                        assert!(info.location().is_none());
+                        assert_eq!(info.link_status(), LinkStatus::Valid);
+                        let [link] = info.links() else {
+                            panic!("expected exactly one parent link")
+                        };
+                        assert_eq!(link.relations(), &[Relation::Up]);
+                        suspend(Head::ParentConflict, source, link.target());
+                    }
+                    (None, None) => {
+                        if let Some(url) = info.location() {
+                            assert_eq!(x, CREATION);
+                            assert!(url.eq(self.0.bindings.target(peer::ORDER).as_str()));
+                            assert!(pipe::ask(fact(Head::Located), &[url.as_bytes()]));
+                        } else {
+                            pipe::commit(fact(Head::Ordinary));
+                        }
+                    }
+                    (Some(_), Some(_)) => panic!("a head cannot suspend two resources"),
                 }
             }
             ObservationKind::Quarantine(source) => {
+                assert!(order.is_none() && selection.is_none());
                 assert_eq!(x.1, Call::Read);
                 assert_eq!(source, CREATION.observation());
                 assert_ne!(source, x.observation());

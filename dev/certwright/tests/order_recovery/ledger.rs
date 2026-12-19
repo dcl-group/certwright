@@ -11,7 +11,7 @@ use certwright::{Digest, KeyFingerprint, ObservationId, OrderReference, PinId, T
 use zeroize::Zeroizing;
 
 use super::{
-    BUDGET, CREATION, Call, Exchange, Fact, SUBMISSION,
+    BUDGET, CREATION, Call, Exchange, Fact, Head, SUBMISSION,
     fixture::{Bindings, Csr, ORIGINAL, authorization_expiry, expiry},
     peer,
     pipe::Channel,
@@ -49,6 +49,7 @@ pub(super) struct Ledger {
     pub hold_until: u64,
     pub location: Option<OrderReference>,
     pub quarantine: Option<ObservationId>,
+    pub suspended: Option<ObservationId>,
     pub latest: Option<OrderRow>,
     pub validation: Validation,
     approved: BTreeSet<Exchange>,
@@ -65,6 +66,7 @@ impl Ledger {
             hold_until: 0,
             location: None,
             quarantine: None,
+            suspended: None,
             latest: None,
             validation: Validation::default(),
             approved: BTreeSet::new(),
@@ -95,12 +97,20 @@ impl Ledger {
         })
     }
 
+    // Keep the last complete observation for comparison even when it has no authority.
+    pub fn current(&self) -> Option<&OrderRow> {
+        self.latest
+            .as_ref()
+            .filter(|_| self.suspended.is_none() && self.quarantine.is_none())
+    }
+
     pub fn approve_read(&mut self, x: Exchange) {
         assert!(matches!(
             x.1,
             Call::Read | Call::Authorization | Call::Challenge | Call::RecheckAuthorization
         ));
         assert!(self.approved_location().is_some() && self.settled(Exchange(x.0, Call::Refresh)));
+        assert!(x.1 == Call::Read || self.current().is_some());
         assert!(self.approved.insert(x));
     }
 
@@ -152,8 +162,7 @@ impl Ledger {
         self.check_pin(x);
         let view = self.latest.as_ref().unwrap();
         assert!(!view.pending);
-        channel.check(view.source.journal().as_bytes());
-        channel.check(view.source.attempt().as_bytes());
+        channel.check_observation(view.source);
         channel.check(&view.revision.to_be_bytes());
         channel.check(view.order.as_str().as_bytes());
         channel.check(view.finalize.as_str().as_bytes());
@@ -192,26 +201,26 @@ impl Ledger {
             Call::Create => !self.debits().any(|seen| seen.1 == Call::Create),
             Call::Unapproved | Call::Read => {
                 let known = self.location.as_ref().unwrap();
-                channel.check(known.intent().creation().journal().as_bytes());
-                channel.check(known.intent().creation().attempt().as_bytes());
+                channel.check_observation(known.intent().creation());
                 channel.check(known.url().as_str().as_bytes());
                 self.approved.contains(&x) && self.approved_location().is_some()
             }
             Call::Submit | Call::OtherLeaf => {
                 let view = self.check_ready(channel, x);
-                self.owner.as_ref().is_none_or(|owner| {
-                    owner.exchange == x
-                        && !owner.in_flight
-                        && owner.view == *view
-                        && owner.csr.as_slice() == Csr::for_exchange(x).der()
-                })
+                self.current().is_some()
+                    && self.owner.as_ref().is_none_or(|owner| {
+                        owner.exchange == x
+                            && !owner.in_flight
+                            && owner.view == *view
+                            && owner.csr.as_slice() == Csr::for_exchange(x).der()
+                    })
             }
             Call::Authorization
             | Call::RecheckAuthorization
             | Call::Challenge
             | Call::UnapprovedAck
             | Call::Acknowledge => {
-                let order = self.latest.as_ref().unwrap();
+                let order = self.current().unwrap();
                 assert!(order.pending);
                 assert_eq!(&order.order, self.approved_location().unwrap().url());
                 channel.check(order.source.attempt().as_bytes());
@@ -292,17 +301,32 @@ impl Ledger {
         channel.reply(true);
     }
 
-    pub fn headers(&mut self, channel: &mut Channel, x: Exchange, located: bool) {
-        let fact = Fact::Headers(x, if x == CREATION { 201 } else { 200 }, located);
+    pub fn headers(&mut self, channel: &mut Channel, x: Exchange, head: Head) {
+        let fact = Fact::Headers(x, if x == CREATION { 201 } else { 200 }, head);
         channel.expect(fact);
-        if located {
-            assert_eq!(x, CREATION);
-            assert!(self.location.is_none());
-            let target = channel.target(&self.bindings);
-            self.location = Some(self.bindings.located(&target));
+        match head {
+            Head::Ordinary => {}
+            Head::Located => {
+                assert_eq!(x, CREATION);
+                assert!(self.location.is_none());
+                let target = channel.target(&self.bindings);
+                self.location = Some(self.bindings.located(&target));
+            }
+            Head::OrderConflict => {
+                let creation = self.approved_location().unwrap().intent().creation();
+                channel.check_observation(creation);
+                channel.check(self.bindings.target(peer::OTHER_ORDER).as_str().as_bytes());
+                // Design §16.15. Only a read approved after suspension can reconcile.
+                self.approved.clear();
+                self.suspended = Some(creation);
+            }
+            Head::ParentConflict => {
+                self.validation.withdraw(channel);
+                channel.check(self.bindings.target(peer::OTHER_PARENT).as_str().as_bytes());
+            }
         }
         self.facts.push(fact);
-        channel.reply(true);
+        // The supervisor can now cut the worker before acknowledging this commit.
     }
 
     pub fn quarantine(&mut self, channel: &mut Channel, observing: Exchange) {
@@ -310,11 +334,13 @@ impl Ledger {
         channel.expect(fact);
         let creation = self.approved_location().unwrap().intent().creation();
         assert_ne!(observing.observation(), creation);
-        channel.check(creation.journal().as_bytes());
-        channel.check(creation.attempt().as_bytes());
+        channel.check_observation(creation);
         channel.check(observing.id().as_bytes());
         assert!(self.debits().any(|x| x == observing));
         assert!(!self.settled(observing));
+        if let Some(suspended) = self.suspended.take() {
+            assert_eq!(creation, suspended);
+        }
         self.quarantine = Some(creation);
         self.facts.push(fact);
         // The supervisor can now cut the worker before acknowledging this commit.
@@ -345,6 +371,14 @@ impl Ledger {
             assert_eq!(prior.order, view.order);
             assert_eq!(prior.finalize, view.finalize);
             assert_eq!(prior.authorization, view.authorization);
+        }
+        if let Some(suspended) = self.suspended.take() {
+            assert_eq!(x.1, Call::Read);
+            assert!(self.approved.contains(&x));
+            assert_eq!(
+                suspended,
+                self.approved_location().unwrap().intent().creation()
+            );
         }
         self.latest = Some(view);
         self.facts.push(fact);

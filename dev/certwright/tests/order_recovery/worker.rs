@@ -205,7 +205,12 @@ async fn create(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run:
         .new_order(&store.op(client, CREATION), account, input)
         .await;
     match run {
-        Run::Submit | Run::SubmitHead | Run::Acknowledge | Run::AcknowledgeHead => {
+        Run::Submit
+        | Run::SubmitHead
+        | Run::SubmitLocationCut
+        | Run::Acknowledge
+        | Run::AcknowledgeHead
+        | Run::AcknowledgeParentCut => {
             let created = result.unwrap();
             let row = completed(&created.evidence, CREATION, Certainty::Confirmed);
             save(store, CREATION, &created.value, row);
@@ -286,7 +291,9 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
     let x = here(Call::Read);
     let result = client.read_order(&read(x), account, &reference).await;
     match run {
-        Run::Preloaded => refused(&result.unwrap_err(), x, Certainty::NotApplicable),
+        Run::Preloaded | Run::PreloadedLocation => {
+            refused(&result.unwrap_err(), x, Certainty::NotApplicable);
+        }
         Run::Conflict => {
             let failure = result.unwrap_err();
             assert_eq!(failure.kind, FailureKind::BindingMismatch);

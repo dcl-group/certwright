@@ -5,7 +5,7 @@ use certwright::{AwsLcSigner, Certainty, FailureKind, Method, Signer};
 use certwright_mock::{Barrier, MockServer, TlsVersion};
 
 use super::{
-    CREATION, Call, Exchange, Expected, Fact, GRANT, Run, SUBMISSION, TRIGGER, WAIT,
+    CREATION, Call, Exchange, Expected, Fact, GRANT, Head, Run, SUBMISSION, TRIGGER, WAIT,
     fixture::Bindings,
     ledger::Ledger,
     peer,
@@ -41,10 +41,10 @@ impl Supervisor {
         let worker = self.workers;
         pipe::run(run, |channel| self.supervise(channel, run, worker));
         // Release only after kill and wait. A normal worker exit cannot count as a cut.
-        if let Some((x, at)) = run.pause() {
+        if let Some((call, at)) = run.pause() {
             let id = self.peer.journal().connections;
             self.peer.release(id, at).unwrap();
-            peer::done(&self.peer, id, run, x);
+            peer::done(&self.peer, id, run, Exchange(worker, call));
         }
         self.ledger.utc = self.ledger.utc.checked_add(1).unwrap();
         // An unobserved reply could hide a hold (design §10.2). Use synthetic UTC.
@@ -71,7 +71,7 @@ impl Supervisor {
         self.send(channel, run, here(Call::Refresh));
         if worker == 1 {
             self.send(channel, run, CREATION);
-            if matches!(run, Run::Submit | Run::SubmitHead) {
+            if matches!(run, Run::Submit | Run::SubmitHead | Run::SubmitLocationCut) {
                 self.ledger.save(channel, CREATION, false);
                 self.send(channel, run, SUBMISSION);
             } else if run.pending_order() {
@@ -83,13 +83,14 @@ impl Supervisor {
         }
         if !run.interrupted() {
             channel.finish();
-        } else if run.pause().is_none() && run != Run::QuarantineCut {
+        } else if run.pause().is_none() && !run.quarantine_cut() {
             channel.expect(Fact::Cut);
         }
     }
 
     fn recover(&mut self, channel: &mut Channel, run: Run, worker: u8) {
         let here = |call| Exchange(worker, call);
+        let suspended = self.ledger.suspended;
         // Original IDs are refused before allocation. Fresh intents reach the observer
         // with otherwise valid authority and credit. The retained order governs admission.
         assert!(!self.ledger.allocate(channel, CREATION));
@@ -102,11 +103,15 @@ impl Supervisor {
         }
         let read = here(Call::Read);
         self.ledger.approve_read(read);
-        if run == Run::Preloaded {
-            // A worker has loaded the reference. Publish a conflict in another process
-            // before the original approval can be used at admission.
-            self.run(Run::Conflict);
-            self.assert_quarantined();
+        if matches!(run, Run::Preloaded | Run::PreloadedLocation) {
+            // The old approval must fail at admission after either kind of conflict.
+            if run == Run::Preloaded {
+                self.run(Run::Conflict);
+                self.assert_quarantined();
+            } else {
+                self.run(Run::ReadLocationCut);
+                assert!(self.ledger.approved_location().is_some());
+            }
             assert!(!self.ledger.prepare(channel, read));
             return;
         }
@@ -114,10 +119,15 @@ impl Supervisor {
             assert!(!self.ledger.prepare(channel, here(Call::Unapproved)));
         }
         self.send(channel, run, read);
-        if matches!(run, Run::Conflict | Run::QuarantineCut) {
+        if run == Run::ReadLocationCut {
+            return;
+        }
+        if run == Run::Conflict || run.quarantine_cut() {
             self.assert_quarantined();
             return;
         }
+        // Even settlement cannot make the prior view current before the fresh save.
+        assert_eq!(self.ledger.suspended, suspended);
         self.ledger.save(channel, read, run.pending_order());
         if run.pending_order() {
             self.validate(channel, run, worker);
@@ -139,8 +149,10 @@ impl Supervisor {
     fn validate(&mut self, channel: &mut Channel, run: Run, worker: u8) {
         let here = |call| Exchange(worker, call);
         let auth = here(Call::Authorization);
+        let withdrawn = self.ledger.validation.withdrawn;
         self.ledger.approve_read(auth);
         self.send(channel, run, auth);
+        assert_eq!(self.ledger.validation.withdrawn, withdrawn);
         self.ledger
             .validation
             .authorization(channel, &self.ledger.bindings, auth, false);
@@ -195,10 +207,17 @@ impl Supervisor {
         let (method, purpose, _) = x.route();
         self.ledger.commit(channel, Fact::Handoff(method, purpose));
         self.ledger.commit(channel, Fact::Resolve);
-        let pause = run.pause().filter(|(cut, _)| *cut == x);
-        if pause != Some((x, Barrier::AfterEffect)) {
-            let located = x == CREATION && !matches!(run, Run::Missing | Run::MissingHead);
-            self.ledger.headers(channel, x, located);
+        let pause = run.pause().filter(|(cut, _)| *cut == x.1);
+        let head = run.head(x.1);
+        // Keep the worker blocked inside observe until pipe::run kills and joins it.
+        // Older AfterHead cases still wait for the worker to enter the body adapter.
+        let lose_reply =
+            pause.is_some() && matches!(head, Head::OrderConflict | Head::ParentConflict);
+        if pause != Some((x.1, Barrier::AfterEffect)) {
+            self.ledger.headers(channel, x, head);
+            if !lose_reply {
+                channel.reply(true);
+            }
         }
         if let Some((_, at)) = pause {
             self.peer.wait_paused(id, at, WAIT).unwrap();
@@ -206,10 +225,11 @@ impl Supervisor {
             let event = wire.events.last().unwrap();
             assert_eq!(event.id, id);
             assert_eq!(event.paused, Some(at));
-            assert!(event.request && event.effect);
+            assert!(event.request);
+            assert_eq!(event.effect, matches!(x, CREATION | SUBMISSION | TRIGGER));
             assert_eq!(event.body_bytes, 0);
             assert_eq!(event.response_bytes == 0, at == Barrier::AfterEffect);
-            if at == Barrier::AfterHead {
+            if at == Barrier::AfterHead && !lose_reply {
                 // Receipt acknowledged and the adapter entered, but neither a body byte
                 // from the peer nor permission to poll the underlying HTTPS body.
                 channel.expect(Fact::Body);
@@ -221,9 +241,9 @@ impl Supervisor {
         }
         let event = peer::done(&self.peer, id, run, x);
         let (effect, failure) = match (x.1, run) {
-            (Call::Read, Run::Conflict | Run::QuarantineCut) => {
+            (Call::Read, Run::Conflict | Run::QuarantineCut | Run::LocationQuarantineCut) => {
                 self.ledger.quarantine(channel, x);
-                if run == Run::QuarantineCut {
+                if run.quarantine_cut() {
                     return;
                 }
                 channel.reply(true);
@@ -267,10 +287,15 @@ impl Supervisor {
     }
 
     pub fn assert_creation(&self, location: bool, settled: bool) {
+        let head = if location {
+            Head::Located
+        } else {
+            Head::Ordinary
+        };
         assert!(
             self.ledger
                 .facts
-                .contains(&Fact::Headers(CREATION, 201, location))
+                .contains(&Fact::Headers(CREATION, 201, head))
         );
         assert_eq!(self.ledger.approved_location().is_some(), location);
         assert_eq!(self.ledger.settled(CREATION), settled);
@@ -286,6 +311,7 @@ impl Supervisor {
 
     pub fn assert_quarantined(&self) {
         assert_eq!(self.ledger.quarantine, Some(CREATION.observation()));
+        assert!(self.ledger.suspended.is_none());
         assert!(self.ledger.approved_location().is_none());
         assert_eq!(
             self.ledger.location.as_ref().unwrap().intent().creation(),
@@ -298,8 +324,54 @@ impl Supervisor {
         );
     }
 
+    pub fn assert_suspended(&self, observing: Exchange, prior: Exchange) {
+        assert!(
+            self.ledger
+                .facts
+                .contains(&Fact::Headers(observing, 200, Head::OrderConflict))
+        );
+        assert!(!self.ledger.settled(observing));
+        assert_eq!(self.ledger.suspended, Some(CREATION.observation()));
+        assert_eq!(
+            self.ledger.latest.as_ref().unwrap().source,
+            prior.observation()
+        );
+        assert!(self.ledger.current().is_none() && self.ledger.quarantine.is_none());
+        self.ledger
+            .bindings
+            .check_reference(self.ledger.approved_location().unwrap());
+        assert_eq!(self.count(|f| matches!(f, Fact::Quarantine(..))), 0);
+    }
+
+    pub fn assert_current(&self, source: Exchange) {
+        assert_eq!(self.ledger.current().unwrap().source, source.observation());
+        assert!(self.ledger.settled(source));
+    }
+
+    pub fn assert_withdrawn(&self) {
+        assert!(
+            self.ledger
+                .facts
+                .contains(&Fact::Headers(TRIGGER, 200, Head::ParentConflict))
+        );
+        let validation = &self.ledger.validation;
+        assert_eq!(
+            validation.withdrawn,
+            Some(Exchange(1, Call::Authorization).observation())
+        );
+        assert!(validation.selected_by().is_none());
+        self.assert_current(CREATION);
+    }
+
     pub fn assert_trigger(&self, rounds: usize) {
         self.ledger.validation.assert_trigger(&self.ledger.bindings);
+        if rounds > 0 {
+            assert!(self.ledger.validation.withdrawn.is_none());
+            assert_eq!(
+                self.ledger.validation.selected_by(),
+                Some(Exchange(self.workers, Call::RecheckAuthorization))
+            );
+        }
         assert!(!self.ledger.settled(TRIGGER));
         assert_eq!(
             self.count(|f| matches!(f, Fact::Admit(Exchange(_, Call::Acknowledge)))),
@@ -320,6 +392,9 @@ impl Supervisor {
 
     pub fn assert_owner(&self, reads: usize) {
         self.ledger.assert_owner();
+        if reads > 0 {
+            self.assert_current(Exchange(self.workers, Call::Read));
+        }
         let latest = self.ledger.latest.as_ref().unwrap();
         assert_eq!(latest.source == CREATION.observation(), reads == 0);
         let contenders = reads.checked_mul(2).unwrap();
@@ -403,10 +478,17 @@ impl Supervisor {
             assert_eq!(self.status(x), event.status);
             if !self.ledger.settled(x) {
                 assert!(self.ledger.facts.contains(&Fact::Debit(x, GRANT)));
-                if x.1 == Call::Read {
-                    assert!(self.ledger.facts.contains(&Fact::Quarantine(x, CREATION)));
+                if self.ledger.facts.contains(&Fact::Quarantine(x, CREATION)) {
+                    assert_eq!(x.1, Call::Read);
                     assert!(event.body_bytes > 0);
                 } else {
+                    if x.1 == Call::Read {
+                        assert!(self.ledger.facts.contains(&Fact::Headers(
+                            x,
+                            200,
+                            Head::OrderConflict
+                        )));
+                    }
                     assert_eq!(event.body_bytes, 0);
                 }
             }
