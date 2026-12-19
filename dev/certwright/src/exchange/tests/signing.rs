@@ -74,6 +74,7 @@ struct Log {
     permit_lifetime: Option<Duration>,
     control: Arc<Control>,
     public: AtomicUsize,
+    capability: AtomicUsize,
     pause_after: Option<Mark>,
     pause_dispatch: Option<(Purpose, StopAt)>,
     disk: Option<recovery::Disk>,
@@ -124,6 +125,7 @@ impl Crypto for Provider {
         Ok(())
     }
     fn supports_eab(&self, handle: &EabHandle) -> bool {
+        self.0.capability.fetch_add(1, SeqCst);
         handle.key::<()>().is_some()
     }
     fn hs256(

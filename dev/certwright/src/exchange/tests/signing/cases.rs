@@ -366,6 +366,61 @@ fn bound_access_rechecks_the_exact_registered_account_and_uses_a_separate_partit
     assert_eq!(h.log.count(Debit), 4);
 }
 
+// Design sections 2.1, 5.3 and 6.3. A capability check can inspect a secret handle.
+#[test]
+fn an_unrelated_claim_stops_before_even_probing_the_matching_local_credential() {
+    use crate::{AccountClaim, DirectoryUrl, ProviderId, RegistryId, Scope};
+
+    for selection in 0..3 {
+        let mut h = setup(Log::default(), vec![]);
+        let scope = h.client.scope();
+        let credential = EabHandle::new(
+            scope.clone(),
+            h.directory.data().new_account().clone(),
+            h.claim.fingerprint(),
+            "synthetic-id",
+            Arc::new(()),
+            32,
+            h.client.limits(),
+        )
+        .unwrap();
+        let mut provider = scope.provider();
+        let mut directory = scope.directory().clone();
+        let mut registry = h.claim.registry();
+        let expected = match selection {
+            0 => {
+                provider = ProviderId::new([12; 16]).unwrap();
+                FailureKind::KeyConflict
+            }
+            1 => {
+                directory =
+                    DirectoryUrl::new("https://ca.example/other", h.client.limits()).unwrap();
+                FailureKind::KeyConflict
+            }
+            _ => {
+                registry = RegistryId::new([12; 16]).unwrap();
+                FailureKind::Registry
+            }
+        };
+        let other = Scope::new(provider, scope.generation(), directory);
+        h.claim = AccountClaim::new(registry, &other, h.claim.account(), h.claim.fingerprint());
+        let op = h.submit(
+            1,
+            2,
+            Access::Register {
+                external: Some(&credential),
+                encode: &registration,
+            },
+        );
+        let failure = drive(op).unwrap_err();
+        assert_eq!(failure.kind, expected);
+        assert!(failure.evidence.attempts.is_empty());
+        assert_eq!(h.log.public.load(SeqCst), 0);
+        assert_eq!(h.log.capability.load(SeqCst), 0);
+        assert!(h.log.marks.lock().unwrap().is_empty());
+    }
+}
+
 #[test]
 fn credential_scope_and_embedded_binding_are_stable_across_retries() {
     let h = setup(
@@ -400,6 +455,7 @@ fn credential_scope_and_embedded_binding_are_stable_across_retries() {
     .unwrap_err();
     assert_eq!(failure.kind, FailureKind::BindingMismatch);
     assert_eq!(h.log.count(Mac), 0);
+    assert_eq!(h.log.capability.load(SeqCst), 0);
     assert_eq!(h.log.count(Admit), 0);
     let handle = make(h.directory.data().new_account().clone());
     let encode = |inner: Option<&[u8]>| {
@@ -419,6 +475,7 @@ fn credential_scope_and_embedded_binding_are_stable_across_retries() {
     ))
     .unwrap();
     assert_eq!(h.log.count(Mac), 1);
+    assert!(h.log.capability.load(SeqCst) > 0);
     assert_eq!(h.log.count(Sign), 2);
     assert_eq!(h.log.count(Release), 2);
 }

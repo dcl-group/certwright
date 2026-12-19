@@ -13,8 +13,12 @@ use super::{
 impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
     Flow<'_, T, O, C, K, S, G>
 {
-    fn stores(&self) -> Result<(), FailureKind> {
+    pub(super) fn stores(&self) -> Result<(), FailureKind> {
         let request = &self.request;
+        request
+            .claim
+            .check_scope(self.op.scope)
+            .map_err(|error| error.failure_kind())?;
         if request.registry.namespace() != request.claim.registry()
             || self.journal.as_bytes() == request.claim.registry().as_bytes()
         {
@@ -51,11 +55,6 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             .time
             .check(&self.op.deadline, self.op.cancellation)?;
         let r = &self.request;
-        if r.claim.provider() != self.op.scope.provider()
-            || r.claim.directory() != self.op.scope.directory()
-        {
-            return Err(FailureKind::KeyConflict);
-        }
         if matches!(r.access, Access::Register { .. }) {
             return Ok(None);
         }

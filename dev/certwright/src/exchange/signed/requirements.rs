@@ -16,6 +16,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
         let client = self.client;
         let r = &self.request;
         client.check_context(self.op)?;
+        // Even a capability probe can consult key material. Validate the entire claim,
+        // registry and journal before exposing the credential to the provider.
+        self.stores()?;
         let current = client.current_for(r.directory)?;
         client
             .routing

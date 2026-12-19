@@ -69,7 +69,7 @@ impl AccountClaim {
         self.fingerprint
     }
 
-    pub(super) fn check_scope(&self, scope: &Scope) -> RegistryResult<()> {
+    pub(crate) fn check_scope(&self, scope: &Scope) -> RegistryResult<()> {
         if self.provider != scope.provider() || &self.directory != scope.directory() {
             return Err(RegistryError::KeyConflict);
         }

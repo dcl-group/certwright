@@ -164,9 +164,12 @@ blocked and report the incomplete challenge. A wrong status or malformed problem
 change of terms or authorize a retry. Never fetch either reference, render embedded content or sign
 acceptance automatically.
 
-Before MAC use, signing or traffic, match the EAB credential's trusted provider, generation,
-directory, exact registration target and pending key fingerprint to this request. Never export a
-reflected binding in resume data. Recheck the consent revision and binding at dispatch.
+Before any EAB capability probe, check the operation context, the claim's provider and directory,
+the registry and journal identities and the credential binding. A capability check can inspect a
+provisioned handle. It therefore requires the same credential checks as MAC generation. Match the
+credential's trusted provider, generation, directory, exact registration target and pending key
+fingerprint to this request. Never export a reflected binding in resume data. Recheck the consent
+revision and binding at dispatch.
 
 Use the [nested EAB signature](05-crypto-jose.md) only for the approved registration. If required
 credentials are absent, stop locally. After a definitive badNonce rejection, retain the same pending
