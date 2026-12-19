@@ -263,7 +263,10 @@ async fn register(
     if run == Run::Uncommitted {
         return;
     }
-    assert!(matches!(run, Run::Update | Run::LostUpdate));
+    assert!(matches!(
+        run,
+        Run::Update | Run::LostUpdate | Run::DelayedUpdate
+    ));
     commit(client, inventory, Call::Register, &reply.value);
     let account = Account::new(&identity, reply.value.usable().unwrap());
     let reply = client

@@ -70,6 +70,7 @@ pub(super) fn start() -> Startup {
         Run::Queued,
         Run::Update,
         Run::LostUpdate,
+        Run::DelayedUpdate,
         Run::Held,
         Run::Miss,
         Run::Lookup,

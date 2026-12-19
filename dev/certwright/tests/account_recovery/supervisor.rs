@@ -171,13 +171,18 @@ impl Supervisor {
         self.commit(channel, Fact::Handoff(method, purpose));
         self.commit(channel, Fact::Resolve);
         let registration = exchange == Call::Register.primary();
-        if run.pause() == Some((exchange, Barrier::AfterEffect)) {
-            self.peer
-                .wait_paused(id, Barrier::AfterEffect, WAIT)
-                .unwrap();
+        if let Some((cut, at @ (Barrier::BeforeEffect | Barrier::AfterEffect))) = run.pause()
+            && cut == exchange
+        {
+            self.peer.wait_paused(id, at, WAIT).unwrap();
             let wire = self.peer.journal();
             let event = wire.events.last().unwrap();
-            let (requests, effects) = if registration { (3, 1) } else { (5, 2) };
+            let requests = if registration { 3 } else { 5 };
+            let effects = if registration || at == Barrier::BeforeEffect {
+                1
+            } else {
+                2
+            };
             assert_eq!(
                 (wire.connections, wire.requests, wire.effects),
                 (requests, requests, effects)
@@ -186,8 +191,9 @@ impl Supervisor {
                 (event.id, event.purpose),
                 (id, u16::from(exchange.number()))
             );
-            assert_eq!(event.paused, Some(Barrier::AfterEffect));
-            assert!(event.request && event.effect);
+            assert_eq!(event.paused, Some(at));
+            assert!(event.request);
+            assert_eq!(event.effect, at == Barrier::AfterEffect);
             assert_eq!((event.response_bytes, event.body_bytes), (0, 0));
             return;
         }
@@ -306,7 +312,7 @@ impl Supervisor {
             _ => {
                 assert_eq!(self.remote, Remote::Empty);
                 self.signed(channel, run, Call::Register);
-                if matches!(run, Run::Update | Run::LostUpdate) {
+                if matches!(run, Run::Update | Run::LostUpdate | Run::DelayedUpdate) {
                     self.commit(channel, Fact::Confirm(Call::Register));
                     self.journal.push(Fact::Approved(Call::Update));
                     self.signed(channel, run, Call::Update);
@@ -369,7 +375,10 @@ impl Supervisor {
                 "worker exit at {run:?}"
             );
         });
-        if let Some((exchange, at)) = run.pause() {
+        // A verified update can remain queued even after the worker has been reaped.
+        if let Some((exchange, at)) = run.pause()
+            && at != Barrier::BeforeEffect
+        {
             let id = self.peer.journal().connections;
             self.peer.release(id, at).unwrap();
             peer::check(&self.peer, id, run, exchange, &mut self.remote);
@@ -436,6 +445,33 @@ impl Supervisor {
         assert!(self.journal.contains(&Fact::Absent));
         assert_eq!(self.peer.journal().requests, 6);
         self.remote = Remote::Registered;
+    }
+
+    pub fn assert_queued_update(&self) {
+        let wire = self.peer.journal();
+        assert_eq!((wire.connections, wire.requests, wire.effects), (5, 5, 1));
+        let event = wire.events.last().unwrap();
+        assert_eq!(event.id, 5);
+        assert!(event.request && !event.effect);
+        assert_eq!(event.paused, Some(Barrier::BeforeEffect));
+        assert_eq!((event.response_bytes, event.body_bytes), (0, 0));
+        assert_eq!(self.remote, Remote::Registered);
+        assert!(!self.has_headers(Call::Update.primary()));
+        assert!(!self.eligible(Call::Update.primary()));
+        assert!(!self.eligible(Call::RepeatUpdate.primary()));
+    }
+
+    pub fn accept_queued_update(&mut self) {
+        self.assert_queued_update();
+        assert_eq!(self.utc, self.hold_until);
+        self.peer.release(5, Barrier::BeforeEffect).unwrap();
+        peer::check(
+            &self.peer,
+            5,
+            Run::DelayedUpdate,
+            Call::Update.primary(),
+            &mut self.remote,
+        );
     }
 
     pub fn assert_unconfirmed_update(&self) {

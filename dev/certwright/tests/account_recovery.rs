@@ -192,6 +192,7 @@ enum Run {
     Queued,
     Update,
     LostUpdate,
+    DelayedUpdate,
     Held,
     Miss,
     Lookup,
@@ -217,6 +218,7 @@ impl Run {
         match self {
             Self::Lost => Some((Call::Register.primary(), Barrier::AfterEffect)),
             Self::LostUpdate => Some((Call::Update.primary(), Barrier::AfterEffect)),
+            Self::DelayedUpdate => Some((Call::Update.primary(), Barrier::BeforeEffect)),
             Self::Headers => Some((Call::Register.primary(), Barrier::AfterHead)),
             _ => None,
         }
@@ -348,11 +350,26 @@ fn an_unconfirmed_update_is_reconciled_by_one_explicit_authenticated_read() {
 
 #[test]
 fn losing_the_worker_after_a_contact_change_requires_a_separately_approved_read() {
+    recover_update(Run::LostUpdate);
+}
+
+#[test]
+fn the_peer_can_accept_the_original_contact_change_after_two_blocked_restarts() {
+    recover_update(Run::DelayedUpdate);
+}
+
+fn recover_update(run: Run) {
     for version in VERSIONS {
         let mut host = Supervisor::new(version);
-        host.run(Run::LostUpdate);
-        host.assert_lost_update();
-        host.check_recovery_floor();
+        host.run(run);
+        if run == Run::DelayedUpdate {
+            host.assert_queued_update();
+            host.check_recovery_floor();
+            host.accept_queued_update();
+        } else {
+            host.assert_lost_update();
+            host.check_recovery_floor();
+        }
         host.assert_lost_update();
         host.approve_read();
         host.run(Run::Read);
