@@ -1,0 +1,83 @@
+# Isolated DNS-01 issuance
+
+This opt-in test uses [Pebble v2.10.3](https://github.com/letsencrypt/pebble/tree/v2.10.3), the
+public client with `https` and fresh synthetic identities. It needs no public account, DNS provider,
+resolver configuration or network route. The runner accepts a local Unix Docker socket, immutable
+image IDs and preloaded dependencies. It cannot select another ACME service.
+
+## Local inputs
+
+Use Python 3.12 or later, Git, OpenSSL 3 with a working `/dev/stdin`, a local Docker Engine
+supporting platform-specific image inspection and about 10 GiB of container memory. The tested host
+ran Linux/amd64 clients under emulation with native Linux/arm64 peers. Check local image
+availability before running. The driver never pulls an image.
+
+| Input                                 | Tested identity                                                                                                   |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Pebble                                | `ghcr.io/letsencrypt/pebble@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef`              |
+| DNS peer                              | `ghcr.io/letsencrypt/pebble-challtestsrv@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c` |
+| Source for both peers                 | `5caaab384f267491d407b1ecaf2286cb69078fc4`                                                                        |
+| Client base for a mounted tool bundle | `debian:12-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e`                          |
+
+Prepare one of the following offline build environments.
+
+- Supply the exact local image ID of a trusted Linux/amd64 client with Bash, coreutils, cmp, tar,
+  gzip, the selected Rust and Cargo, a C/C++ toolchain, CMake, Make and Perl. Install the tools on
+  the [host script](host.sh) search path for uid 65534. No interactive rustup installation, writable
+  home or credentials are inherited.
+- With the pinned Debian base, supply a trusted gzip tar archive and its independently verified
+  SHA-256. It expands under `/work` with relocatable toolchains under `tools/<version>/bin` and
+  build tools under `tools/bin`. The [host script](host.sh) also accepts the Debian tool paths under
+  `tools/cc/`. The archive is local provisioning material and stays out of Git.
+
+Run from [dev](../../Cargo.toml). The first command uses your own preloaded client. The second runs
+both compilers in fresh environments with the bundle.
+
+```sh
+python3 -I -B scripts/pebble/run.py --rust 1.100.1 --client-image "$LOCAL_IMAGE_ID"
+python3 -I -B scripts/pebble/run.py --tools "$TOOL_ARCHIVE" --tools-sha256 "$EXPECTED_SHA256"
+```
+
+Choose a local commit with `--revision`. The default is `HEAD`. Run that commit's driver. Supply
+`--socket` for a different local socket or repeat `--registry` for additional local Cargo registry
+directories containing `cache/` and `index/`. Without this option the driver uses
+`~/.cargo/registry`. Populate it with the complete [workspace lockfile](../../Cargo.lock) before
+disconnecting. [Input preparation](inputs.py) checks the source against Git blobs and verifies the
+public package archives and sparse entries against the lock. Cargo runs frozen. The temporary test
+copy uses the same workspace manifests, lints and dev-dependencies.
+
+## What must pass
+
+Each client starts with an empty resolver file, only loopback, no default route and no published
+ports. The [driver](run.py) starts a DNS-only fixture and three strict servers inside that same
+network namespace. The [fixture client](fixture.rs) pins the test HTTPS root and reads the issuing
+root from the separate
+[management listener](https://github.com/letsencrypt/pebble/blob/v2.10.3/README.md#management-interface).
+The normal system trust store is unchanged.
+
+- [Ordinary and combined](main.rs) orders use the default profile. A wildcard-only order requires
+  EAB and selects the short-lived profile. Two more orders reuse one valid authorization and use
+  distinct leaf keys. The [local settings](../../../docs/vectors/pebble.json) disable random nonce
+  rejection.
+  [Validation delay](https://github.com/letsencrypt/pebble/blob/v2.10.3/README.md#testing-at-full-speed)
+  is disabled. Validation stays enabled.
+- [TXT publication](dns.rs) checks the complete answer over UDP before approval. The apex and
+  wildcard coexist at one owner. Count new issuer lookups in the
+  [request history](https://github.com/letsencrypt/pebble/blob/v2.10.3/cmd/pebble-challtestsrv/README.md#request-history)
+  with no intervening client queries. Verify removal after all siblings finish. In a separate
+  negative case replace the checked answer before acknowledgment and require an invalid
+  authorization and order with no CSR submission.
+- [Wire checks](wire.rs) compare the actual request envelope, target and payload with independent
+  expectations. Reconcile handoffs and settled attempts by purpose. Explicit caller polls can vary
+  in number. The fixture's parameterized Content-Type must fail the strict ordinary profile before a
+  separate [fixture-only read](../../../docs/design/08-certificates.md#81-primary-candidate)
+  succeeds.
+- [OpenSSL checks](proof.py) independently verify five CSR signatures, leaf public keys, exact SAN
+  sets, ordered DER bytes, TLS server purpose, validity and chains against the appropriate
+  management roots. Approval of a local fixture does not establish public trust or application
+  policy.
+
+The driver prints aggregate counters, keeps generated keys out of Git and removes its containers on
+normal completion and handled failures. A machine or daemon crash can interrupt cleanup. Identify
+these temporary containers by the `certwright.fixture` label before any manual cleanup. No test
+root, DNS record or key should be installed on the host.
