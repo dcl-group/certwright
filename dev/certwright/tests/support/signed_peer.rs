@@ -584,6 +584,17 @@ fn check_journal(peer: MockServer, version: TlsVersion, mode: Mode, log: &Log) {
     );
 }
 
+fn verify_connections(journal: &certwright_mock::Journal, version: TlsVersion, count: usize) {
+    assert_eq!(journal.connections, count);
+    assert_eq!(journal.requests, count);
+    assert_eq!(journal.exhausted, 0);
+    assert_eq!(journal.events.len(), count);
+    for event in &journal.events {
+        assert_eq!(event.tls, Some(version));
+        assert!(event.request && event.sni_present && event.resumed == Some(false));
+    }
+}
+
 fn verify_operations(
     peer: MockServer,
     version: TlsVersion,
@@ -595,9 +606,7 @@ fn verify_operations(
 ) {
     peer.wait_done(count, WAIT).unwrap();
     let journal = peer.shutdown().unwrap();
-    assert_eq!(journal.connections, count);
-    assert_eq!(journal.requests, count);
-    assert_eq!(journal.exhausted, 0);
+    verify_connections(&journal, version, count);
     assert_eq!(journal.effects, effects.len());
     assert_eq!(log.count(Mark::Allocate), count);
     assert_eq!(log.count(Mark::Admit), count);
@@ -605,8 +614,6 @@ fn verify_operations(
     assert_eq!(log.count(Mark::Settle), count);
     assert_eq!(log.count(Mark::Reject), rejections);
     for event in journal.events {
-        assert_eq!(event.tls, Some(version));
-        assert!(event.request && event.sni_present && event.resumed == Some(false));
         let last = event.id == count;
         assert_eq!(event.effect, effects.contains(&event.id));
         if last && interrupted_reply {
@@ -704,8 +711,8 @@ async fn nonce_limit(version: TlsVersion, size: usize, chunked: bool) {
     assert_eq!(log.count(Mark::Close), 1);
     peer.wait_done(3, WAIT).unwrap();
     let seen = peer.shutdown().unwrap();
-    assert_eq!((seen.connections, seen.requests, seen.effects), (3, 3, 0));
-    assert_eq!(seen.exhausted, 0);
+    verify_connections(&seen, version, 3);
+    assert_eq!(seen.effects, 0);
 }
 
 #[test]
@@ -895,10 +902,8 @@ async fn empty_path(version: TlsVersion, suffix: &str, acknowledge: bool) {
         assert_eq!(log.count(marker), 3);
     }
     let closed = peer.shutdown().unwrap();
-    assert_eq!(
-        (closed.requests, closed.connections, closed.effects),
-        (3, 3, 1)
-    );
+    verify_connections(&closed, version, 3);
+    assert_eq!(closed.effects, 1);
 }
 
 #[test]

@@ -74,9 +74,14 @@ impl Fixture<'_> {
                 .unwrap()
         };
         reject(self.peer, "Bw", "CA", post);
-        let location = format!("Location: {}\r\n", self.kid());
+        // Leave an unused JWK nonce in the pool. The following KID read still needs HEAD.
+        let location = format!("Location: {}\r\nReplay-Nonce: Cw\r\n", self.kid());
         self.peer
-            .enqueue(post("CA", &success(&location, REGISTERED), REGISTERED))
+            .enqueue(
+                post("CA", &success(&location, REGISTERED), REGISTERED)
+                    .issue_nonce("Cw")
+                    .unwrap(),
+            )
             .unwrap();
 
         let tag = CorrelationToken::new("durable-lookup").unwrap();
