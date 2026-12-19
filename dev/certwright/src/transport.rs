@@ -201,8 +201,11 @@ impl Dispatched<'_> {
     /// # Errors
     ///
     /// Stop immediately on cancellation, deadline expiry, a mismatched clock domain or a
-    /// superseded directory binding. Registration and its nonce children require the same
-    /// published observation, including metadata. Other requests can use an unchanged map.
+    /// superseded directory binding. Registration, explicitly profiled order creation,
+    /// [local Pebble downloads](crate::Formats::LocalPebble) and their nonce children
+    /// require the original published observation, including metadata. An identical
+    /// endpoint map in a new publication still withdraws that authority. Other operations
+    /// can use an unchanged map if their remaining prerequisites hold.
     pub fn check(&self) -> AdapterResult<()> {
         self.check_endpoints()
             .map_err(|_| AdapterError::PolicyDenied)?;

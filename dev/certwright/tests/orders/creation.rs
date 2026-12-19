@@ -416,3 +416,6 @@ fn conflict_on_the_first_reconciliation_read_revokes_the_provisional_location() 
         assert_eq!(before, p.identities());
     });
 }
+
+#[path = "creation/refresh.rs"]
+mod refresh;
