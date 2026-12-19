@@ -63,9 +63,11 @@ use protocol::{
 mod delay;
 mod framing;
 mod links;
+mod references;
 pub use delay::retry;
 pub use framing::framing;
 pub use links::link;
+pub use references::url;
 
 #[global_allocator]
 static HEAP: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
@@ -271,39 +273,6 @@ fn sample(status: u16, fields: &[Field<'_>], data: &[u8]) -> Sample {
         #[cfg(test)]
         total_bytes,
     }
-}
-
-/// Check exact URL spellings, independent length bounds and reference resolution.
-///
-/// # Panics
-///
-/// Reports a fuzz failure if target spelling or size changes unexpectedly.
-pub fn url(input: &[u8]) {
-    let Ok(s) = str::from_utf8(input) else { return };
-    let limits = limits();
-    let base = Target::parse("https://Ca.Example:0443/d/e//f?x=%2F&x=%2f", &limits).unwrap();
-    let start = allocated();
-    if let Ok(directory) = DirectoryUrl::new(s, &limits) {
-        assert!(s.len() <= 512);
-        assert_eq!(directory.as_str(), s);
-    }
-    if let Ok(target) = Target::parse(s, &limits) {
-        assert_eq!(target.as_str(), s);
-        assert_eq!(base.resolve(s, &limits).unwrap(), target);
-    }
-    if let Ok(t) = base.resolve(s, &limits) {
-        assert_eq!(Target::parse(t.as_str(), &limits).unwrap(), t);
-        assert!(t.as_str().len() <= 8192);
-        assert!(t.origin_form().starts_with('/'));
-        assert!(t.as_str().is_ascii());
-        assert!(!t.as_str().contains(['#', '\\', '\0']));
-        assert!(!t.authority().is_empty() && !t.authority().contains('@'));
-        assert_ne!(t.port(), 0);
-        if let Some((_, query)) = s.split_once('?') {
-            assert_eq!(t.origin_form().split_once('?').unwrap().1, query);
-        }
-    }
-    assert!(allocated().checked_sub(start).unwrap() <= PARSE);
 }
 
 /// Feed the same bytes to the directory and problem paths, including malformed UTF-8.

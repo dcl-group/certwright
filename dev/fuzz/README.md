@@ -33,7 +33,10 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 
 ## What the inputs mean
 
-- `url` checks exact spelling, reference resolution and parse/resolve agreement.
+- [`url`](src/references.rs) checks exact spelling, reference resolution, route authorization and
+  lowered limits. A separate RFC 3986 comparison covers dot-segment-free paths, including empty
+  queries and network-path references. It also requires acceptance for a known-valid subset. The
+  [workspace comparison](../certwright/tests/support/uri_reference.rs) exercises dot segments.
 - `json` gives the same bytes to the directory and error paths through a single-use client.
 - [`link`](src/links.rs) supplies NUL-delimited Link occurrences. Empty input omits the field. The
   public directory GET and a separate resource inspection use the same effective URL. In the
