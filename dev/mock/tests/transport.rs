@@ -357,6 +357,7 @@ fn exact_wire_expectations_are_single_use_and_redacted() -> TestResult {
     let script = || -> Result<Step, MockError> {
         Step::new("POST", "LocalHost:443", &target, OK, marker.as_bytes())?
             .expect_header("user-agent", b"agent/1")?
+            .expect_no_header("X-Private")?
             .expect_body(marker.as_bytes())?
             .effect()
             .purpose(17)
@@ -370,6 +371,8 @@ fn exact_wire_expectations_are_single_use_and_redacted() -> TestResult {
         request.replace("x=%2f&", ""),
         request.replace("agent/1", "agent/2"),
         request.replace("agent/1", "agent/1\r\nUser-Agent: agent/1"),
+        request.replace("agent/1", "agent/1\r\nx-PRIVATE:"),
+        request.replace("agent/1", "agent/1\r\nX-Private: value"),
         request.replace("\r\n\r\nH", "\r\n\r\nh"),
     ] {
         let id = peer.enqueue(script()?)?;
@@ -396,11 +399,18 @@ fn exact_wire_expectations_are_single_use_and_redacted() -> TestResult {
     );
     let error = Step::new("GET", marker, marker, b"", b"").unwrap_err();
     let journal = peer.shutdown()?;
-    assert_eq!((journal.requests, journal.effects), (9, 1));
+    assert_eq!((journal.requests, journal.effects), (11, 1));
     assert_eq!(journal.body_bytes, marker.len());
     assert!(error.source().is_none());
     let output = format!("{formatted} {event:?} {journal:?} {error} {error:?}");
-    for hidden in [marker, "LocalHost", "%2f", "agent/1", "Content-Length"] {
+    for hidden in [
+        marker,
+        "LocalHost",
+        "%2f",
+        "agent/1",
+        "Content-Length",
+        "X-Private",
+    ] {
         assert!(!output.contains(hidden));
     }
     Ok(())

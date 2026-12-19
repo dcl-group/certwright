@@ -77,7 +77,7 @@ pub struct Step {
     method: Bytes,
     host: Bytes,
     target: Bytes,
-    headers: Vec<(Bytes, Bytes)>,
+    headers: Vec<(Bytes, Option<Bytes>)>,
     sni: Option<Bytes>,
     pub(super) body: Option<Bytes>,
     pub(super) signed: Option<Signed>,
@@ -192,7 +192,22 @@ impl Step {
     ///
     /// Rejects invalid or repeated names, Host (already checked), more than
     /// 16 fields, names or values over 8 KiB, and allocation failures.
-    pub fn expect_header(mut self, name: &str, value: &[u8]) -> Result<Self, MockError> {
+    pub fn expect_header(self, name: &str, value: &[u8]) -> Result<Self, MockError> {
+        self.field(name, Some(value))
+    }
+
+    /// Require a field to be absent, even with an empty value (RFC 9110 §§5.1 and 5.5).
+    /// Use this on an unsigned renewal GET to check that no credentials were sent.
+    ///
+    /// # Errors
+    ///
+    /// Applies the same name and shared count limits as [`Self::expect_header`].
+    /// A name already selected for either expectation cannot be used twice.
+    pub fn expect_no_header(self, name: &str) -> Result<Self, MockError> {
+        self.field(name, None)
+    }
+
+    fn field(mut self, name: &str, value: Option<&[u8]>) -> Result<Self, MockError> {
         if self.headers.len() >= MAX_EXPECTATIONS || name.len() > MAX_FIELD {
             return Err(MockError::Limit);
         }
@@ -206,8 +221,10 @@ impl Step {
             return Err(MockError::Invalid);
         }
         self.headers.try_reserve(1).map_err(|_| MockError::Limit)?;
-        self.headers
-            .push((copy(name.as_bytes(), MAX_FIELD)?, copy(value, MAX_FIELD)?));
+        self.headers.push((
+            copy(name.as_bytes(), MAX_FIELD)?,
+            value.map(|v| copy(v, MAX_FIELD)).transpose()?,
+        ));
         Ok(self)
     }
 
@@ -511,7 +528,8 @@ impl Step {
                     .iter()
                     .filter(|h| name.eq_ignore_ascii_case(h.name.as_bytes()))
                     .map(|h| h.value);
-                values.next() == Some(expected.as_slice()) && values.next().is_none()
+                values.next() == expected.as_ref().map(|value| value.as_slice())
+                    && values.next().is_none()
             })
     }
 
@@ -521,7 +539,11 @@ impl Step {
             .chain(self.body.iter())
             .chain(self.sni.iter())
             .chain(self.issue.iter())
-            .chain(self.headers.iter().flat_map(|(name, value)| [name, value]))
+            .chain(
+                self.headers
+                    .iter()
+                    .flat_map(|(name, value)| std::iter::once(name).chain(value.iter())),
+            )
             .try_fold(
                 self.signed.as_ref().map_or(Ok(0), Signed::cost)?,
                 |n, bytes| n.checked_add(bytes.len()).ok_or(MockError::Limit),

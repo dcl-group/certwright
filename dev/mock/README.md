@@ -28,6 +28,11 @@ Drive it on a separate thread or in a child process. The synchronous controller 
 the eight announced bytes and drop TLS abruptly. Check the client retained its hold, then compare
 its attempt count with `peer.shutdown()?.requests`. A server write does not prove a client read.
 
+Use `expect_header` for exactly one occurrence with a specified value. Use `expect_no_header` to
+reject any occurrence, including an empty field. Both share the 16-name limit. For example, an
+unauthenticated renewal check can require an empty body and the absence of `Authorization`, `Cookie`
+and `Replay-Nonce` under [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1).
+
 ## Checking signed requests
 
 Use the signed step builders for a script that must check an ACME request before recording its

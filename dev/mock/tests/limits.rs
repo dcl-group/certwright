@@ -42,6 +42,28 @@ fn invalid_controls_and_unreachable_cuts_are_refused() -> Result<(), MockError> 
     assert!(step()?.status(99).is_err());
     assert!(step()?.status(600).is_err());
     assert!(step()?.expect_header("HOST", b"a").is_err());
+    assert!(step()?.expect_no_header("Host").is_err());
+    assert!(step()?.expect_no_header("a b").is_err());
+    assert!(
+        step()?
+            .expect_no_header("Y")?
+            .expect_header("y", b"")
+            .is_err()
+    );
+    assert!(
+        step()?
+            .expect_header("X", b"")?
+            .expect_no_header("x")
+            .is_err()
+    );
+    let mut fields = step()?.expect_header("expected", b"")?;
+    for field in 0..15 {
+        fields = fields.expect_no_header(&format!("omit-{field}"))?;
+    }
+    assert_eq!(
+        fields.expect_no_header("more").unwrap_err(),
+        MockError::Limit
+    );
     assert!(step()?.expect_header("Bad Name", b"a").is_err());
     assert!(
         step()?

@@ -291,3 +291,5 @@
 - Exercised local ordinary, wildcard and combined issuance under Pebble v2.10.3 with isolated DNS, a
   rejected TXT answer and independent OpenSSL checks. Require an explicit loopback-only read policy
   for the fixture's extra charset. Keep the ordinary media check strict.
+- Added an absence check for HTTP request fields in the independent mock. An empty field still
+  counts as present. Positive and negative expectations share one bounded inventory.
