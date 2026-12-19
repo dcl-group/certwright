@@ -102,6 +102,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 _ => None,
             },
             registration: matches!(r.access, Access::Register { .. }),
+            nonce_for_registration: false,
             leaf: None,
         }
     }

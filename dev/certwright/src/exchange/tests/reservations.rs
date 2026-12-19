@@ -296,6 +296,8 @@ fn retained_snapshots_cannot_restore_an_old_or_foreign_endpoint_map() {
     ));
     let same = f.client.install_fixture(super::ENDPOINTS).unwrap();
     assert!(f.client.current_for(&original).is_ok());
+    assert!(original.guard(false).live() && same.guard(false).live());
+    assert!(!original.guard(true).live() && same.guard(true).live());
     let changed = f
         .client
         .install_fixture(
@@ -305,22 +307,47 @@ fn retained_snapshots_cannot_restore_an_old_or_foreign_endpoint_map() {
     }"#,
         )
         .unwrap();
-    assert!(!original.live() && !same.live() && changed.live());
+    assert!(
+        !original.guard(false).live() && !same.guard(false).live() && changed.guard(false).live()
+    );
     let back = f.client.install_fixture(super::ENDPOINTS).unwrap();
-    assert!(!changed.live() && back.live());
+    assert!(!changed.guard(false).live() && back.guard(false).live());
     assert!(matches!(
         f.client.current_for(&original),
         Err(FailureKind::BindingMismatch)
     ));
     assert_eq!(back.endpoint_revision(), 3);
     drop(f);
-    assert!(!back.live());
-    assert!(foreign.live());
+    assert!(!back.guard(false).live() && !back.guard(true).live());
+    assert!(foreign.guard(false).live() && foreign.guard(true).live());
 }
 
 #[test]
 fn refresh_during_dispatch_preserves_any_debit_and_prevents_handoff() {
     // Design sections 4.1 and 6.1. Invalidate the selected map on either side of the debit.
+    assert_registration_stops_on_refresh(
+        br#"{
+            "newNonce":"https://ca.example/changed","newAccount":"https://ca.example/account",
+            "newOrder":"https://ca.example/order"
+        }"#,
+    );
+}
+
+#[test]
+fn registration_observation_changes_during_dispatch_revoke_handoff() {
+    // Design §6.3. Changing terms or EAB policy does not move an executable endpoint.
+    assert_registration_stops_on_refresh(
+        br#"{
+            "newNonce":"https://ca.example/nonce","newAccount":"https://ca.example/account",
+            "newOrder":"https://ca.example/order",
+            "meta":{"externalAccountRequired":true,"termsOfService":"https://ca.example/terms"}
+        }"#,
+    );
+    // The local registration rule pins even an identical observation to close an ABA window.
+    assert_registration_stops_on_refresh(super::ENDPOINTS);
+}
+
+fn assert_registration_stops_on_refresh(next: &[u8]) {
     for cut in [
         Event::Before(Transaction::Dispatch),
         Event::Committed(Transaction::Dispatch),
@@ -349,14 +376,7 @@ fn refresh_during_dispatch_preserves_any_debit_and_prevents_handoff() {
         {
             let mut work = std::pin::pin!(registration.run(&mut attempt, OPAQUE, |_| Ok(())));
             assert!(super::poll(work.as_mut()).is_pending());
-            f.client
-                .install_fixture(
-                    br#"{
-                "newNonce":"https://ca.example/changed","newAccount":"https://ca.example/account",
-                "newOrder":"https://ca.example/order"
-            }"#,
-                )
-                .unwrap();
+            f.client.install_fixture(next).unwrap();
             f.control.release();
             assert_eq!(drive(work), Err(FailureKind::BindingMismatch));
         }

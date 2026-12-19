@@ -9,9 +9,9 @@ use std::{
 
 use crate::{
     AccountClaim, AdapterError, AdapterResult, AttemptId, AttemptSummary, CancelSignal, Clock,
-    CorrelationToken, Deadline, DeadlineError, Deferral, DirectorySnapshot, ExclusionWitness,
-    FailureKind, JournalId, Method, OperationContext, OperationId, PinBinding, PinIntent, Purpose,
-    Receipt, Rejection, Scope, Target, clock::Time,
+    CorrelationToken, Deadline, DeadlineError, Deferral, ExclusionWitness, FailureKind, JournalId,
+    Method, OperationContext, OperationId, PinBinding, PinIntent, Purpose, Receipt, Rejection,
+    Scope, Target, client::DirectoryGuard, clock::Time,
 };
 
 // Never format a callback's target, correlation token, identity or scheduling policy.
@@ -235,7 +235,7 @@ pub struct Plan {
     pub(super) journal: JournalId,
     pub(super) attempt: AttemptId,
     pub(super) origin: AttemptOrigin,
-    pub(super) directory: Option<DirectorySnapshot>,
+    pub(super) directory: Option<DirectoryGuard>,
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_url: Option<Target>,
     pub(super) binding: Option<PinBinding>,
@@ -280,9 +280,7 @@ impl Plan {
     /// Executable endpoint revision used to select this target, absent for discovery.
     #[must_use]
     pub fn endpoint_revision(&self) -> Option<u64> {
-        self.directory
-            .as_ref()
-            .map(DirectorySnapshot::endpoint_revision)
+        self.directory.as_ref().map(|guard| guard.revision)
     }
 
     /// Owner of the account key for a signed request. Protect the record from disclosure.
@@ -609,7 +607,7 @@ impl Dispatch {
 /// }
 /// ```
 pub struct DispatchReceipt {
-    directory: Option<DirectorySnapshot>,
+    directory: Option<DirectoryGuard>,
     pub(super) key: Weak<()>,
     body_limit: usize,
 }
@@ -618,7 +616,7 @@ redacted!(DispatchReceipt);
 
 impl DispatchReceipt {
     pub(crate) fn check_endpoints(&self) -> Result<(), FailureKind> {
-        if self.directory.as_ref().is_none_or(DirectorySnapshot::live) {
+        if self.directory.as_ref().is_none_or(DirectoryGuard::live) {
             Ok(())
         } else {
             Err(FailureKind::BindingMismatch)

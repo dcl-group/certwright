@@ -274,7 +274,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         {
             state.endpoints = Arc::new(());
         }
+        // Metadata can change on an otherwise identical refresh. Protect the exact
+        // observation separately so a stale registration cannot survive that refresh.
+        state.observation = Arc::new(());
         let snapshot = DirectorySnapshot(Arc::new(Snapshot {
+            observation: Arc::downgrade(&state.observation),
             endpoints: Arc::downgrade(&state.endpoints),
             scope: self.scope().clone(),
             revision,
@@ -308,6 +312,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
 
 #[derive(Default)]
 struct Publication {
+    observation: Arc<()>,
     endpoints: Arc<()>,
     issued: u64,
     published: u64,
@@ -315,11 +320,26 @@ struct Publication {
 }
 
 struct Snapshot {
+    observation: Weak<()>,
     endpoints: Weak<()>,
     scope: Scope,
     revision: u64,
     observed_at: SystemTime,
     data: DirectoryData,
+}
+
+// A dispatch only needs the selected revision and the publication's liveness marker.
+// Keeping either the plan or the original snapshot cannot prolong this authority.
+#[derive(Clone)]
+pub(crate) struct DirectoryGuard {
+    pub(crate) revision: u64,
+    current: Weak<()>,
+}
+
+impl DirectoryGuard {
+    pub(crate) fn live(&self) -> bool {
+        self.current.strong_count() != 0
+    }
 }
 
 /// An immutable, validated directory observation. Refreshing leaves earlier values intact.
@@ -331,8 +351,15 @@ impl DirectorySnapshot {
         Arc::ptr_eq(&self.0, &other.0)
     }
 
-    pub(crate) fn live(&self) -> bool {
-        self.0.endpoints.strong_count() != 0
+    pub(crate) fn guard(&self, require_metadata: bool) -> DirectoryGuard {
+        DirectoryGuard {
+            revision: self.endpoint_revision(),
+            current: if require_metadata {
+                self.0.observation.clone()
+            } else {
+                self.0.endpoints.clone()
+            },
+        }
     }
 
     /// Provider configuration under which this observation was obtained.

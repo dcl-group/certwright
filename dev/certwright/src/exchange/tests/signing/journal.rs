@@ -70,19 +70,22 @@ impl Observer for Journal {
         )
     }
 
-    fn dispatch(
-        &self,
-        request: DispatchRequest<'_>,
-    ) -> impl Future<Output = AdapterResult<Dispatch>> + Send {
+    async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
+        let purpose = request.plan().purpose();
+        if self.0.pause_dispatch == Some((purpose, super::StopAt::BeforeRecord)) {
+            self.0.control.wait_for_release().await;
+        }
         let binding = request.plan().binding();
         assert_eq!(binding, request.witness().map(ExclusionWitness::binding));
         let grant = request.plan().body_limit();
         let decision = request.record(grant);
         if matches!(decision, Dispatch::Recorded(_)) {
-            ready(self.0.note(Mark::Debit).map(|()| decision))
-        } else {
-            ready(Ok(decision))
+            self.0.note(Mark::Debit)?;
+            if self.0.pause_dispatch == Some((purpose, super::StopAt::AfterRecord)) {
+                self.0.control.wait_for_release().await;
+            }
         }
+        Ok(decision)
     }
 
     fn close_unsent(

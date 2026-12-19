@@ -152,9 +152,16 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         conditions: Conditions,
     ) -> Result<Self, FailureKind> {
         client.time.check(&op.deadline, op.cancellation)?;
-        if let Some(selected) = &conditions.directory {
-            client.current_for(selected)?;
-        }
+        let directory = if let Some(selected) = &conditions.directory {
+            let current = client.current_for(selected)?;
+            let strict = conditions.registration || conditions.nonce_for_registration;
+            if strict && !current.same_observation(selected) {
+                return Err(FailureKind::BindingMismatch);
+            }
+            Some(selected.guard(strict))
+        } else {
+            None
+        };
         let pin = conditions.intent(op, spec)?;
         let journal = client.observer.namespace();
         if conditions
@@ -205,7 +212,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             attempt: allocation.attempt,
             binding,
             origin: conditions.origin,
-            directory: conditions.directory,
+            directory,
             claim: conditions.claim,
             account_url: conditions.account_url,
             operation: op.operation,

@@ -56,6 +56,12 @@ enum Mark {
     Close,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum StopAt {
+    BeforeRecord,
+    AfterRecord,
+}
+
 #[derive(Default)]
 struct Log {
     marks: Mutex<Vec<Mark>>,
@@ -68,6 +74,7 @@ struct Log {
     control: Arc<Control>,
     public: AtomicUsize,
     pause_after: Option<Mark>,
+    pause_dispatch: Option<(Purpose, StopAt)>,
     disk: Option<recovery::Disk>,
 }
 

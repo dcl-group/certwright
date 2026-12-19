@@ -176,8 +176,17 @@ claim, registration target and exact payload, including any nested EAB. Follow t
 credential eligibility before retrying. A conflict or changed prerequisite stops the retry.
 
 The private registration path conservatively requires the same published directory observation
-through signing. A newer observation, even with unchanged executable endpoints, requires the caller
-to recheck registration inputs. This leaves an unchanged nonce partition intact. No automatic
+through dispatch and transport checks. Each successful publication invalidates a separate marker for
+that observation. The signed parent and any unsigned nonce child carry its weak reference. A newer
+observation, even with unchanged executable endpoints, requires the caller to recheck registration
+inputs. Before a debit, reject stale authority and fence the attempt. After a debit but before
+handoff, settle with no handoff and retain the charge. Once transport starts, a local stop cannot
+establish that the request was unsent.
+
+Using only the endpoint revision here would miss updates to terms or EAB policy. Flushing every
+nonce and blocking ordinary lookup on every refresh would discard valid same-map state. A separate
+marker leaves an unchanged nonce partition intact. This check is local to the client. The caller
+must still enforce consent and generation in the shared dispatch transaction. No automatic
 acceptance, discovery or fallback follows a failed check.
 
 ### Lost registration

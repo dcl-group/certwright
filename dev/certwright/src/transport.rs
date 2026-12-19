@@ -192,7 +192,9 @@ impl Dispatched<'_> {
     ///
     /// # Errors
     ///
-    /// Stop immediately on cancellation, deadline expiry or a mismatched domain.
+    /// Stop immediately on cancellation, deadline expiry, a mismatched clock domain or a
+    /// superseded directory binding. Registration and its nonce children require the same
+    /// published observation, including metadata. Other requests can use an unchanged map.
     pub fn check(&self) -> AdapterResult<()> {
         self.check_endpoints()
             .map_err(|_| AdapterError::PolicyDenied)?;

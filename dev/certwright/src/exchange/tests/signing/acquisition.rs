@@ -70,3 +70,75 @@ fn exact_and_excess_get_errors_never_supply_a_replacement_or_refill_the_pool() {
         assert_eq!(h.log.count(Mark::Sign), 1);
     }
 }
+
+// Design sections 6.3 and 4.1. A registration authorizes its unsigned child independently.
+// Neither may transfer its request after the accepted registration metadata changes.
+#[test]
+fn the_observation_guard_reaches_a_registration_and_its_own_nonce_child() {
+    use super::{StopAt, registration};
+    use crate::{Purpose, ReleaseKind};
+    use std::pin::pin;
+
+    for purpose in [Purpose::NewNonce, Purpose::NewAccount] {
+        for cut in [StopAt::BeforeRecord, StopAt::AfterRecord] {
+            let post = purpose == Purpose::NewAccount;
+            let h = setup(
+                Log {
+                    pause_dispatch: Some((purpose, cut)),
+                    ..Log::default()
+                },
+                if post {
+                    vec![Reply::head(200, Some("AA"))]
+                } else {
+                    Vec::new()
+                },
+            );
+            let mut work = pin!(h.submit(
+                1,
+                3,
+                Access::Register {
+                    external: None,
+                    encode: &registration,
+                }
+            ));
+            assert!(super::super::poll(work.as_mut()).is_pending());
+            let replacement = h
+                .client
+                .install_fixture(
+                    br#"{
+                "newNonce":"https://ca.example/nonce","newAccount":"https://ca.example/account",
+                "newOrder":"https://ca.example/order","meta":{"externalAccountRequired":true}
+            }"#,
+                )
+                .unwrap();
+            assert_eq!(
+                h.directory.endpoint_revision(),
+                replacement.endpoint_revision()
+            );
+            h.log.control.release();
+            let failure = drive(work).unwrap_err();
+            assert_eq!(
+                (failure.kind, failure.effect),
+                (FailureKind::BindingMismatch, Certainty::Unsent)
+            );
+            let debited = cut == StopAt::AfterRecord;
+            let count = usize::from(post) + usize::from(debited);
+            assert_eq!(h.log.count(Mark::Debit), count);
+            assert_eq!(h.log.count(Mark::Settle), count);
+            assert_eq!(h.log.count(Mark::Head), usize::from(post));
+            assert_eq!(h.log.count(Mark::Sign), usize::from(post));
+            assert_eq!(h.log.count(Mark::Write), 0);
+            let [parent, child] = failure.evidence.attempts.as_slice() else {
+                panic!("expected parent and nonce child")
+            };
+            assert!(child.pin.is_none());
+            assert_eq!(child.parent, Some(parent.id));
+            let kind = if post && debited {
+                ReleaseKind::Settled
+            } else {
+                ReleaseKind::Fenced
+            };
+            assert_eq!(parent.pin.as_ref().unwrap().released, Some(kind));
+        }
+    }
+}

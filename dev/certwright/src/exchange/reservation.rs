@@ -14,6 +14,8 @@ pub(super) struct Conditions {
     pub(super) claim: Option<AccountClaim>,
     pub(super) account_url: Option<Target>,
     pub(super) registration: bool,
+    // A nonce child can depend on current metadata without inheriting a pin.
+    pub(super) nonce_for_registration: bool,
     pub(super) leaf: Option<Leaf>,
 }
 

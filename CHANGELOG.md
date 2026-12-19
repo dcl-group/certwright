@@ -142,3 +142,5 @@
   all three ML-DSA parameter sets and ordinary and wildcard DNS sets.
 - Checked feature wiring, direct dependencies and package contents in the workspace, extracted
   crates and offline consumers. Added a full verification run after fresh MSRV resolution.
+- Bound registration and its nonce children to the exact directory observation through dispatch and
+  transport checks. Metadata refreshes preserve the endpoint-based cache for ordinary lookup.
