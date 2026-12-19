@@ -49,6 +49,12 @@ clear another attempt's ownership.
 | Success or independently confirmed processing, valid or invalid | Block further submissions. Commit the authoritative result or reconcile if the snapshot was lost.                                                                          |
 | Uncertain outcome                                               | Keep the fence. Reconcile by admitted reads. Only evidence ruling out delayed effects permits a new decision on the identical CSR.                                         |
 
+Compare both published orders and `IssuanceEvidence::superseded_order()` during settlement. Apply
+any independently proven processing or terminal restriction to the original creation even when
+callbacks arrive out of order. An older publication or refusal cannot clear this restriction. Keep
+the attempt, its exact fields and receipt time separate from the current revision. Preserve positive
+bindings first learned from a concurrent response for comparison on the next read.
+
 Keep a closed-attempt history and invalidate stale permits atomically. If the role registry uses a
 separate store, leave the order blocked during any uncertain release or retry handoff. Recover the
 owner by its full journal and attempt identity before opening another admission. Missing or
@@ -431,7 +437,10 @@ in separate bounded sets across restarts. Protect these digests like URLs. Keep 
 separately. A repeated page is a cycle. Record each new page and distinct listed candidate once,
 reducing the corresponding remaining count in the same commit. A candidate repeated on a later page
 costs no additional candidate slot. Inspecting it uses the search's HTTP budget. Charge each actual
-exchange. An unresolved candidate read must resume against its original attempt record.
+exchange. An unresolved candidate read must resume against its original attempt record. On a settled
+HTTP error that establishes the applicable holds, release only the matching page or candidate
+marker. Keep its debit and cursor unchanged. After the hold expires an independently admitted read
+may try again. An incomplete success or an unresolved hold still requires recovery.
 
 Each listed URL yields a read-only candidate bound to the listing and original account. Use
 `inspect_order` to request one candidate read and return evidence without a mutable order handle,

@@ -18,6 +18,7 @@ pub struct IssuanceEvidence {
     pub(crate) conflict: Option<BindingConflict>,
     pub(crate) creation: Option<ObservationId>,
     pub(crate) order: Option<Arc<OrderObservation>>,
+    superseded: Option<Arc<super::OrderDetails>>,
     pub(crate) authorization: Option<Arc<crate::AuthorizationObservation>>,
     pub(crate) challenge: Option<Arc<crate::ChallengeObservation>>,
     pub(crate) primary: Option<crate::Primary>,
@@ -69,6 +70,16 @@ impl IssuanceEvidence {
     #[must_use]
     pub const fn creation(&self) -> Option<ObservationId> {
         self.creation
+    }
+
+    /// Complete checked fields that lost the race to publish an order revision.
+    ///
+    /// Commit these facts with the attempt, without installing a new snapshot. A
+    /// processing or terminal result still blocks submission (design §§7.2 and 10.1).
+    /// A delayed response never supplies a live certificate or validation permission.
+    #[must_use]
+    pub fn superseded_order(&self) -> Option<&super::OrderDetails> {
+        self.superseded.as_deref()
     }
 
     /// Checked response data for the current snapshot transaction, without live authority.
@@ -187,25 +198,28 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         // establish predecessor authority (RFC 9773 §5 and design §9.2).
         // A missing echo or a newly forbidden routing target must not conceal a
         // complete, contradictory immutable binding (design §§7.1 and 10.3).
-        if let Some(conflict) = plan.prior_conflict(&known, &details) {
-            return Err(refuse(facts, conflict));
-        }
-        if replaces.is_some() {
-            return Err(refuse(facts, BindingConflict::Provisional));
-        }
-        if let Err(kind) = details.check(known.intent(), &self.routing, &self.limits) {
-            return Err(if kind == FailureKind::BindingMismatch {
-                refuse(facts, BindingConflict::Provisional)
-            } else {
-                kind
-            });
-        }
+        let checked = if let Some(conflict) = plan.prior_conflict(&known, &details) {
+            Err(Change::Conflict(conflict))
+        } else if replaces.is_some() {
+            Err(Change::Conflict(BindingConflict::Provisional))
+        } else {
+            details
+                .check(known.intent(), &self.routing, &self.limits)
+                .map_err(|kind| match kind {
+                    FailureKind::BindingMismatch => Change::Conflict(BindingConflict::Provisional),
+                    _ => Change::Local(kind),
+                })
+        };
         let details = Arc::new(details);
         let (revision, guard) = self
             .orders
-            .publish(&known, plan.guard.as_ref(), &plan.active, &details)
+            .publish(&known, plan.guard.as_ref(), &plan.active, &details, checked)
             .map_err(|change| match change {
                 Change::Conflict(conflict) => refuse(facts, conflict),
+                Change::Superseded => {
+                    facts.superseded = Some(Arc::clone(&details));
+                    FailureKind::BindingMismatch
+                }
                 Change::Local(error) => error,
             })?;
         let observation = Arc::new(OrderObservation {

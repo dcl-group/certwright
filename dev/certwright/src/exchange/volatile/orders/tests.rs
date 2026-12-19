@@ -80,3 +80,30 @@ fn a_racing_ready_read_is_too_early_for_any_refusal_requiring_refresh() {
         }
     }
 }
+
+#[test]
+fn a_superseded_terminal_still_fences_a_late_refusal_and_all_earlier_statuses() {
+    // RFC 8555 §7.1.6 and design §10.1. Callback order can differ from publication.
+    use crate::OrderStatus::{Invalid, Pending, Processing, Ready, Valid};
+
+    for terminal in [Valid, Invalid] {
+        let mut fence = owned(true);
+        fence.restrict(&Processing);
+        assert!(fence.permits(&terminal) && !fence.permits(&Ready));
+        assert_eq!(
+            fence.check(attempt(7), keys(1)),
+            Err(FailureKind::PolicyDenied)
+        );
+        fence.restrict(&terminal);
+        fence.restrict(&Processing);
+        fence.settle(attempt(4), true, Some(Rejection::OrderNotReady), keys(1), 8);
+        assert!(fence.permits(&terminal));
+        for old in [Pending, Ready, Processing] {
+            assert!(!fence.permits(&old));
+        }
+        assert_eq!(
+            fence.check(attempt(9), keys(1)),
+            Err(FailureKind::PolicyDenied)
+        );
+    }
+}

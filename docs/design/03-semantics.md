@@ -94,7 +94,7 @@ An `Ok(Observed<AccountSnapshot>)` confirms a valid observation. For
 still has Unknown effect. Its origin records the discrepancy. A successful account read has
 NotApplicable effect.
 
-For order creation and subsequent `read_order` calls record any `BindingMismatch` in
+For order creation and subsequent `read_order` calls record disagreements in the response in
 `Evidence::binding_conflict`. `BindingConflict::Provisional` describes inconsistent response
 evidence requiring a separate read. A missing or wrong profile or replacement echo alone stays
 provisional. `BindingConflict::Confirmed` requires positive evidence of a conflict, such as a
@@ -109,6 +109,13 @@ attempt, and any validated order reference. On reread, bind the observing attemp
 record through its plan. A reread keeps NotApplicable effect even on a confirmed conflict. A failed
 commit blocks further work until the evidence has been reconciled. Permit no automatic read,
 adoption or mutation through that reference.
+
+A [competing read](07-orders-dns01.md#72-state-transitions) can finish with
+`FailureKind::BindingMismatch` because the local revision changed. When the complete response is
+consistent with the starting observation and its immutable fields agree with the winning read,
+report `Stage::BodyComplete`, `Certainty::NotApplicable` and no binding conflict. Place the checked
+fields in `IssuanceEvidence::superseded_order()`. Leave `order()` empty. Settlement must preserve
+the [submission restrictions](10-recovery.md#finalization-record) even if no live view was returned.
 
 On an accepted HTTP 200 head for an existing order read or a finalization, compare a single usable
 Location with the exact original order URL. A different value is an independent provisional

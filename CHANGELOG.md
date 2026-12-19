@@ -255,6 +255,11 @@
   challenge has a terminal failure. Keep separate reconciliation reads available.
 - Keep delayed order responses and restored records from reopening a terminal order or returning
   from processing to a new validation or submission.
+- Preserve checked order fields when another read wins publication. A terminal result blocks
+  submission even if it loses the race. An earlier processing reply cannot withdraw a certificate
+  first seen on a concurrent valid order.
+- Charge zero bytes on an acknowledged bodyless nonce GET even if nonce validation stops. Retain
+  HTTP debits and holds while releasing completed page and candidate reads on settled HTTP errors.
 - Allow an explicit finalization after a definitive terms refusal, complete operator confirmation
   and a fresh ready observation. Preserve the same CSR and key. Never repeat an uncertain
   submission.

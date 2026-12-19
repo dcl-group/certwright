@@ -24,10 +24,44 @@ struct Table {
 }
 
 struct Entry {
+    // Comparison baseline only. A slower response may tighten these restrictions
+    // without publishing a revision or renewing the permission in current.
     known: OrderReference,
     current: Arc<()>,
     revision: u64,
     quarantined: bool,
+}
+
+impl Entry {
+    // Carry forward all positive bindings and the strongest status restriction.
+    // These private constraints can never be returned as an observed snapshot.
+    fn retain(&mut self, late: &Arc<OrderDetails>) {
+        let Some(current) = self.known.details() else {
+            self.known = self.known.clone().bound(Arc::clone(late));
+            self.current = Arc::new(());
+            return;
+        };
+        if late.status().accepts_later(current.status())
+            && (current.certificate.is_some() || late.certificate.is_none())
+            && (current.not_before.is_some() || late.not_before.is_none())
+            && (current.not_after.is_some() || late.not_after.is_none())
+        {
+            return;
+        }
+        let mut baseline = current.clone();
+        if !late.status().accepts_later(current.status()) {
+            self.current = Arc::new(());
+            if current.status().accepts_later(late.status()) {
+                baseline.status = late.status().clone();
+            }
+        }
+        if baseline.certificate.is_none() {
+            baseline.certificate.clone_from(&late.certificate);
+        }
+        baseline.not_before = baseline.not_before.or(late.not_before);
+        baseline.not_after = baseline.not_after.or(late.not_after);
+        self.known = self.known.clone().bound(baseline);
+    }
 }
 
 /// An in-process observation cannot outlive a new observation, its account or its client.
@@ -112,16 +146,36 @@ impl OrderBook {
         expected: Option<&Guard>,
         account: &AccountGuard,
         details: &Arc<OrderDetails>,
+        checked: Result<(), Change>,
     ) -> Result<(u64, Guard), Change> {
+        // Do not allocate a row for an unusable creation. A positive mismatch
+        // against the original reference also needs no further comparison.
+        if let Err(change) = checked
+            && (expected.is_none()
+                || matches!(change, Change::Conflict(BindingConflict::Confirmed)))
+        {
+            return Err(change);
+        }
         let mut table = self.table().map_err(Change::Local)?;
         let row = table.entry(known).map_err(Change::Local)?;
-        for prior in [row.known.details(), known.details()].into_iter().flatten() {
-            prior.compare(details).map_err(Change::Conflict)?;
+        if row
+            .known
+            .details()
+            .is_some_and(|prior| prior.concurrent_conflict(details))
+        {
+            return Err(Change::Conflict(BindingConflict::Confirmed));
         }
+        checked?;
         if !account.live()
             || expected.is_some_and(|guard| !guard.matches(&self.guard(row, account)))
         {
-            return Err(Change::Local(FailureKind::BindingMismatch));
+            // The supplied reference and the baseline captured at admission were
+            // already checked. The winner may have learned more in the meantime.
+            row.retain(details);
+            return Err(Change::Superseded);
+        }
+        if let Some(prior) = row.known.details() {
+            prior.compare(details).map_err(Change::Conflict)?;
         }
         row.revision = row
             .revision
@@ -163,7 +217,9 @@ impl OrderBook {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Change {
+    Superseded,
     Conflict(BindingConflict),
     Local(FailureKind),
 }

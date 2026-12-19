@@ -58,6 +58,15 @@ quarantine. Apply the same checks to restored records when earlier details are k
 intermediate states and a pending read after `orderNotReady` under
 [§7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4).
 
+Overlapping reads check the bindings known when each began. Only the first successful publication
+from that revision supplies a live view. Compare positive immutable fields across both responses.
+Two distinct certificate URLs require quarantine. An earlier processing response may omit a
+certificate URL first learned from the winning valid response. Keep that valid view usable. Retain
+the [losing response](03-semantics.md#32-result-contract) as evidence. If it proves processing or a
+terminal state, withdraw incompatible permissions immediately. Require a fresh authenticated read
+before using a certificate known only from the losing response. Never restore the right to submit a
+CSR from an older status.
+
 An order can begin ready. Do not assume one authorization per name. Retain the original
 authorization URL set, each expiry and the wildcard flag. An authorization for a wildcard contains
 the base name with `wildcard: true`. For a non-wildcard accept an absent member or `wildcard: false`

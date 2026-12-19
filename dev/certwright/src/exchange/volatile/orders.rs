@@ -38,6 +38,8 @@ struct Row {
 struct Fence {
     owner: Option<Owner>,
     blocked: bool,
+    // A checked reply can bar submission even when another read won publication.
+    restricted: Option<OrderStatus>,
     // At refusal settlement, record the entire allocation high water mark.
     // A read already in flight cannot qualify as a fresh observation after refusal.
     read_after: Option<usize>,
@@ -50,6 +52,24 @@ struct Owner {
 }
 
 impl Fence {
+    fn restrict(&mut self, status: &OrderStatus) {
+        if matches!(
+            status,
+            OrderStatus::Processing | OrderStatus::Valid | OrderStatus::Invalid
+        ) {
+            self.blocked = true;
+            if self.permits(status) {
+                self.restricted = Some(status.clone());
+            }
+        }
+    }
+
+    fn permits(&self, status: &OrderStatus) -> bool {
+        self.restricted
+            .as_ref()
+            .is_none_or(|old| old.accepts_later(status))
+    }
+
     fn check(
         &self,
         observed: AttemptId,
@@ -142,23 +162,33 @@ impl Row {
         )
     }
 
+    fn restrict(&mut self, status: &OrderStatus) {
+        self.fence.restrict(status);
+        if self
+            .latest
+            .as_ref()
+            .is_some_and(|old| !status.accepts_later(old.details().status()))
+        {
+            self.latest = None;
+        }
+    }
+
     fn commit(&mut self, observed: &OrderObservation) {
+        if !self.matches(observed.reference()) {
+            self.quarantined = true;
+            return;
+        }
+        let status = observed.details().status();
+        if !self.fence.permits(status) {
+            return;
+        }
+        self.restrict(status);
         if self.suspended_through.is_some_and(|floor| {
             observed.origin() != crate::OrderOrigin::Read
                 || u128::from_be_bytes(*observed.observed_by().attempt().as_bytes())
                     <= floor as u128
         }) {
             return;
-        }
-        if !self.matches(observed.reference()) {
-            self.quarantined = true;
-            return;
-        }
-        if matches!(
-            observed.details().status(),
-            OrderStatus::Processing | OrderStatus::Valid | OrderStatus::Invalid
-        ) {
-            self.fence.blocked = true;
         }
         if self
             .latest
@@ -429,6 +459,9 @@ impl Orders {
         }
         if attempt.issuance.binding_conflict() == Some(BindingConflict::Confirmed) {
             row.quarantined = true;
+        }
+        if let Some(late) = attempt.issuance.superseded_order() {
+            row.restrict(late.status());
         }
         if let Some(observed) = attempt.issuance.order() {
             row.commit(observed);

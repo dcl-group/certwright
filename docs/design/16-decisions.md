@@ -422,3 +422,17 @@ could exceed the record limit. Keep the original history in the caller's store. 
 at a time and recreate live views only through checked operations. Migrating a consumer that
 previously saved only JSON requires recovering the authoritative evidence or stopping for
 investigation. Never invent missing debits or observations.
+
+## 16.18 Overlapping order reads
+
+Keep publication conditional on the original revision. The observer receives a separate
+[checked observation](03-semantics.md#32-result-contract) when a competing publication wins. Use it
+to enforce the order-wide submission fence. A terminal response can withdraw authority without
+creating a new live snapshot. The application stores each reply as received. Only private comparison
+state accumulates constraints from more than one reply.
+
+Replacing the winner in completion order could turn an issued order back into a processing one.
+Dropping the losing body could leave a ready order usable after confirmed failure. Serializing all
+order reads locally would still leave separate workers racing on the same record. Observers must
+protect the latest revision, permanent restrictions and immutable bindings in one transaction and
+honor them after restart. Existing order record fields are unchanged.

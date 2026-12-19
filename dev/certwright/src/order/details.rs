@@ -30,7 +30,7 @@ impl OrderStatus {
     // RFC 8555 §§7.1.6 and 7.4. A delayed response must not reopen an order
     // that reached a terminal state or undo the start of issuance. A ready
     // order can still need pending authorization work after orderNotReady.
-    fn accepts_later(&self, later: &Self) -> bool {
+    pub(crate) fn accepts_later(&self, later: &Self) -> bool {
         match self {
             Self::Valid | Self::Invalid => self == later,
             Self::Processing => matches!(later, Self::Processing | Self::Valid | Self::Invalid),
@@ -185,13 +185,35 @@ impl OrderDetails {
     }
 
     // RFC 8555 §7.1.3 and design §§6.1 and 7.1. URL ordering is immaterial.
-    pub(crate) fn compare(&self, later: &Self) -> Result<(), BindingConflict> {
-        if self.finalize != later.finalize
+    fn different_targets(&self, later: &Self) -> bool {
+        self.finalize != later.finalize
             || self.authorizations.len() != later.authorizations.len()
             || self
                 .authorizations
                 .iter()
                 .any(|target| !later.authorizations.contains(target))
+    }
+
+    // RFC 8555 §§7.1.3 and 7.1.6. Both operations started before either committed.
+    // A field newly present on one side need not have existed at the other read.
+    pub(super) fn concurrent_conflict(&self, other: &Self) -> bool {
+        self.different_targets(other)
+            || self
+                .certificate()
+                .zip(other.certificate())
+                .is_some_and(|(a, b)| a != b)
+            || self
+                .not_before
+                .zip(other.not_before)
+                .is_some_and(|(a, b)| a != b)
+            || self
+                .not_after
+                .zip(other.not_after)
+                .is_some_and(|(a, b)| a != b)
+    }
+
+    pub(crate) fn compare(&self, later: &Self) -> Result<(), BindingConflict> {
+        if self.different_targets(later)
             || self
                 .certificate
                 .as_ref()
