@@ -11,6 +11,8 @@ use super::{
     CORRELATION, Inventory, Key, Log, Mark, Reply, Scenario, drive, lifecycle::op, scenario, setup,
 };
 
+mod download;
+
 type Host<'a> = Account<'a, Key, Inventory>;
 
 const PENDING: &[u8] = br#"{

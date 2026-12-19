@@ -240,6 +240,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         if !Weak::ptr_eq(&allocation.key, &Arc::downgrade(&key)) || allocation.binding != binding {
             return Err(FailureKind::Observer);
         }
+        let body_limit = match conditions.issuance.as_ref().map(|plan| &plan.action) {
+            Some(crate::Issuance::Download(request)) => {
+                spec.body_limit.min(request.budget().byte_limit())
+            }
+            _ => spec.body_limit,
+        };
         let plan = Plan {
             key,
             journal,
@@ -260,7 +266,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             method: spec.method,
             target: spec.target.clone(),
             attempt_limit: op.attempt_limit,
-            body_limit: spec.body_limit,
+            body_limit,
         };
         Ok(Self { client, op, plan })
     }
@@ -311,6 +317,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             }
             Admission::Grant(_) => return Err(FailureKind::Observer),
             Admission::Deny => return Err(FailureKind::PolicyDenied),
+            Admission::BudgetExhausted => return Err(FailureKind::BudgetExhausted),
+            Admission::Expired => return Err(FailureKind::Deadline),
             Admission::Defer(delay) => return Err(FailureKind::Deferred(delay)),
         };
         summary.stage = Stage::Admitted;
@@ -403,6 +411,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         let (reason, proof) = match decision {
             Dispatch::Recorded(receipt) if self.plan.matches(&receipt.key) => {
                 summary.stage = Stage::Dispatched;
+                summary.body_grant = Some(receipt.body_limit());
                 return Ok(receipt);
             }
             Dispatch::Recorded(_) => return Err(FailureKind::Observer),

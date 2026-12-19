@@ -32,6 +32,7 @@ pub(super) struct Reply {
     pub(super) bytes: &'static [u8],
     pub(super) stored: bool,
     pub(super) lost: bool,
+    pub(super) allowance: Option<usize>,
 }
 
 impl Reply {
@@ -46,6 +47,7 @@ impl Reply {
             bytes: &[],
             stored: false,
             lost: false,
+            allowance: None,
         }
     }
 
@@ -171,6 +173,14 @@ impl Transport for Wire {
             return ready(Err(error));
         }
         assert!(request.check().is_ok());
+        if let Some(grant) = reply.allowance {
+            assert_eq!(request.body_limit(), grant);
+        }
+        if request.purpose() == Purpose::Download {
+            assert_eq!(request.accept(), Some(crate::protocol::PEM_CHAIN));
+        } else {
+            assert_eq!(request.accept(), None);
+        }
         if let Some(expected) = reply.expected {
             verify_envelope(&request, expected, reply.inspect);
             if let Some((cap, allowance)) = self.log.response_budget {
@@ -190,7 +200,7 @@ impl Transport for Wire {
             } else {
                 65_536
             };
-            assert_eq!(request.body_limit(), budget);
+            assert_eq!(request.body_limit(), reply.allowance.unwrap_or(budget));
         }
         if let Some((method, when)) = self.log.wire_deadline
             && method == reply.method
@@ -208,6 +218,8 @@ impl Transport for Wire {
         if !reply.bytes.is_empty() {
             let media: &[u8] = if reply.status >= 400 {
                 b"application/problem+json"
+            } else if request.purpose() == Purpose::Download {
+                crate::protocol::PEM_CHAIN.as_bytes()
             } else {
                 b"application/json"
             };

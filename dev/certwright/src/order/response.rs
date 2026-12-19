@@ -21,11 +21,19 @@ pub struct IssuanceEvidence {
     pub(crate) order: Option<Arc<OrderObservation>>,
     pub(crate) authorization: Option<Arc<crate::AuthorizationObservation>>,
     pub(crate) challenge: Option<Arc<crate::ChallengeObservation>>,
+    pub(crate) primary: Option<crate::Primary>,
 }
 
 redacted!(IssuanceEvidence);
 
 impl IssuanceEvidence {
+    /// A complete unverified primary. Commit its protected artifact and the reverse
+    /// fetch association before marking a path complete (design §10.1).
+    #[must_use]
+    pub const fn primary(&self) -> Option<&crate::Primary> {
+        self.primary.as_ref()
+    }
+
     /// Token-free authorization facts on a checked read.
     #[must_use]
     pub fn authorization(&self) -> Option<&crate::AuthorizationObservation> {

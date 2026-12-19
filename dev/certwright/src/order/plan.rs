@@ -29,6 +29,8 @@ pub enum Issuance {
     ReadChallenge(Arc<crate::ChallengeRef>),
     /// Serialize this trigger on the account and challenge across orders.
     Acknowledge(crate::Acknowledgment),
+    /// One certificate target in a bounded collection, with no alternate traversal.
+    Download(crate::Download),
     /// Claim the order revision and check ownership through dispatch (design §7.4).
     Finalize {
         /// The observed order and its authoritative comparison coordinates.
@@ -48,6 +50,7 @@ impl Issuance {
             Self::ReadAuthorization(_) => Purpose::ReadAuthorization,
             Self::ReadChallenge(_) => Purpose::ReadChallenge,
             Self::Acknowledge(_) => Purpose::Acknowledge,
+            Self::Download(_) => Purpose::Download,
             Self::Finalize { .. } => Purpose::Finalize,
         }
     }
@@ -55,9 +58,10 @@ impl Issuance {
     fn effect(&self) -> Certainty {
         match self {
             Self::Create(_) | Self::Finalize { .. } | Self::Acknowledge(_) => Certainty::Unsent,
-            Self::ReadOrder(_) | Self::ReadAuthorization(_) | Self::ReadChallenge(_) => {
-                Certainty::NotApplicable
-            }
+            Self::ReadOrder(_)
+            | Self::ReadAuthorization(_)
+            | Self::ReadChallenge(_)
+            | Self::Download(_) => Certainty::NotApplicable,
         }
     }
 
@@ -68,6 +72,7 @@ impl Issuance {
             Self::ReadAuthorization(reference) => reference.url(),
             Self::ReadChallenge(reference) => reference.url(),
             Self::Acknowledge(approval) => approval.challenge().url(),
+            Self::Download(request) => request.certificate().url(),
             Self::Finalize { order, .. } => order.observation().details().finalize(),
         }
     }
@@ -144,6 +149,27 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 let (guard, expires) = reference.window(true)?;
                 self.orders.current(&guard)?;
                 (Some(guard), expires)
+            }
+            Issuance::Download(request) => {
+                let certificate = request.certificate();
+                let order = certificate.order();
+                self.check_order(parent, order.reference())?;
+                self.orders.current(&certificate.view.guard)?;
+                request.budget().check(&self.limits)?;
+                if order.details().status() != &crate::OrderStatus::Valid
+                    || order.requires_reconciliation()
+                    || order.details().certificate() != Some(certificate.url())
+                {
+                    return Err(FailureKind::BindingMismatch);
+                }
+                let end = order
+                    .details()
+                    .expires()
+                    .ok_or(FailureKind::BindingMismatch)?;
+                (
+                    Some(certificate.view.guard.clone()),
+                    Some(request.budget().expires().min(end)),
+                )
             }
             Issuance::Finalize { order, csr } => {
                 let observation = order.observation();

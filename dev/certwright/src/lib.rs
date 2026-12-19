@@ -28,6 +28,7 @@
 
 mod account;
 mod approval;
+mod certificate;
 mod client;
 mod clock;
 mod contacts;
@@ -52,6 +53,7 @@ mod validation;
 
 pub use account::*;
 pub use approval::{OperatorAction, ProfileSelection, TermsConsent};
+pub use certificate::{CollectionBudget, Download, Formats, Primary};
 pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
 pub use contacts::{ContactError, ContactUpdate, Contacts, ObservedContacts};

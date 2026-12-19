@@ -327,6 +327,16 @@ impl Plan {
         self.issuance.as_ref().map(|plan| &plan.action)
     }
 
+    /// Parent collection for a signed download or its HEAD/GET nonce exchange.
+    /// Use the actual method and purpose on this plan for path and byte accounting.
+    #[must_use]
+    pub fn download(&self) -> Option<&crate::Download> {
+        match &self.issuance.as_ref()?.action {
+            crate::Issuance::Download(request) => Some(request),
+            _ => None,
+        }
+    }
+
     /// The upper bound on this resource's UTC lifetime, if any. Apply independent local
     /// and stored deadlines at both admission and dispatch, including on nonce children.
     #[must_use]
@@ -511,6 +521,11 @@ pub enum Admission<'a> {
     Grant(Permit<'a>),
     /// Reject this allocation permanently.
     Deny,
+    /// No remaining HTTP attempts, pages, candidate slots, paths or unspent bytes.
+    /// Temporarily reserved bytes alone require deferral.
+    BudgetExhausted,
+    /// The resource expired before the permit could be issued.
+    Expired,
     /// A later decision requires a fresh allocation.
     Defer(Deferral),
 }
@@ -860,6 +875,17 @@ impl Settlement<'_> {
     #[must_use]
     pub fn body_limit(&self) -> usize {
         self.body_limit
+    }
+
+    /// Charge for a successful settlement (design §8.3). Only a proven no-handoff or
+    /// complete delivery can return credit. An unsettled attempt keeps its entire grant.
+    #[must_use]
+    pub fn body_charge(&self) -> usize {
+        if self.attempt.handed_off() {
+            self.attempt.body_bytes.unwrap_or(self.body_limit)
+        } else {
+            0
+        }
     }
 
     /// Whether this attempt can conceal an unacknowledged hold.

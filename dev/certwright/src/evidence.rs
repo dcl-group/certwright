@@ -155,6 +155,9 @@ pub struct AttemptSummary {
     pub body_limit_recorded: bool,
     /// The observer acknowledged final usage for a recorded dispatch.
     pub settled: bool,
+    /// Acknowledged allowance for this dispatch, including zero on HEAD.
+    /// Reconcile an absent acknowledgment before spending the credit elsewhere.
+    pub body_grant: Option<usize>,
     /// Bytes in a complete application body. Unknown on a partial or failed read.
     pub body_bytes: Option<usize>,
 }
@@ -243,6 +246,7 @@ impl AttemptSummary {
             headers_recorded: false,
             body_limit_recorded: false,
             settled: false,
+            body_grant: None,
             body_bytes: None,
         }
     }

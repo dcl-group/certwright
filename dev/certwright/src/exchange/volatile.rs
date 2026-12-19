@@ -20,6 +20,7 @@ use super::{
     DispatchRequest, Observation, ObservationKind, Observer, Plan, Settlement, UnsentProof,
 };
 
+mod collection;
 mod orders;
 
 const MAX_ATTEMPTS: usize = 1_024;
@@ -78,6 +79,7 @@ struct Ledger {
     // The attempt ID prevents a later rejection from clearing a racing lookup hit.
     enrollment: Option<AttemptId>,
     orders: orders::Orders,
+    collections: collection::Collections,
 }
 
 struct Operation {
@@ -430,7 +432,7 @@ impl VolatileObserver {
             .expires_at()
             .is_some_and(|end| request.time.utc() >= end)
         {
-            return Err(AdapterError::Deadline);
+            return Ok(Admission::Expired);
         }
         let now = request.time.now_in(domain)?;
         let mut ledger = self.ledger()?;
@@ -444,7 +446,11 @@ impl VolatileObserver {
         {
             return Ok(Admission::Deny);
         }
-        match ledger.check(now).and_then(|()| ledger.orders.admit(plan)) {
+        match ledger
+            .check(now)
+            .and_then(|()| ledger.orders.admit(plan))
+            .and_then(|()| ledger.collections.admit(plan))
+        {
             Ok(()) => {
                 let row = ledger.entry(plan)?;
                 row.phase = Phase::Admitted;
@@ -454,6 +460,7 @@ impl VolatileObserver {
                 Ok(request.grant())
             }
             Err(FailureKind::Deferred(delay)) => Ok(Admission::Defer(delay)),
+            Err(FailureKind::BudgetExhausted) => Ok(Admission::BudgetExhausted),
             Err(_) => Ok(Admission::Deny),
         }
     }
@@ -511,13 +518,14 @@ impl VolatileObserver {
             match ledger
                 .check(sample.now)
                 .and_then(|()| ledger.orders.check(plan))
+                .and_then(|()| ledger.collections.allowance(plan))
             {
-                Ok(()) if !operation.has_credit() => {
+                Ok(_) if !operation.has_credit() => {
                     Dispatch::unsent(plan, FailureKind::BudgetExhausted)
                 }
-                Ok(()) => match role.as_ref() {
+                Ok(allowance) => match role.as_ref() {
                     Err(reason) => Dispatch::unsent(plan, *reason),
-                    Ok(_) => request.record_at(plan.body_limit(), &sample),
+                    Ok(_) => request.record_at(allowance, &sample),
                 },
                 Err(reason) => Dispatch::unsent(plan, reason),
             }
@@ -533,6 +541,7 @@ impl VolatileObserver {
             row.grant = Some(receipt.body_limit());
             row.live = live;
             ledger.orders.record(plan);
+            ledger.collections.record(plan, receipt.body_limit())?;
             if registration && matches!(plan.origin(), AttemptOrigin::Initial) {
                 ledger.enrollment = Some(plan.attempt());
             }
@@ -601,6 +610,7 @@ impl VolatileObserver {
         let attempt = settlement.attempt();
         if row.phase != Phase::Recorded
             || row.grant != Some(settlement.body_limit())
+            || row.grant != attempt.body_grant
             || attempt.id != row.id
             || !attempt.dispatched()
             || attempt
@@ -632,6 +642,7 @@ impl VolatileObserver {
         }
         let allocated = ledger.allocated;
         ledger.orders.finish(settlement, allocated);
+        ledger.collections.finish(settlement)?;
         Ok(())
     }
 }

@@ -186,6 +186,14 @@ fn creation(plan: &Plan) -> Option<ObservationId> {
     match plan.issuance()? {
         Issuance::Create(_) => Some(ObservationId::new(plan.journal(), plan.attempt())),
         Issuance::ReadOrder(reference) => Some(reference.intent().creation()),
+        Issuance::Download(request) => Some(
+            request
+                .certificate()
+                .order()
+                .reference()
+                .intent()
+                .creation(),
+        ),
         Issuance::ReadAuthorization(reference) => {
             Some(reference.order().reference().intent().creation())
         }
@@ -254,6 +262,7 @@ impl Orders {
             Some(Issuance::ReadOrder(reference)) => {
                 self.bound(reference)?;
             }
+            Some(Issuance::Download(request)) => self.current(request.certificate().order())?,
             Some(Issuance::ReadAuthorization(reference)) => {
                 self.current(reference.order())?;
             }
