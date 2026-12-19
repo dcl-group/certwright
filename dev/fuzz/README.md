@@ -33,12 +33,18 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 
 ## What the inputs mean
 
-- [`account`](src/account.rs) treats the input as a NUL-separated contact list and as a v1 account
-  record under synthetic trusted coordinates. It checks exact strings, multiplicity, canonical
-  re-encoding, revision binding and preservation of UTC. It also generates a valid projection for
-  every input and compares the fields against a separate JSON value with a fixed-day time
-  calculation. Both sides use Serde. The URI syntax check uses the client's URI library. The fuzz
-  profile lowers the record limit to 64 KiB. The public integration suite covers the full 1 MiB
+- [`account`](src/account.rs) treats the input as a NUL-separated contact list, a v1 record under
+  synthetic trusted coordinates and an HTTP 200 account body. It checks exact strings, multiplicity,
+  canonical re-encoding, revision binding and preservation of UTC. Each input also generates a valid
+  record with a fixed-day time calculation and an HTTP 201 example. Both response bodies go through
+  `Client::register_account` with an [in-memory peer](src/account/wire.rs), fresh inventory, a fixed
+  caller contact and inert signer and provider. The checks cover status, caller requirements for
+  external association, listing availability, omitted versus empty contacts, observed order and
+  duplicates, account binding and the complete v1 projection. The inventory stays pending. The 8 MiB
+  allocation check includes both registration workflows. Only accepted input bodies get a separate
+  JSON tree after measurement. Both sides use Serde, so the tree alone cannot detect duplicate
+  names. The oracle shares URI syntax checks and the client's general URL parser. The profile lowers
+  both body and record limits to 64 KiB. The public integration suite covers the full 1 MiB record
   ceiling.
 - [`url`](src/references.rs) checks exact spelling, reference resolution, route authorization and
   lowered limits. A separate RFC 3986 comparison covers dot-segment-free paths, including empty

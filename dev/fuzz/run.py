@@ -192,6 +192,33 @@ def account_contexts():
     yield b"MAILTO:%22ops%2Cteam%22@unit.example"
     yield b"mailto:ops%3Fdev@unit.example"
     yield b"mailto:%C3%A9@%C3%A9.example"
+
+    # RFC 8555 §§7.1.2 and 7.3.2 and design §6.2. These are account representations,
+    # independent of the authenticated local projection below.
+    for fields in (
+        {},
+        {"contact": []},
+        {
+            "orders": "https://ca.example/orders?",
+            "contact": ["mailto:ops@unit.example"],
+        },
+        {
+            "contact": [
+                "urn:example:inert",
+                "mailto:a@unit.example",
+                "urn:example:inert",
+            ]
+        },
+        {"orders": "relative"},
+        {"orders": None, "status": "deactivated"},
+        {"status": "revoked"},
+        {"status": "future", "extension": {"v": [True, None]}},
+        {"status": "é" * 128},
+        {"status": "é" * 128 + "a"},
+        {"contact": ["mailto:ops@unit.example"] * 16},
+        {"contact": ["mailto:ops@unit.example"] * 17},
+    ):
+        yield json.dumps({"status": "valid"} | fields, separators=(",", ":")).encode()
     record = {
         "schema": 1,
         "kind": "account",
