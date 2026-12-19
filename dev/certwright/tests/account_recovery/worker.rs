@@ -333,7 +333,7 @@ fn commit(client: &Host<'_>, inventory: &Inventory, call: Call, account: &Accoun
     inventory.confirm(
         call,
         account.reference().reference().url(),
-        &record.encode().unwrap(),
+        record.encode().unwrap().as_bytes(),
     );
 }
 

@@ -75,6 +75,11 @@ fn save(snapshot: &AccountSnapshot, id: RecordId, revision: u64, routing: &Routi
     -> Result<AccountRecord, ResumeError> {
     snapshot.record(RecordVersion::new(id, revision), routing, limits)
 }
+fn protect(value: &AccountRecord) -> Result<EncodedRecord, ResumeError> {
+    let encoded = value.encode()?;
+    let _: &[u8] = encoded.as_bytes();
+    Ok(encoded)
+}
 fn restore(bytes: &[u8], expected: RecordVersion, trusted: &AccountReference,
            routing: &RoutingPolicy, limits: &Limits) -> Result<AccountRecord, ResumeError> {
     AccountRecord::decode(bytes, expected, trusted, routing, limits)
@@ -347,7 +352,12 @@ def account_examples():
         "E0423",
         "private fields",
     )
-    for kind in ("Contacts", "ObservedContacts"):
+    yield Case(
+        "fn implicit(v: &EncodedRecord) -> &[u8] { v }",
+        "E0308",
+        "expected `&[u8]`, found `&EncodedRecord`",
+    )
+    for kind in ("Contacts", "ObservedContacts", "EncodedRecord"):
         yield Case(
             f"fn forge() -> {kind} {{ {kind}(Default::default()) }}",
             "E0423",
@@ -480,7 +490,7 @@ def account_examples():
             None,
             "lifetime may not live long enough",
         )
-    for kind in ("AccountRecord", "Confirmed"):
+    for kind in ("AccountRecord", "Confirmed", "EncodedRecord"):
         for bound in ("serde::Serialize", "serde::de::DeserializeOwned"):
             yield Case(
                 f"fn invalid() {{ fn require<T: {bound}>() {{}} require::<{kind}>(); }}",
@@ -495,6 +505,7 @@ def account_examples():
         "ProvisionalAccountLocation",
         "AccountReference",
         "AccountRecord",
+        "EncodedRecord",
     ):
         yield no_display(kind)
     for kind, variants in (
@@ -626,8 +637,8 @@ def main():
     accounts = list(account_examples())
     examples = legacy + accounts
     sources = {"".join(case.source.split()) for case in examples}
-    if len(legacy) != 95 or len(accounts) != 70 or len(sources) != len(examples):
-        raise SystemExit("Expected 95 original and 70 account cases, all distinct")
+    if len(legacy) != 95 or len(accounts) != 75 or len(sources) != len(examples):
+        raise SystemExit("Expected 95 original and 75 account cases, all distinct")
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:
         root = Path(work).resolve()
         env = dict(

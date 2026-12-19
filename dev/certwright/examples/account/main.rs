@@ -112,7 +112,8 @@ async fn run() -> Result<()> {
     // authenticate the bytes and supply the latest coordinates and binding independently.
     let version = RecordVersion::new(RecordId::new([5; 16])?, 1);
     let bytes = hit.record(version, &routes, client.limits())?.encode()?;
-    let record = AccountRecord::decode(&bytes, version, trusted, &routes, client.limits())?;
+    let record =
+        AccountRecord::decode(bytes.as_bytes(), version, trusted, &routes, client.limits())?;
     let restored = client
         .resume_account(&op(4)?, &signer, record.reference())?
         .value;

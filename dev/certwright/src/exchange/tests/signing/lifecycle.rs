@@ -213,7 +213,7 @@ fn register_retry_yields_one_protected_projection_without_contact_or_consent() {
     let limits = h.client.limits();
     let record = observed.value.record(version, routes, limits).unwrap();
     let bytes = record.encode().unwrap();
-    let text = str::from_utf8(&bytes).unwrap();
+    let text = str::from_utf8(bytes.as_bytes()).unwrap();
     for forbidden in [
         "contact",
         "mailto:",
@@ -225,7 +225,7 @@ fn register_retry_yields_one_protected_projection_without_contact_or_consent() {
         assert!(!text.contains(forbidden));
     }
     let decoded = AccountRecord::decode(
-        &bytes,
+        bytes.as_bytes(),
         version,
         observed.value.reference().reference(),
         routes,

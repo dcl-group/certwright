@@ -108,15 +108,15 @@ impl Store {
             ResumeError::VersionMismatch
         );
         let first = record.encode().unwrap();
-        let second = self.decode(&first, 0).unwrap();
+        let second = self.decode(first.as_bytes(), 0).unwrap();
         assert_eq!(record.observed_at(), second.observed_at());
         assert_eq!(record.orders(), second.orders());
         assert!(record.status().eq(second.status()));
-        assert!(first.as_slice().eq(second.encode().unwrap().as_slice()));
+        assert!(first.as_bytes().eq(second.encode().unwrap().as_bytes()));
         // RFC 8259 §4. Compare accepted fields against a separate map. This cannot
         // detect duplicate keys on its own. UTC strings can lose trailing zeroes.
         let mut original: Value = serde_json::from_slice(bytes).unwrap();
-        let mut canonical: Value = serde_json::from_slice(&first).unwrap();
+        let mut canonical: Value = serde_json::from_slice(first.as_bytes()).unwrap();
         for object in [&mut original, &mut canonical] {
             assert!(
                 object
@@ -155,7 +155,7 @@ impl Store {
         )
         .unwrap();
         let encoded = record.encode().unwrap();
-        let actual: Value = serde_json::from_slice(&encoded).unwrap();
+        let actual: Value = serde_json::from_slice(encoded.as_bytes()).unwrap();
         // Published alphabet, RFC 4648 §§3.5 and 5. IDs and digest here match the
         // independently fixed unpadded spellings in the public account record suite.
         let mut expected = json!({
@@ -172,12 +172,12 @@ impl Store {
             expected["orders"] = json!(ORDERS);
         }
         assert!(actual.eq(&expected));
-        let restored = self.decode(&encoded, revision).unwrap();
+        let restored = self.decode(encoded.as_bytes(), revision).unwrap();
         assert_eq!(restored.observed_at(), time);
         assert!(restored.status().eq(status));
         assert_eq!(restored.orders(), orders.as_ref());
         assert_eq!(restored.version(), version);
-        assert!(self.decode(&encoded, revision ^ 1).is_err());
+        assert!(self.decode(encoded.as_bytes(), revision ^ 1).is_err());
     }
 }
 

@@ -129,7 +129,8 @@ fn submit(
                 .unwrap();
             masked(&record);
             let bytes = record.encode().unwrap();
-            let text = str::from_utf8(&bytes).unwrap();
+            masked(&bytes);
+            let text = str::from_utf8(bytes.as_bytes()).unwrap();
             for value in [
                 tag,
                 &payload,

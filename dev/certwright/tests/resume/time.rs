@@ -27,7 +27,7 @@ fn instant(text: &str, before_epoch: bool, delta: Duration) {
     };
     assert_eq!(decoded.unwrap().observed_at(), time);
     let projected = context.project(time, "valid").unwrap();
-    assert!(projected.encode().unwrap().as_slice() == document.as_bytes());
+    assert!(projected.encode().unwrap().as_bytes() == document.as_bytes());
 }
 
 #[test]

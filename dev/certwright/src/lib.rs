@@ -65,7 +65,7 @@ pub use names::{DnsName, DnsNameError, DnsNames};
 pub use nonce::NonceStatus;
 pub use protocol::*;
 pub use registry::*;
-pub use resume::{AccountRecord, RecordVersion, ResumeError};
+pub use resume::{AccountRecord, EncodedRecord, RecordVersion, ResumeError};
 pub use routing::*;
 pub use transport::{
     BodyBytes, BodyLimits, Dispatched, Receipt, ReceiptMetadata, Received, RefusalReceipt,

@@ -299,3 +299,16 @@ evicting a conflict. An application handling more than 1,024 concurrent or obser
 partition its clients while sharing one authoritative ledger and inventory. Across restarts or
 processes, recover protected observations and recheck all permissions in the host. A client-local
 marker cannot arbitrate independent workers.
+
+## 16.13 Exposing a stored projection
+
+Use a crate-owned `EncodedRecord` for compact [v1 resource bytes](10-recovery.md#resume-v1). The
+formatter always hides the contents. The allocation wipes on ordinary drop. A caller explicitly
+borrows the plaintext through `as_bytes()` or `AsRef<[u8]>` to authenticate and encrypt it. No
+implicit slice conversion or automatic serialization belongs at this boundary.
+
+Returning a wiping collection directly would couple downstream type signatures and diagnostic
+behavior to a dependency. A plain vector would leave clearing to the application. This wrapper moves
+the allocation without copying it. Code using the earlier proposed buffer can replace implicit
+borrows with `as_bytes()`. The stored JSON is unchanged. Check both formatting modes on the returned
+value and on the successful Result. Text marker scans alone can miss a byte dump.

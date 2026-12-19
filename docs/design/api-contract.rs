@@ -41,6 +41,7 @@ opaque!(
     OperatorAction,
     RecordVersion,
     AccountRecord,
+    EncodedRecord,
     Registration,
     AccountKey,
     Signature,

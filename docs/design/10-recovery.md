@@ -162,7 +162,9 @@ an arbitrary saved order.
 | `collection`        | Certificate   | `issuance: id`, `expires: time`, `attempt_limit: u32`, `byte_limit: u64`, `path_limit: u16`, `targets: hash[]`, `edges: ref[]`, `pending: poll[]`, `artifacts: ref[]`, `ledger: id`, `ledger_revision: u64`. The record ID is the collection ID.                                        |
 
 A full account record always contains the observed status. Use `AccountRecord::new` to project an
-observation and `encode` to produce the compact plaintext for protected storage. Omit an unusable
+observation and `encode` to produce the compact plaintext for protected storage. The returned
+`EncodedRecord` has a redacted formatter and wipes its own allocation on ordinary drop. Use
+`as_bytes()` to borrow the exact sensitive bytes. Protect any copies independently. Omit an unusable
 listing. When a listing is present on restore, check it for the listing purpose. A provisional
 account location belongs only to its attempt.
 

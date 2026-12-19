@@ -213,3 +213,5 @@
 - Compare a restored or active account URL before reading the reply body. A conflicting success
   Location on a read or update withdraws stale views even if the operation is canceled at the
   response headers.
+- Return protected resume plaintext in a crate-owned `EncodedRecord`. Borrow its contents with
+  `as_bytes()` for storage. The v1 encoding is unchanged.

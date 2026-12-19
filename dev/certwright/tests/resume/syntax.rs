@@ -79,7 +79,7 @@ fn compare_decoded_keys_and_values_without_normalizing_urls_or_text() {
         .replace("https://", r"https:\/\/")
         .replace("-fn5", r"\u002dfn5");
     let restored = context.restore(format!(" \t{document}\r\n")).unwrap();
-    assert!(restored.encode().unwrap().as_slice() == object(&FIELDS).as_bytes());
+    assert!(restored.encode().unwrap().as_bytes() == object(&FIELDS).as_bytes());
     for extra in [
         r"st\u0061tus",
         r"\u0069d",
@@ -215,7 +215,7 @@ fn large_revisions_and_generations_remain_distinct_above_binary64_precision() {
                 .unwrap()
                 .encode()
                 .unwrap()
-                .as_slice()
+                .as_bytes()
                 == doc.as_bytes()
         );
         for key in ["generation", "revision"] {

@@ -311,10 +311,16 @@ impl Caller {
         let version = RecordVersion::new(id, 1);
         let bytes = snapshot.record(version, routing, limits)?.encode()?;
         assert!(matches!(
-            AccountRecord::decode(&bytes, RecordVersion::new(id, 2), &trusted, routing, limits),
+            AccountRecord::decode(
+                bytes.as_bytes(),
+                RecordVersion::new(id, 2),
+                &trusted,
+                routing,
+                limits
+            ),
             Err(ResumeError::VersionMismatch)
         ));
-        let saved = AccountRecord::decode(&bytes, version, &trusted, routing, limits)?;
+        let saved = AccountRecord::decode(bytes.as_bytes(), version, &trusted, routing, limits)?;
         assert_eq!(saved.reference().url(), trusted.url());
         assert!(
             saved

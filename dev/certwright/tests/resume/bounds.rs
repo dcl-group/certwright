@@ -47,11 +47,12 @@ fn exact_output_size_includes_required_escaping_and_omits_absent_fields() {
             .unwrap()
             .encode()
             .unwrap();
+        let encoded = encoded.as_bytes();
         for size in [encoded.len() - 1, encoded.len(), encoded.len() + 1] {
             context.limits = limits().with_resume_bytes(size).unwrap();
             let fits = size >= encoded.len();
             assert_eq!(context.project(UNIX_EPOCH, &status).is_ok(), fits);
-            assert_eq!(context.restore(&encoded).is_ok(), fits);
+            assert_eq!(context.restore(encoded).is_ok(), fits);
             let mut spaced = encoded.to_vec();
             spaced.push(b' ');
             assert_eq!(context.restore(&spaced).is_ok(), size > encoded.len());
@@ -85,7 +86,7 @@ fn local_output_must_fit_the_same_json_structure_as_the_input() {
             .unwrap();
         assert!(context.project(UNIX_EPOCH, "valid").is_ok());
         assert!(context.restore(&encoded).is_ok());
-        let escaped = str::from_utf8(&encoded)
+        let escaped = str::from_utf8(encoded.as_bytes())
             .unwrap()
             .replace("fingerprint_version", r"fingerpr\u0069nt_version");
         assert!(context.restore(&escaped).is_ok());

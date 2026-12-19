@@ -68,7 +68,8 @@ application must additionally configure routing, TLS, durable accounting and key
    requires it, and enforce the same policy across workers.
 3. On success check `snapshot.usable()` and commit the exact account URL under the original claim.
    The isolated inventory provides `record_confirmation`. A saved `AccountRecord` contains sensitive
-   plaintext observations. Authenticate and encrypt the bytes and keep an independent authoritative
+   plaintext observations. Borrow the exact bytes with `encoded.as_bytes()` on the `EncodedRecord`
+   returned by `encode()`. Authenticate and encrypt those bytes. Keep an independent authoritative
    revision. Use `resume_account` to check the actual key, then `read_account` with an unconfirmed
    binding to obtain a new authenticated view.
 4. Send only an explicit `ContactUpdate::replace` or provider-approved `ContactUpdate::clear`. Check

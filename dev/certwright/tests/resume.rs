@@ -7,11 +7,10 @@ use std::{
 };
 
 use certwright::{
-    AccountClaim, AccountId, AccountRecord, AccountReference, DirectoryUrl, ExternalAssociation,
-    KeyFingerprint, Limits, ProviderId, RecordId, RecordVersion, RegistryId, ResumeError,
-    RoutingPolicy, Scope, Target,
+    AccountClaim, AccountId, AccountRecord, AccountReference, DirectoryUrl, EncodedRecord,
+    ExternalAssociation, KeyFingerprint, Limits, ProviderId, RecordId, RecordVersion, RegistryId,
+    ResumeError, RoutingPolicy, Scope, Target,
 };
-use zeroize::Zeroizing;
 
 #[path = "resume/bindings.rs"]
 mod bindings;
@@ -131,8 +130,8 @@ fn independent_document_matches_the_exact_compact_projection() {
     let context = Context::new();
     let expected = object(&FIELDS);
     let local = context.project(UNIX_EPOCH, "valid").unwrap();
-    let encoded: Zeroizing<Vec<u8>> = local.encode().unwrap();
-    assert!(encoded.as_slice() == expected.as_bytes());
+    let encoded: EncodedRecord = local.encode().unwrap();
+    assert!(encoded.as_bytes() == expected.as_bytes());
     let decoded = context.restore(expected).unwrap();
     assert_eq!(decoded.version(), context.version);
     assert!(decoded.version().id().as_bytes().eq(&[0xff; 16]));
@@ -143,7 +142,7 @@ fn independent_document_matches_the_exact_compact_projection() {
     assert_eq!(decoded.orders(), context.orders.as_ref());
     assert_eq!(decoded.observed_at(), UNIX_EPOCH);
     assert!(decoded.status().eq("valid"));
-    assert!(decoded.encode().unwrap() == encoded);
+    assert!(decoded.encode().unwrap().as_bytes() == encoded.as_bytes());
 }
 
 #[test]
@@ -157,7 +156,7 @@ fn external_association_comes_only_from_the_independent_reference() {
         .unwrap()
         .encode()
         .unwrap();
-    assert!(encoded.as_slice() == object(&FIELDS).as_bytes());
+    assert!(encoded.as_bytes() == object(&FIELDS).as_bytes());
     let restored = context.restore(&encoded).unwrap();
     assert_eq!(
         restored.reference().association(),
@@ -190,7 +189,7 @@ fn absent_listing_and_unknown_or_disabled_status_remain_inert() {
         let bytes = local.encode().unwrap();
         let expected = changed("status", &serde_json::to_string(status).unwrap())
             .replace(r#","orders":"https://ca.example/orders?""#, "");
-        assert!(bytes.as_slice() == expected.as_bytes());
+        assert!(bytes.as_bytes() == expected.as_bytes());
         let restored = context.restore(&bytes).unwrap();
         assert!(restored.status().eq(status));
         assert!(restored.orders().is_none());
@@ -203,7 +202,14 @@ fn routine_output_and_error_chains_exclude_input_data() {
     let mut context = Context::new();
     context.version = RecordVersion::new(context.version.id(), 8_912_345);
     let saved = context.project(UNIX_EPOCH, "private-marker").unwrap();
-    let bytes = saved.encode().unwrap();
+    let result = saved.encode();
+    let bytes = result.as_ref().unwrap();
+    // Compare the entire rendering. Decimal byte arrays would evade a text marker scan.
+    assert!(format!("{bytes:?}").eq("EncodedRecord { .. }"));
+    assert!(format!("{bytes:#?}").eq("EncodedRecord { .. }"));
+    assert!(format!("{result:?}").eq("Ok(EncodedRecord { .. })"));
+    assert!(format!("{result:#?}").eq("Ok(\n    EncodedRecord { .. },\n)"));
+    assert!(bytes.as_ref() == bytes.as_bytes());
     let version = saved.version();
     let output = format!("{saved:?} {saved:#?} {version:?} {version:#?} {bytes:?} {bytes:#?}");
     for marker in [

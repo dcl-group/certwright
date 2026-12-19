@@ -11,6 +11,33 @@ mod decode;
 mod encode;
 mod utc;
 
+/// Compact plaintext for a caller-controlled store (design §§10.1 and 12.3).
+///
+/// Formatting hides the contents, including URLs and identifiers. The allocation is wiped
+/// on ordinary drop. Authenticate and encrypt the bytes before persisting them. The caller
+/// protects any additional copies and the storage keys.
+pub struct EncodedRecord(Zeroizing<Vec<u8>>);
+
+impl EncodedRecord {
+    /// Borrows the exact, sensitive UTF-8 bytes for protected storage.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for EncodedRecord {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
+impl fmt::Debug for EncodedRecord {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("EncodedRecord { .. }")
+    }
+}
+
 // Design §10.1 defines these local storage tags and the decoded text ceiling.
 const SCHEMA: u8 = 1;
 const CLASSIC: &str = "classic";
@@ -86,7 +113,7 @@ impl fmt::Debug for RecordVersion {
 /// let bytes = saved.encode()?;
 ///
 /// // After storage, authenticate the bytes and retrieve the current version independently.
-/// let restored = AccountRecord::decode(&bytes, version, &trusted, &routing, &limits)?;
+/// let restored = AccountRecord::decode(bytes.as_bytes(), version, &trusted, &routing, &limits)?;
 /// assert_eq!(restored.reference().url(), &url);
 /// assert!(restored.orders().is_none());
 /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -220,8 +247,8 @@ impl AccountRecord {
     /// # Errors
     ///
     /// Fails if the measured representation cannot be allocated or written exactly.
-    pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, ResumeError> {
-        encode::account(self)
+    pub fn encode(&self) -> Result<EncodedRecord, ResumeError> {
+        encode::account(self).map(EncodedRecord)
     }
 
     /// The record coordinates checked at construction or restore.
