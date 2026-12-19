@@ -448,6 +448,7 @@ fn a_different_token_or_up_relation_withdraws_prepared_approval() {
                 challenge = challenge.replace(ORDINARY.token, STAR.token);
                 ORDINARY
             } else {
+                p.expect_conflict(apex.observation().observed_by());
                 STAR
             };
             p.queue(p.kid(
@@ -633,6 +634,7 @@ fn an_unusable_challenge_head_withdraws_approval_even_if_the_body_never_arrives(
                 .approve(OWNER, &value_before)
                 .unwrap();
             let body = ORDINARY.challenge_body(p, "pending");
+            p.expect_conflict(auth.observation().observed_by());
             let response = Reply::json(200, &body).field(field, value).nonce("Bg");
             p.queue(
                 p.kid(ORDINARY.challenge, "BQ", "", &response)
@@ -696,6 +698,7 @@ fn an_acknowledgment_with_a_different_parent_keeps_its_trigger_debit() {
             .approve(OWNER, &txt)
             .unwrap();
         let body = ORDINARY.challenge_body(p, "processing");
+        p.expect_conflict(auth.observation().observed_by());
         p.queue(
             p.kid(ORDINARY.challenge, "BQ", "{}", &STAR.response(&body, "Bg"))
                 .effect(),
@@ -847,3 +850,6 @@ fn an_invalid_direct_challenge_withdraws_an_earlier_sibling_approval() {
         assert_eq!(p.identities(), before);
     });
 }
+
+#[path = "dns/diagnostics.rs"]
+mod diagnostics;

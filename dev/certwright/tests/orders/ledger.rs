@@ -52,6 +52,7 @@ type HeadAction = Box<dyn FnOnce() -> AdapterResult<()> + Send>;
 pub(super) struct Log {
     facts: Vec<Fact>,
     pub(super) collection: Option<CollectionBudget>,
+    pub(super) conflict: Option<ObservationId>,
     pub(super) budget: Option<AdapterResult<certwright::BudgetStatus>>,
     pub(super) before_dispatch: Option<(Purpose, Box<dyn FnOnce() + Send>)>,
     pub(super) after_head: Option<(Method, HeadAction)>,
@@ -61,7 +62,7 @@ impl Log {
     // The parent is admitted first, then its nonce children complete before its own dispatch.
     // These scripts use no durable retries or concurrent operations.
     pub(super) fn check(&self, evidence: &Evidence) {
-        assert!(self.after_head.is_none() && self.budget.is_none());
+        assert!(self.after_head.is_none() && self.budget.is_none() && self.conflict.is_none());
         let mut expected = Vec::new();
         let rows = &evidence.attempts;
         for row in rows {
@@ -393,6 +394,16 @@ impl Observer for Journal {
             _ => None,
         };
         assert_eq!(event.conflicting_order_location(), expected);
+        let selection = if event.kind() == ObservationKind::Headers
+            && matches!(
+                event.plan().purpose(),
+                Purpose::ReadChallenge | Purpose::Acknowledge
+            ) {
+            self.log.lock().unwrap().conflict.take()
+        } else {
+            None
+        };
+        assert_eq!(event.conflicting_challenge(), selection);
         let id = event.plan().attempt();
         let method = event.plan().method();
         let status = event.receipt().status();

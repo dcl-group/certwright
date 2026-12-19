@@ -379,6 +379,11 @@ impl Peer {
         log.after_head = Some((method, Box::new(action)));
     }
 
+    pub(super) fn expect_conflict(&self, selection: certwright::ObservationId) {
+        let mut log = self.log.lock().unwrap();
+        assert!(log.conflict.replace(selection).is_none());
+    }
+
     pub(super) fn expect_collection(&self, budget: certwright::CollectionBudget) {
         self.log.lock().unwrap().collection = Some(budget);
     }

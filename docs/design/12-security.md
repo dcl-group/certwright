@@ -54,7 +54,10 @@ decision. Negative tests must verify the actual output. Display, Debug, error so
 tracing and metrics must exclude key material including accidental PKCS #8 or PEM input,
 Replay-Nonce values, EAB identifiers, MACs, JWS bodies, tokens, TXT values, raw account data,
 sensitive URLs and arbitrary bodies. Retain only bounded, explicitly accessed remote detail. Treat
-caller-supplied correlation values as sensitive unless validated for the sink.
+caller-supplied correlation values as sensitive unless validated for the sink. The
+[issuance diagnostics test](../../dev/certwright/tests/orders/dns/diagnostics.rs) checks application
+output from a failed DNS-01 acknowledgment with a returned TXT value. Callers must keep explicitly
+accessed values out of their own telemetry.
 
 Allowlist safe categories, operation, stage, status and durations. Never use a remote string as a
 log template, metric label or executable link. Store only the
