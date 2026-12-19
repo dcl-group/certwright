@@ -18,7 +18,7 @@ use std::{
 
 use crate::{
     AccountClaim, AccountId, AccountRole, AttemptId, FailureKind, IsolatedRegistry, OperationId,
-    PinBinding, PinIntent, PinReservation, Registry, RegistryError,
+    PinBinding, PinIntent, PinReservation, Registry, RegistryError, ReleaseProof,
 };
 
 use super::{ENDPOINTS, Fixture, Log, Mark, Reply, Script, claim, delay, drive, journal_id, setup};
@@ -38,6 +38,7 @@ const PIN_REQUEST: &str = "RESERVE-FIXTURE-ONE";
 enum Cut {
     Recorded(usize),
     LostPinReply,
+    FencedPin,
 }
 
 impl Cut {
@@ -45,6 +46,7 @@ impl Cut {
         match self {
             Self::Recorded(n) => n.to_string(),
             Self::LostPinReply => String::from("pin"),
+            Self::FencedPin => String::from("fenced"),
         }
     }
 
@@ -52,13 +54,14 @@ impl Cut {
         match self {
             Self::Recorded(n) => &TRACE[..n],
             Self::LostPinReply => b"A",
+            Self::FencedPin => b"AX",
         }
     }
 
     fn signal(self) -> &'static str {
         match self {
             Self::Recorded(_) => PAUSED,
-            Self::LostPinReply => PIN_REQUEST,
+            Self::LostPinReply | Self::FencedPin => PIN_REQUEST,
         }
     }
 }
@@ -137,6 +140,9 @@ fn worker() {
     let Ok(value) = env::var(CHILD) else { return };
     let cut = if value == "pin" {
         Cut::LostPinReply
+    } else if value == "fenced" {
+        assert!(env::var_os(REOPEN).is_some());
+        Cut::FencedPin
     } else {
         let n = value.parse::<usize>().unwrap();
         assert!((1..=TRACE.len()).contains(&n));
@@ -214,6 +220,23 @@ impl Workspace {
             .sync_all()
             .unwrap();
         workspace
+    }
+
+    // Only the parent owns the surviving inventory. All workers have exited. In this serial
+    // scenario the only allocated attempt had not received its reservation or any admission.
+    // Model a caller's authoritative sweep. A missing reply alone would not justify release.
+    fn fence_lost_pin(&mut self, binding: &PinBinding) -> ReleaseProof {
+        assert_eq!(self.cut, Cut::LostPinReply);
+        assert_eq!(binding, &first_request());
+        let path = self.path.join(RECORD);
+        assert_eq!(read(File::open(&path).unwrap()), b"A");
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(b"X").unwrap();
+        file.sync_all().unwrap();
+        drop(file);
+        self.cut = Cut::FencedPin;
+        assert_eq!(read(File::open(path).unwrap()), self.cut.prefix());
+        ReleaseProof::fenced(binding.clone())
     }
 
     fn run(&self, reopen: bool, while_paused: impl FnOnce()) {
@@ -295,7 +318,7 @@ fn first_request() -> PinBinding {
 
 #[test]
 fn the_registry_keeps_its_pin_when_the_worker_dies_before_the_reply() {
-    let workspace = Workspace::new(Cut::LostPinReply);
+    let mut workspace = Workspace::new(Cut::LostPinReply);
     let binding = first_request();
     let intent = binding.intent();
     let owner = intent.claim();
@@ -348,4 +371,45 @@ fn the_registry_keeps_its_pin_when_the_worker_dies_before_the_reply() {
         }
         drive(registry.revalidate_pin(&witness)).unwrap();
     }
+
+    // Design §5.5. Simulate loss of the first release reply and replay only the durable fence.
+    let proof = workspace.fence_lost_pin(&binding);
+    for _ in 0..2 {
+        drive(registry.release_pin(&binding, &proof)).unwrap();
+        workspace.run(true, || {});
+        assert_eq!(
+            drive(registry.revalidate_pin(&witness)),
+            Err(RegistryError::InvalidBinding)
+        );
+        assert_eq!(
+            drive(registry.reserve_account_key(owner, &binding)),
+            Err(RegistryError::InvalidBinding)
+        );
+        assert_eq!(
+            drive(registry.account_role(scope, owner)),
+            Ok(AccountRole::Pending)
+        );
+    }
+    // A distinct, newly authorized allocation can pin again. A delayed cleanup for the old
+    // allocation cannot release this pin. No account request is sent by the sweep.
+    let fresh = PinIntent::registration(
+        scope.clone(),
+        OperationId::new([7; 16]).unwrap(),
+        owner.clone(),
+        intent.target().clone(),
+    )
+    .unwrap();
+    let next = PinBinding::new(journal_id(), AttemptId::new([8; 16]).unwrap(), fresh);
+    let PinReservation::Pinned(successor) =
+        drive(registry.reserve_account_key(owner, &next)).unwrap()
+    else {
+        panic!("the closed allocation cannot keep the live pin");
+    };
+    assert_ne!(witness.pin(), successor.pin());
+    assert_eq!(
+        drive(registry.release_pin(&next, &proof)),
+        Err(RegistryError::InvalidBinding)
+    );
+    drive(registry.release_pin(&binding, &proof)).unwrap();
+    drive(registry.revalidate_pin(&successor)).unwrap();
 }

@@ -143,6 +143,8 @@
   application panic after a verified rejection.
 - Added a Node.js recipient for 386 freshly generated ES256 envelopes, including all permitted nonce
   widths and exact URL and request size ceilings.
+- Extended the lost reservation reply test through an explicit dispatch fence, repeated cleanup and
+  a distinct allocation. The original proof cannot release the successor.
 - Required both restarted workers to reach the journal fence. Checked encoded JWS and EAB segments
   and caller correlation in diagnostic output.
 - Isolated signed test artifacts and matched admission with wire counts. Checked the nonce GET limit

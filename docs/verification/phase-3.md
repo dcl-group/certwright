@@ -192,6 +192,12 @@ worker before acknowledging it. Only the allocation has reached the journal. Bot
 pin in force. Repeating the original reservation in the inventory returns the same witness, a new
 attempt for that owner defers and a different owner receives `KeyConflict`.
 
+After those two refusals the parent checks the single allocated attempt, the recorded prefix and the
+death of the only possible owner. It writes and synchronizes a dispatch fence before releasing the
+pin. Two more restarts refuse the closed attempt. Repeating the release works, and the old proof
+cannot close a new reservation. This fixture models the inventory owner's administrative cleanup
+with a private test proof. A caller cannot construct a release proof from a saved attempt ID.
+
 The inventory stays in a live process throughout this last test. It provides no evidence of
 inventory restoration, remote reconciliation, storage authentication or power loss tolerance. The
 [nine discovery scenarios](phase-2.md#worker-loss) remain separate and keep their TLS peer alive
