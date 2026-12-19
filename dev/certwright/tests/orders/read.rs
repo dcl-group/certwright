@@ -438,3 +438,65 @@ fn an_interrupted_order_read_with_an_unexpected_location_suspends_the_prior_read
         });
     }
 }
+
+// RFC 8555 §7.1.6 and design §7.2. A delayed read must not revive DNS,
+// certificate or CSR authority, even when it uses a reference predating the last observation.
+#[test]
+fn older_statuses_cannot_reopen_an_issued_failed_or_processing_order() {
+    for (current, stale) in [
+        ("invalid", "pending"),
+        ("invalid", "ready"),
+        ("invalid", "valid"),
+        ("processing", "pending"),
+        ("processing", "ready"),
+        ("valid", "ready"),
+    ] {
+        both(10, &[3, 5], |p, account| {
+            let created = p.created(account, "pending");
+            let body = p.order(current, "");
+            p.nonce("BA");
+            p.queue(p.kid(ORDER, "BA", "", &Reply::json(200, &body).nonce("BQ")));
+            let later = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap();
+            p.check_order(&later, OrderOrigin::Read);
+            assert_eq!(later.value.certificate().is_some(), current == "valid");
+            let echo = if current == "valid" {
+                format!(r#","certificate":"{}""#, p.url(CERTIFICATE))
+            } else {
+                String::new()
+            };
+            let old = p.order(stale, &echo);
+            p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &old)));
+            let failed = p
+                .run(p.client.read_order(&p.op(), account, created.reference()))
+                .unwrap_err();
+            assert_eq!(failed.kind, FailureKind::BindingMismatch);
+            assert_eq!(
+                failed.evidence.binding_conflict,
+                Some(BindingConflict::Provisional)
+            );
+            let row = post(
+                &failed.evidence,
+                Purpose::ReadOrder,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert!(row.issuance.order().is_none());
+            assert!(later.value.certificate().is_none());
+
+            // The state disagrees. The immutable name set and order URL still match.
+            p.nonce("Bg");
+            p.queue(p.kid(ORDER, "Bg", "", &Reply::json(200, &body)));
+            let confirmed = p
+                .run(
+                    p.client
+                        .read_order(&p.op(), account, later.value.reference()),
+                )
+                .unwrap();
+            assert_eq!(confirmed.value.status().as_str(), current);
+            assert_eq!(confirmed.value.certificate().is_some(), current == "valid");
+            assert!(confirmed.value.ready().is_none());
+        });
+    }
+}

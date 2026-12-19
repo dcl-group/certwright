@@ -303,3 +303,51 @@ fn optional_default_profile_and_unknown_status_survive_without_implying_validity
     );
     assert!(cx.restore_order(&changed, &trusted).is_ok());
 }
+
+// RFC 8555 §§7.1.6 and 7.4. Compare a restored observation with independent prior facts.
+// Polling can skip intermediate states. An orderNotReady read may still report pending.
+#[test]
+fn restoration_cannot_reset_terminal_or_processing_state() {
+    let cx = Context::new();
+    let document = |status: &str| {
+        let mut fields = Resource::Order.fields();
+        fields.insert("status".to_owned(), json!(status));
+        if status != "valid" {
+            fields.remove("certificate");
+        }
+        to_vec(&fields).unwrap()
+    };
+    for (prior, accepted) in [
+        ("invalid", &["invalid"][..]),
+        ("valid", &["valid"][..]),
+        ("processing", &["processing", "valid", "invalid"][..]),
+    ] {
+        let trusted = cx.restore_order(&document(prior), &cx.trusted).unwrap();
+        for next in [
+            "pending",
+            "ready",
+            "processing",
+            "invalid",
+            "valid",
+            "opaque",
+        ] {
+            let result = cx.restore_order(&document(next), trusted.reference());
+            if accepted.contains(&next) {
+                let record = result.unwrap();
+                assert_eq!(
+                    record.reference().details().unwrap().status().as_str(),
+                    next
+                );
+            } else {
+                assert_eq!(result.unwrap_err(), ResumeError::BindingMismatch);
+            }
+        }
+    }
+    let ready = cx.restore_order(&document("ready"), &cx.trusted).unwrap();
+    for state in ["pending", "valid", "processing", "opaque"] {
+        assert!(
+            cx.restore_order(&document(state), ready.reference())
+                .is_ok()
+        );
+    }
+}

@@ -250,6 +250,8 @@
   original representation on restore.
 - Aligned the error reported for a usable badNonce replacement without enough HTTP credit. Keep
   definitive rejection evidence and never allocate an unfunded retry.
+- Keep delayed order responses and restored records from reopening a terminal order or returning
+  from processing to a new validation or submission.
 - Allow an explicit finalization after a definitive terms refusal, complete operator confirmation
   and a fresh ready observation. Preserve the same CSR and key. Never repeat an uncertain
   submission.

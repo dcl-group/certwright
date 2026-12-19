@@ -45,6 +45,16 @@ changes before any CSR submission. See
 | invalid    | Return context and problem. A replacement needs a separate caller decision.                                          |
 | unknown    | Preserve the bounded status and stop.                                                                                |
 
+A delayed response can arrive after issuance started or the order reached a terminal state. Compare
+the last accepted observation even when the caller uses an older reference. Under
+[RFC 8555 §7.1.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.6), retain `invalid` and
+`valid` as terminal states. After `processing` accept only `processing` or a terminal response. On
+contradiction suspend active permissions, keep the prior facts and require reconciliation. A status
+disagreement alone is provisional. Independent changes to immutable resource bindings still require
+quarantine. Apply the same checks to restored records when earlier details are known. Allow skipped
+intermediate states and a pending read after `orderNotReady` under
+[§7.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.4).
+
 An order can begin ready. Do not assume one authorization per name. Retain the original
 authorization URL set, each expiry and the wildcard flag. An authorization for a wildcard contains
 the base name with `wildcard: true`. For a non-wildcard accept an absent member or `wildcard: false`

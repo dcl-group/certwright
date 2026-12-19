@@ -27,6 +27,17 @@ pub enum OrderStatus {
 redacted!(OrderStatus);
 
 impl OrderStatus {
+    // RFC 8555 §§7.1.6 and 7.4. A delayed response must not reopen an order
+    // that reached a terminal state or undo the start of issuance. A ready
+    // order can still need pending authorization work after orderNotReady.
+    fn accepts_later(&self, later: &Self) -> bool {
+        match self {
+            Self::Valid | Self::Invalid => self == later,
+            Self::Processing => matches!(later, Self::Processing | Self::Valid | Self::Invalid),
+            Self::Pending | Self::Ready | Self::Unknown(_) => true,
+        }
+    }
+
     pub(crate) fn observed(value: String) -> Self {
         match value.as_str() {
             "pending" => Self::Pending,
@@ -194,7 +205,7 @@ impl OrderDetails {
         {
             return Err(BindingConflict::Confirmed);
         }
-        if self.profile != later.profile {
+        if self.profile != later.profile || !self.status.accepts_later(&later.status) {
             return Err(BindingConflict::Provisional);
         }
         Ok(())
