@@ -45,7 +45,7 @@ pub(super) fn account(record: &AccountRecord) -> Result<Zeroizing<Vec<u8>>, Resu
     Ok(buffer)
 }
 
-fn storage(len: usize) -> Result<Zeroizing<Vec<u8>>, ResumeError> {
+pub(super) fn storage(len: usize) -> Result<Zeroizing<Vec<u8>>, ResumeError> {
     let mut buffer = Zeroizing::new(Vec::new());
     buffer
         .try_reserve_exact(len)
@@ -55,12 +55,12 @@ fn storage(len: usize) -> Result<Zeroizing<Vec<u8>>, ResumeError> {
 }
 
 #[derive(Default)]
-struct Document<'a> {
-    output: Option<&'a mut [u8]>,
-    bytes: usize,
-    members: usize,
-    longest: usize,
-    keys: usize,
+pub(super) struct Document<'a> {
+    pub(super) output: Option<&'a mut [u8]>,
+    pub(super) bytes: usize,
+    pub(super) members: usize,
+    pub(super) longest: usize,
+    pub(super) keys: usize,
 }
 
 impl fmt::Write for Document<'_> {
@@ -102,7 +102,7 @@ impl Document<'_> {
         self.write_char('}')
     }
 
-    fn key(&mut self, name: &str) -> fmt::Result {
+    pub(super) fn key(&mut self, name: &str) -> fmt::Result {
         if self.members != 0 {
             self.write_char(',')?;
         }
@@ -112,19 +112,19 @@ impl Document<'_> {
         write!(self, r#""{name}":"#)
     }
 
-    fn number(&mut self, name: &str, value: u64) -> fmt::Result {
+    pub(super) fn number(&mut self, name: &str, value: u64) -> fmt::Result {
         self.key(name)?;
         write!(self, "{value}")
     }
 
-    fn binary(&mut self, name: &str, bytes: &[u8]) -> fmt::Result {
+    pub(super) fn binary(&mut self, name: &str, bytes: &[u8]) -> fmt::Result {
         // RFC 7515 §2 and RFC 4648 §5. A 32-byte digest needs at most 43 unpadded symbols.
         let mut buffer = Zeroizing::new([0; HASH_CHARS]);
         let text = Base64UrlUnpadded::encode(bytes, &mut *buffer).map_err(|_| fmt::Error)?;
         self.text(name, text)
     }
 
-    fn text(&mut self, name: &str, value: &str) -> fmt::Result {
+    pub(super) fn text(&mut self, name: &str, value: &str) -> fmt::Result {
         self.key(name)?;
         self.write_char('"')?;
         // RFC 8259 §7. Checked URLs and status text already exclude control characters.

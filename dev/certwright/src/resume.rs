@@ -9,7 +9,10 @@ use crate::{AccountReference, Limits, Purpose, RecordId, RouteError, RoutingPoli
 
 mod decode;
 mod encode;
+mod issuance;
 mod utc;
+
+pub use issuance::*;
 
 /// Compact plaintext for a caller-controlled store (design §§10.1 and 12.3).
 ///
@@ -296,9 +299,9 @@ pub enum ResumeError {
     Unsupported,
     /// The record ID or revision differs from the caller's current pair.
     VersionMismatch,
-    /// The scope, key or confirmed URL differs from the trusted binding.
+    /// A saved coordinate or association differs from the trusted binding.
     BindingMismatch,
-    /// The observation time is invalid or cannot be represented exactly on this platform.
+    /// A stored instant is invalid or cannot be represented exactly on this platform.
     InvalidTime,
     /// The current routing policy denies a target for its required purpose.
     PolicyDenied,
@@ -315,8 +318,8 @@ impl fmt::Display for ResumeError {
             Self::InvalidRecord => "invalid or over-budget resume document",
             Self::Unsupported => "unsupported resume format or version",
             Self::VersionMismatch => "resume record ID or revision mismatch",
-            Self::BindingMismatch => "resume account binding mismatch",
-            Self::InvalidTime => "invalid or unrepresentable UTC observation time",
+            Self::BindingMismatch => "resume resource binding mismatch",
+            Self::InvalidTime => "invalid or unrepresentable UTC instant",
             Self::PolicyDenied => "resume target denied by routing policy",
             Self::LimitExceeded => "resume record exceeds an active limit",
             Self::Capacity => "resume buffer unavailable",

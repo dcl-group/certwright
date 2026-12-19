@@ -843,7 +843,7 @@ def main():
         for package in packages:
             verify_build(cargo, WORKSPACE, package)
 
-        # Exercise the structural budget, account object and record under unified JSON features.
+        # Exercise structural budgets and all resource records under unified JSON features.
         print("Checking unified JSON features", flush=True)
         unified = "serde_json/arbitrary_precision,serde_json/raw_value,serde_json/float_roundtrip"
         command = ("test", "--frozen", "-p", CLIENT, "--no-default-features")
@@ -854,6 +854,8 @@ def main():
             "--lib",
             "--test",
             "resume",
+            "--test",
+            "issuance_records",
             "--test",
             "contacts",
             "--test",

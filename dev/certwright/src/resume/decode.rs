@@ -57,23 +57,26 @@ pub(super) fn account(
     )
 }
 
-fn required<T>(field: Option<T>) -> Result<T, ResumeError> {
+pub(super) fn required<T>(field: Option<T>) -> Result<T, ResumeError> {
     field.ok_or(ResumeError::InvalidRecord)
 }
 
 // Encode the independently trusted bytes. Exact equality checks both identity and canonical
 // spelling, including unused pad bits, without importing an ID or digest from the document.
-fn matches_binary(saved: &str, trusted: &[u8]) -> bool {
+pub(super) fn matches_binary(saved: &str, trusted: &[u8]) -> bool {
     let mut buffer = Zeroizing::new([0; HASH_CHARS]);
     Base64UrlUnpadded::encode(trusted, &mut *buffer).is_ok_and(|text| text == saved)
 }
 
-fn text<'de, M: MapAccess<'de>>(map: &mut M, limit: usize) -> Result<Zeroizing<String>, M::Error> {
+pub(super) fn text<'de, M: MapAccess<'de>>(
+    map: &mut M,
+    limit: usize,
+) -> Result<Zeroizing<String>, M::Error> {
     map.next_value_seed(Text(limit)).map(Zeroizing::new)
 }
 
 #[derive(Default)]
-struct Header {
+pub(super) struct Header {
     schema: Option<u8>,
     kind: Option<Zeroizing<String>>,
     id: Option<Zeroizing<String>>,
@@ -86,7 +89,7 @@ struct Header {
 }
 
 impl Header {
-    fn member<'de, M: MapAccess<'de>>(
+    pub(super) fn member<'de, M: MapAccess<'de>>(
         &mut self,
         key: &str,
         map: &mut M,
@@ -109,7 +112,7 @@ impl Header {
         Ok(())
     }
 
-    fn check(
+    pub(super) fn check(
         self,
         kind: &str,
         expected: RecordVersion,
