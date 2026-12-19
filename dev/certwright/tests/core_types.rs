@@ -163,6 +163,8 @@ fn every_active_ceiling_can_only_decrease() {
     ceiling!(informational_responses, with_informational_responses, 4);
     ceiling!(header_fields, with_header_fields, 256);
     ceiling!(pre_ack_read_bytes, with_pre_ack_read_bytes, 8_192);
+    ceiling!(contacts, with_contacts, 16);
+    ceiling!(contact_bytes, with_contact_bytes, 2_048);
     ceiling!(profiles, with_profiles, 128);
     ceiling!(profile_name_bytes, with_profile_name_bytes, 256);
     ceiling!(

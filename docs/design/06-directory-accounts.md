@@ -80,6 +80,12 @@ See [RFC 8555 §7.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.3).
 | Read by account URL                                   | HTTP 200 with account status, contacts and listing capability   | Binding failure blocks all mutations                                                          |
 | Contact update                                        | HTTP 200 with updated account under the same URL                | Verify the requested change against the observed contacts                                     |
 
+Registration and lookup use `Purpose::NewAccount` at the directory endpoint. Validate the returned
+Location with `Purpose::ReadAccount`. Require `Purpose::UpdateContacts` separately at that same
+account URL for a replacement or clear. An approved listing URL uses `Purpose::ListOrders`. These
+route checks apply independently of account authorization. In particular, explicit pins for a
+private deployment have to cover each operation that uses them.
+
 Construction and lookup never register. Apply the
 [inventory preflight](05-crypto-jose.md#account-key-preflight) before signing a lookup under
 [RFC 8555 §7.3.1](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.1). A miss changes neither the

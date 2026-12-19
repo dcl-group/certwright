@@ -413,6 +413,8 @@ define_limits! {
     informational_responses, with_informational_responses, 4, "Informational heads per exchange.";
     header_fields, with_header_fields, 256, "Field occurrences across all response heads.";
     pre_ack_read_bytes, with_pre_ack_read_bytes, 8_192, "Plaintext bytes per read before acknowledgment.";
+    contacts, with_contacts, 16, "Account contact URI occurrences, including duplicates.";
+    contact_bytes, with_contact_bytes, 2_048, "UTF-8 bytes per contact URI after JSON decoding.";
     profiles, with_profiles, 128, "Profiles in a directory.";
     profile_name_bytes, with_profile_name_bytes, 256, "UTF-8 bytes in a decoded profile name.";
     profile_descriptor_bytes, with_profile_descriptor_bytes, 4_096, "Bytes in a profile descriptor.";

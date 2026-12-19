@@ -189,3 +189,5 @@
   journal or the inventory. No clock or cancellation callback runs under those locks.
 - Used one time sample for both the deadline and nonce age at signed handoff. Rechecked the
   directory binding after local callbacks in the wrapper and transport.
+- Added lowerable account contact limits. Account reads, contact updates and order listing now have
+  separate routing purposes.

@@ -38,9 +38,8 @@ impl Method {
     }
 }
 
-/// Directory resource class used when authorizing a destination.
-///
-/// These identify advertised endpoints. Observing an endpoint grants no permission to call it.
+/// Operation used to approve a route. Discovery alone grants no permission to call a URL.
+/// An account read and a contact update require separate approval even at the same target.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 #[non_exhaustive]
 pub enum Purpose {
@@ -50,6 +49,12 @@ pub enum Purpose {
     NewNonce,
     /// Register or find an account.
     NewAccount,
+    /// Read a confirmed account URL with POST-as-GET (RFC 8555 sections 6.3 and 7.3).
+    ReadAccount,
+    /// Replace or explicitly clear contacts (RFC 8555 §7.3.2).
+    UpdateContacts,
+    /// Read the authenticated account's order list or its next page (RFC 8555 §7.1.2.1).
+    ListOrders,
     /// Create an order.
     NewOrder,
     /// Submit a checked CSR at the ready order's exact endpoint (RFC 8555 §7.4).

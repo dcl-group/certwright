@@ -450,3 +450,33 @@ fn routine_output_hides_synthetic_inputs_and_dependency_errors() {
         assert!(error.source().is_none());
     }
 }
+
+#[test]
+fn account_resource_routes_have_independent_permissions_and_pins() {
+    // RFC 8555 §7.3 and design §6.2. An origin can serve several account operations.
+    let scope = scope("https://ca.example/directory");
+    let account = target("https://localhost:7443/account/1");
+    let local = Ipv4Addr::LOCALHOST.into();
+    let purposes = [
+        Purpose::NewAccount,
+        Purpose::ReadAccount,
+        Purpose::UpdateContacts,
+        Purpose::ListOrders,
+    ];
+    for allowed in purposes {
+        let policy = RoutingPolicy::new(scope.clone())
+            .with_origin(allowed, &account)
+            .unwrap();
+        assert_eq!(
+            policy.authorize(allowed, &account, &limits()),
+            Err(RouteError::AddressDenied)
+        );
+        let pinned = policy.with_address(allowed, &account, local).unwrap();
+        for selected in purposes {
+            assert_eq!(
+                pinned.authorize(selected, &account, &limits()).is_ok(),
+                selected == allowed
+            );
+        }
+    }
+}
