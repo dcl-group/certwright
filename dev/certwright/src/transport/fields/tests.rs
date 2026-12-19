@@ -37,6 +37,22 @@ fn nonce_and_cache_control_preserve_each_occurrence_without_formatting_values() 
 }
 
 #[test]
+fn nonce_ows_is_charged_but_not_retained() {
+    // RFC 9110 §5.5 and RFC 8555 §6.5.1. Charge the complete decoded occurrence.
+    let padded = format!("{}\tAA\t ", " ".repeat(8192));
+    let occurrences = [("REPLAY-Nonce", padded.as_bytes())];
+    let size = "REPLAY-Nonce".len() + padded.len() + 2;
+    let short = limits().with_header_bytes(size - 1).unwrap();
+    assert!(matches!(
+        ResponseFields::project(occurrences, &short),
+        Err(AdapterError::InvalidResponse)
+    ));
+    let exact = limits().with_header_bytes(size).unwrap();
+    let (fields, _) = ResponseFields::project(occurrences, &exact).unwrap();
+    assert!(fields.values("replay-nonce").eq([b"AA".as_slice()]));
+}
+
+#[test]
 fn validate_only_the_decoder_visible_fields() {
     let cl = ("CONTENT-length", b"2".as_slice());
     let te = ("Transfer-Encoding", b" \tChuNKeD\t".as_slice());

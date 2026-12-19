@@ -55,6 +55,7 @@ fn field(part: &[u8]) -> Option<Field<'_>> {
         b'R' => "Trailer",
         b'W' => "Retry-After",
         b'D' => "Date",
+        b'N' => "Replay-Nonce",
         _ => "Other",
     };
     Some((name, value))
@@ -153,6 +154,17 @@ fn exercise(input: &[u8]) -> Option<(Frame, RetryStatus, Option<Duration>)> {
         let (projected, evidence) =
             ResponseFields::project(fields.iter().copied(), &limits()).ok()?;
         let frame = transport::classify(&projected, method, status);
+        // RFC 9110 §5.5 and RFC 8555 §6.5.1. Field validation already excluded every other
+        // ASCII whitespace byte. Preserve order and multiplicity through ownership transfer.
+        let mut occurrences = projected.into_nonces();
+        for (_, value) in fields.iter().filter(|(name, _)| *name == "Replay-Nonce") {
+            assert!(
+                occurrences
+                    .next()
+                    .is_some_and(|v| v.as_slice() == value.trim_ascii())
+            );
+        }
+        assert!(occurrences.next().is_none());
         let evidence = if frame == Frame::Discard {
             RetryEvidence::Unavailable
         } else {

@@ -152,3 +152,5 @@
   evidence when fencing or pin release needs recovery.
 - Allowed overlapping nonce checkouts to select a newer concurrent insertion without extending its
   original lifetime or accepting a regressing clock.
+- Reused the charged Replay-Nonce field for storage. Canonicality checks now use fixed buffers so a
+  local allocation failure cannot trigger a fallback GET.

@@ -55,6 +55,19 @@ fn nonce(raw: &[u8]) -> Nonce {
 }
 
 #[test]
+fn canonical_field_keeps_its_original_wiping_allocation() {
+    // Successful validation cannot run out of storage after field projection (design §5.2).
+    let caps = limits();
+    let raw = [b'A'; 512];
+    let (fields, _) =
+        crate::transport::ResponseFields::project([("Replay-Nonce", &raw[..])], &caps).unwrap();
+    let address = fields.values("replay-nonce").next().unwrap().as_ptr();
+    let (status, nonce) = super::from_fields(fields.into_nonces(), &caps);
+    assert_eq!(status, NonceStatus::Valid);
+    assert!(nonce.unwrap().0.as_ptr() == address);
+}
+
+#[test]
 fn one_field_only_and_only_http_whitespace() {
     let caps = limits().with_nonce_bytes(2).unwrap();
     let inspect = |fields: &[&[u8]]| parse(fields.iter().copied(), &caps);

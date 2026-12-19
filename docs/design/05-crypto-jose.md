@@ -52,7 +52,10 @@ value, 1–512 ASCII bytes after HTTP whitespace handling, unpadded and decodabl
 byte-for-byte round trip as a local canonicality rule under
 [RFC 4648 §3.5](https://www.rfc-editor.org/rfc/rfc4648#section-3.5). Ignore an invalid or ambiguous
 field. In particular a length congruent to one modulo four cannot encode octets. This differs from a
-[DNS token](07-orders-dns01.md#73-present-observe-acknowledge).
+[DNS token](07-orders-dns01.md#73-present-observe-acknowledge). Charge the entire field before
+removing surrounding HTTP whitespace. Check canonicality in fixed wiping buffers and move the
+field's existing allocation into storage. This avoids classifying a second allocation failure as bad
+syntax, which could otherwise authorize a fallback GET.
 
 For [newNonce](https://www.rfc-editor.org/rfc/rfc8555#section-7.2), prefer HEAD 200 and also
 accept 204. Neither has a body. For 405, 501 or a successful 200/204 without a usable nonce, allow

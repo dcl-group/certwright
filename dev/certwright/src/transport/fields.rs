@@ -68,6 +68,13 @@ impl ResponseFields {
         })
     }
 
+    /// Transfer the already charged storage to the nonce parser without another allocation.
+    pub(crate) fn into_nonces(self) -> impl Iterator<Item = Zeroizing<Vec<u8>>> {
+        self.0
+            .into_iter()
+            .filter_map(|(key, value)| key.eq_ignore_ascii_case("replay-nonce").then_some(value))
+    }
+
     pub(crate) fn project<'a>(
         fields: impl IntoIterator<Item = (&'a str, &'a [u8])>,
         limits: &Limits,
@@ -90,9 +97,12 @@ impl ResponseFields {
             match name.to_ascii_lowercase().as_str() {
                 "retry-after" => retry_after.record(value)?,
                 "date" => date.record(value)?,
+                // RFC 9110 §5.5. Exclude OWS only after charging the full field. A checked
+                // nonce keeps this buffer for the lifetime of the reservation or cache entry.
+                "replay-nonce" => values.push((name.into(), transient(ows(value))?)),
                 "connection" | "content-length" | "content-type" | "content-encoding"
                 | "transfer-encoding" | "location" | "link" | "trailer" | "upgrade"
-                | "replay-nonce" | "cache-control" => {
+                | "cache-control" => {
                     values.push((name.into(), transient(value)?));
                 }
                 _ => {}

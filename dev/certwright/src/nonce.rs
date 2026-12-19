@@ -8,7 +8,7 @@ use std::{
 use base64ct::{Base64UrlUnpadded, Encoding};
 use zeroize::Zeroizing;
 
-use crate::{Limits, protocol::ows};
+use crate::Limits;
 
 mod cache_control;
 mod pool;
@@ -48,29 +48,21 @@ impl Hash for Nonce {
 impl Nonce {
     // RFC 8555 §§6.5.1–2 and RFC 4648 §§3.5, 5. Design §§4.3, 5.2 cap the encoded
     // length at 512, so at most 384 octets fit. Preserve the exact canonical spelling.
-    fn checked(value: &[u8], limits: &Limits) -> Option<Self> {
+    fn checked(value: Zeroizing<Vec<u8>>, limits: &Limits) -> Option<Self> {
         if value.is_empty() || value.len() > limits.nonce_bytes() {
             return None;
         }
         let mut bytes = Zeroizing::new([0; 384]);
-        let decoded = Base64UrlUnpadded::decode(value, &mut *bytes).ok()?;
-        let mut encoded = Zeroizing::new(Vec::new());
-        encoded.try_reserve_exact(value.len()).ok()?;
-        encoded.resize(value.len(), 0);
-        if Base64UrlUnpadded::encode(decoded, &mut encoded)
-            .ok()?
-            .as_bytes()
-            != value
-        {
-            return None;
-        }
-        Some(Self(encoded))
+        let decoded = Base64UrlUnpadded::decode(&value, &mut *bytes).ok()?;
+        let mut encoded = Zeroizing::new([0; 512]);
+        let canonical = Base64UrlUnpadded::encode(decoded, &mut *encoded).ok()?;
+        (canonical.as_bytes() == value.as_slice()).then_some(Self(value))
     }
 }
 
 /// Inspect the final field occurrences separately. A comma never separates nonce values.
-pub(crate) fn parse<'a>(
-    mut values: impl Iterator<Item = &'a [u8]>,
+pub(crate) fn from_fields(
+    mut values: impl Iterator<Item = Zeroizing<Vec<u8>>>,
     limits: &Limits,
 ) -> (NonceStatus, Option<Nonce>) {
     let Some(value) = values.next() else {
@@ -79,10 +71,21 @@ pub(crate) fn parse<'a>(
     if values.next().is_some() {
         return (NonceStatus::Multiple, None);
     }
-    match Nonce::checked(ows(value), limits) {
+    match Nonce::checked(value, limits) {
         Some(nonce) => (NonceStatus::Valid, Some(nonce)),
         None => (NonceStatus::Invalid, None),
     }
+}
+
+#[cfg(test)]
+pub(crate) fn parse<'a>(
+    values: impl Iterator<Item = &'a [u8]>,
+    limits: &Limits,
+) -> (NonceStatus, Option<Nonce>) {
+    from_fields(
+        values.map(|raw| Zeroizing::new(crate::protocol::ows(raw).to_vec())),
+        limits,
+    )
 }
 
 #[cfg(test)]

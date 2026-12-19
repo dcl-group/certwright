@@ -495,8 +495,8 @@ impl ResponseKey {
         let target = &self.0.target;
         let info = protocol::inspect(&head.fields, target, routing, limits, self.0.purpose);
         // RFC 8555 §§6.5.1 and 7.2. Only a trusted final head can supply this transient value.
-        let (nonce_status, nonce) = crate::nonce::parse(head.fields.values("replay-nonce"), limits);
         let no_store = crate::nonce::no_store(head.fields.values("cache-control"));
+        let (nonce_status, nonce) = crate::nonce::from_fields(head.fields.into_nonces(), limits);
         let metadata = ReceiptMetadata::new(
             framing,
             status,
