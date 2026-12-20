@@ -282,10 +282,16 @@ fn continue_once(
     paths: &[PathRef],
 ) {
     let p = case.peer;
-    let [failed, other, selected] = paths else {
-        panic!("one failed and two shared permissions")
+    let shared = match paths {
+        [failed, rest @ ..] if current.outstanding() == 0 => {
+            assert_eq!(failed.url(), current.paths()[4].url());
+            rest
+        }
+        rest => rest,
     };
-    assert_eq!(failed.url(), current.paths()[4].url());
+    let [other, selected] = shared else {
+        panic!("two shared permissions")
+    };
     assert_eq!(selected.url(), other.url());
     assert_eq!(selected.url(), current.paths()[7].url());
     assert_eq!(selected.incoming_sources().unwrap().len(), 2);
@@ -324,12 +330,13 @@ fn continue_once(
     );
     let observed = fetch(selected).unwrap();
     assert_eq!(observed.evidence.attempts.len(), 1);
-    let grant = current
-        .budget()
-        .byte_limit()
-        .checked_sub(current.spent_bytes())
+    let grant = observed.evidence.attempts[0].body_grant.unwrap();
+    let peak = current
+        .spent_bytes()
+        .checked_add(current.reserved_bytes())
+        .and_then(|total| total.checked_add(grant))
         .unwrap();
-    assert_eq!(observed.evidence.attempts[0].body_grant, Some(grant));
+    assert_eq!(peak, current.budget().byte_limit());
     assert!(observed.value.paths().is_empty());
     assert_eq!(
         other.fetched_by().unwrap(),
@@ -345,11 +352,17 @@ fn continue_once(
     assert_eq!(next.targets().len(), 6);
     assert_eq!(next.attempts_used(), 7);
     assert_eq!(next.alternates().len(), 4);
+    assert_eq!(next.reserved_bytes(), current.reserved_bytes());
+    assert_eq!(next.outstanding(), current.outstanding());
     let remaining = client
         .resume_paths(account, case.order.certificate().unwrap(), &next)
         .unwrap();
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].url(), failed.url());
+    if current.outstanding() == 0 {
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].url(), current.paths()[4].url());
+    } else {
+        assert!(remaining.is_empty());
+    }
     assert_eq!(p.signatures(), before);
 }
 
@@ -483,6 +496,51 @@ fn a_new_client_rebinds_only_unfinished_destinations_and_never_renews_any_grant(
             p.debits
                 .set(p.debits.get().checked_add(log.completed).unwrap());
         });
+    });
+}
+
+// Design §§8.3 and 10.1. A separate destination can use the free balance only.
+// Measure the peak at dispatch even when the final response uses fewer bytes.
+#[test]
+fn a_resumed_download_preserves_the_outstanding_sibling_reservation() {
+    run(5, |base| {
+        let p = base.peer;
+        let s = base.snapshot;
+        let mut rows = s.collection.attempts.to_vec();
+        let sibling = rows
+            .iter_mut()
+            .find(|r| r.target == s.paths[4].url())
+            .unwrap();
+        sibling.reserved = 1;
+        sibling.charge = CollectionCharge::Reserved;
+        let pending = History {
+            snapshot: PathSnapshot {
+                collection: CollectionSnapshot {
+                    attempts: &rows,
+                    debits: &debits(&rows),
+                    ..s.collection
+                },
+                ..s
+            },
+            ..*base
+        };
+        let prior = pending.round_trip(&pending.snapshot);
+        assert_eq!((prior.reserved_bytes(), prior.outstanding()), (1, 1));
+        let (client, log) = restart(p, &prior);
+        let (directory, account, order) = read(&pending, &client);
+        revalidate(&pending, &account, &order, |fresh| {
+            let current = fresh.round_trip(&fresh.snapshot);
+            assert_eq!(current.reserved_bytes(), 1);
+            let paths = client
+                .resume_paths(&account, order.certificate().unwrap(), &current)
+                .unwrap();
+            assert_eq!(paths.len(), 2);
+            continue_once(fresh, &client, &directory, &account, &current, &paths);
+        });
+        let log = log.lock().unwrap();
+        assert_eq!((log.completed, log.downloads), (5, 1));
+        p.debits
+            .set(p.debits.get().checked_add(log.completed).unwrap());
     });
 }
 

@@ -154,7 +154,9 @@ impl Observer for Store<'_> {
                 .budget()
                 .byte_limit()
                 .checked_sub(self.before.spent_bytes())
+                .and_then(|balance| balance.checked_sub(self.before.reserved_bytes()))
                 .unwrap()
+                .min(plan.body_limit())
         } else {
             plan.body_limit()
         };
