@@ -11,14 +11,21 @@ the exported API. Check that the [verification index](docs/verification/README.m
 tested revision for each claim. Compare its dependency counts, feature selections and package
 inventories with a clean build. Distinguish private test paths from public operations.
 
+See [the phase 6 verification record](docs/verification/phase-6.md) for the measured source
+revision, compiler matrix, local issuer results and worker counts.
+
 ## Local checks and CI
 
 Use rustup with Rust 1.99.0 (MSRV), stable and 1.100.1, Python 3.12 or newer, cargo-deny 0.20.2 and
 [Node.js](.node-version) with npm. Install Clippy and rustfmt on 1.100.1. Pin the strict lint and
 format toolchain so new stable lints enter through a reviewed update. Keep testing on rolling
 stable. The mock, standalone provider and HTTPS connector build AWS-LC and need a C compiler and
-native build tools. Socket tests require IPv4 and IPv6 loopback access. From the root of a clean
-checkout run
+native build tools. Socket tests require IPv4 and IPv6 loopback access. Use a temporary directory
+outside any Cargo workspace for the dependency checks and extracted packages. If you set `TMPDIR`,
+choose a location outside `dev/`. In particular, a path under `dev/target/` can cause Cargo to treat
+a temporary package as a member of the surrounding workspace.
+
+From the root of a clean checkout run
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund

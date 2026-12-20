@@ -1,10 +1,10 @@
 # Compatibility
 
-Development status as of 2026-12-20.
+Development status as of 2026-12-21.
 [Account operations](docs/verification/phase-4.md#local-account-interoperation),
 [ordinary issuance](docs/verification/phase-5.md#isolated-dns-01) and
-[renewal, replacement and revocation](dev/scripts/pebble/README.md#renew-and-revoke-the-original)
-have been exercised with local Pebble v2.10.3 in strict mode. No public CA has been tested.
+[renewal, replacement and revocation](docs/verification/phase-6.md#local-issuance-and-renewal) have
+been exercised with local Pebble v2.10.3 in strict mode. No public CA has been tested.
 
 | Surface                                       | Wire baseline                                                                                                                                                                                          | Client evidence                                                                                                                                    |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -72,9 +72,10 @@ It checks five independently generated P-256 requests and chains. Ordinary `Form
 rejects the
 [extra charset sent by this build](docs/design/16-decisions.md#1614-isolating-the-local-certificate-media-exception).
 All five successful reads explicitly selected `Formats::LocalPebble`. Do not extrapolate this result
-to other issuers or treat the fixture profile as a production media fallback. The
-[verification record](docs/verification/phase-5.md) identifies the measured source, extracted
-packages and [worker interruption cases](docs/verification/phase-5.md#worker-loss).
+to other issuers or treat the fixture profile as a production media fallback. See
+[ordinary issuance](docs/verification/phase-5.md) for the initial results and
+[renewal and recovery](docs/verification/phase-6.md) for the current source, extracted packages and
+[worker checks](docs/verification/phase-6.md#worker-loss).
 
 In the final pair the [host](dev/scripts/pebble/proof.py) checks each certificate before the client
 records its use. One unsigned ARI request precedes the replacement order. The client matches the
@@ -87,7 +88,9 @@ a lost Location acknowledgment and require a matching echo on an independent rea
 an acknowledged refusal from an incomplete body or unknown write.
 
 [Worker tests](dev/certwright/tests/restart.rs) compare the packaged application journal with an
-independently controlled TLS peer. They check only loss of a leased worker. The supervisor survives.
+independently controlled TLS peer. The supervisor survives worker loss. A
+[separate two-worker check](docs/verification/phase-6.md#two-simultaneous-workers) confirms that an
+interrupted download retains its charge across journal reopens.
 [Root rotation](dev/certwright/tests/trust_rotation.rs) requires the caller to update its generation
 and invalidate cached observations, including after a return to the original root set.
 
@@ -151,8 +154,14 @@ normalized chunked framing. It cannot certify raw Content-Length absence.
 The design treats discovery as unavailable and preserves reads of known orders. A
 [Boulder reuse path](https://github.com/letsencrypt/boulder/blob/v0.20261214.0/ra/ra.go#L2277-L2304)
 can return a pending order. Never infer a replacement from matching names. Verify the exact replaces
-echo before continuing. An alreadyRevoked response outside the initially recognized HTTP 400 form
-remains a typed problem. Record actual behavior per build.
+echo before continuing.
+
+[Issuing-account revocation](docs/design/16-decisions.md#1623-issuing-account-revocation) requires a
+complete HTTP 200 response with an empty body to confirm success. A nonempty 200 leaves the effect
+unknown. The distinct `AlreadyRevoked` result requires a complete HTTP 400 with the matching
+top-level problem and acknowledged rejection and settlement. A
+[well-formed HTTP 409 problem](dev/certwright/tests/revocation/outcomes.rs) with the same type
+remains an ACME failure. Record actual behavior per build.
 
 The [mock tests](dev/mock/tests/transport.rs) use ephemeral test roots and independent request
 decoding. They cover TLS versions, request matching, raw response faults and process interruption.
