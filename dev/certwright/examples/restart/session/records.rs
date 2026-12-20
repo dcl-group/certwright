@@ -7,7 +7,7 @@ use certwright::{
     AccountRecord,
     AdapterError::{Failed, PolicyDenied},
     Alternate, AwsLcCrypto, CertificateRecord, CertificateRef, CollectionRecord, Crypto, Digest,
-    OrderRecord, OrderReference, OrderSnapshot, PathReceipt, PathRecord, Primary,
+    OrderObservation, OrderRecord, OrderReference, OrderSnapshot, PathReceipt, PathRecord, Primary,
     ProvisionalOrderRecord,
 };
 use serde_json::{Value, json};
@@ -45,15 +45,20 @@ fn digest(row: &Value, key: &str) -> Result<Digest> {
 }
 
 impl Binding {
-    fn history(&self, log: &[Value]) -> Result<History> {
+    fn account_record(&self, log: &[Value]) -> Result<AccountRecord> {
         let first = log.first().ok_or(Failed)?;
-        let account = AccountRecord::decode(
+        Ok(AccountRecord::decode(
             text(first, "account")?.as_bytes(),
             version(5, 1)?,
             &self.account,
             &self.routes,
             &self.limits,
-        )?;
+        )?)
+    }
+
+    fn history(&self, log: &[Value]) -> Result<History> {
+        let first = log.first().ok_or(Failed)?;
+        let account = self.account_record(log)?;
         let pending = ProvisionalOrderRecord::decode(
             text(first, "pending")?.as_bytes(),
             version(6, 1)?,
@@ -64,34 +69,49 @@ impl Binding {
         )?;
         let mut order = pending.reference().clone();
         let mut certificates = BTreeMap::new();
-        for row in log.iter().filter(|v| text(v, "event") == Ok("order")) {
+        let mut settled = None;
+        for row in log {
+            if let Some(record) = row.get("order_v1").filter(|v| !v.is_null()) {
+                let rev = number(row, "id")?;
+                if text(row, "event")? != "settle"
+                    || text(row, "call")? != "order"
+                    || text(find(log, rev, "dispatch").ok_or(Failed)?, "call")? != "order"
+                {
+                    return Err(Failed.into());
+                }
+                let checked = OrderRecord::decode(
+                    record.as_str().ok_or(Failed)?.as_bytes(),
+                    version(6, rev)?,
+                    &account,
+                    &order,
+                    &self.routes,
+                    &self.limits,
+                )?;
+                order = checked.reference().clone();
+                settled = Some(checked);
+            }
+            if text(row, "event")? != "order" {
+                continue;
+            }
             let rev = number(row, "id")?;
+            let checked = settled.as_ref().ok_or(Failed)?;
             if certificates
                 .last_key_value()
                 .is_some_and(|(&last, _)| last >= rev)
+                || checked.version() != version(6, rev)?
                 || text(find(log, rev, "settle").ok_or(Failed)?, "result")? != "validated"
-                || text(find(log, rev, "dispatch").ok_or(Failed)?, "call")? != "order"
             {
                 return Err(Failed.into());
             }
-            let checked = OrderRecord::decode(
-                text(row, "order")?.as_bytes(),
-                version(6, rev)?,
-                &account,
-                &order,
-                &self.routes,
-                &self.limits,
-            )?;
             let certificate = CertificateRecord::decode(
                 text(row, "certificate")?.as_bytes(),
                 version(7, rev)?,
-                &checked,
+                checked,
                 &self.certificate,
                 self.grant.issuance(),
                 &self.routes,
                 &self.limits,
             )?;
-            order = checked.reference().clone();
             certificates.insert(rev, certificate);
         }
         Ok(History {
@@ -103,6 +123,25 @@ impl Binding {
 }
 
 impl Application {
+    // Keep comparison fields with the order settlement, before any live
+    // certificate handle or download result can be handed to the application.
+    pub(super) fn order_receipt(&self, view: &OrderObservation, rev: u64) -> Result<String> {
+        let b = &self.binding;
+        if view.observed_by().journal() != b.journal
+            || view.observed_by().attempt() != attempt(rev)?
+        {
+            return Err(Failed.into());
+        }
+        let account = b.account_record(&self.log.lock().map_err(|_| Failed)?)?;
+        let record =
+            OrderRecord::from_observation(version(6, rev)?, &account, view, &b.routes, &b.limits)?;
+        let bytes = record.encode()?;
+        if bytes.as_bytes().len() > b.limits.body_bytes() {
+            return Err(PolicyDenied.into());
+        }
+        Ok(encoded(&bytes)?.to_owned())
+    }
+
     pub(super) fn restore(&self) -> Result<Saved> {
         let log = self.log.lock().map_err(|_| Failed)?;
         let b = &self.binding;
@@ -202,8 +241,17 @@ impl Application {
             &b.routes,
             &b.limits,
         )?;
-        let mut row = json!({"event":"order","id":rev, "order":encoded(&order.encode()?)?,
-            "certificate":encoded(&certificate.encode()?)?});
+        {
+            let log = self.log.lock().map_err(|_| Failed)?;
+            let saved = find(&log, rev, "settle").ok_or(Failed)?;
+            if text(saved, "order_v1")?.as_bytes() != order.encode()?.as_bytes()
+                || saved["blocked"] != false
+            {
+                return Err(PolicyDenied.into());
+            }
+        }
+        let mut row =
+            json!({"event":"order","id":rev,"certificate":encoded(&certificate.encode()?)?});
         if self.visit {
             // Pin a new edge and primary artifact revision to the freshly observed order.
             let mut rows = self.log.lock().map_err(|_| Failed)?.clone();

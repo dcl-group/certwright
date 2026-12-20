@@ -13,6 +13,8 @@ mod issuer;
 mod peer;
 #[path = "orders/pki.rs"]
 mod pki;
+#[path = "restart/restrictions.rs"]
+mod restrictions;
 #[path = "restart/revocation.rs"]
 mod revocation;
 #[path = "../examples/restart/service.rs"]

@@ -38,6 +38,15 @@ pub(super) enum Boundary {
 
 pub(super) type Cut = (&'static str, &'static str, Boundary);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Response {
+    Normal,
+    DifferentAccount,
+    AccountStatus(&'static str),
+    InvalidOrder,
+    DifferentFinalize,
+}
+
 pub(super) struct Trial {
     pub(super) server: MockServer,
     pub(super) store: Supervisor,
@@ -50,6 +59,7 @@ pub(super) struct Trial {
     pub(super) offer: bool,
     pub(super) alternate: String,
     pub(super) disconnect: Option<Barrier>,
+    pub(super) response: Response,
     tls: TlsVersion,
     nonce: u8,
     wire: Vec<&'static str>,
@@ -82,6 +92,7 @@ impl Trial {
             rejection: None,
             limited: None,
             disconnect: None,
+            response: Response::Normal,
             tls,
             nonce: 0,
             wire: Vec::new(),
@@ -107,6 +118,9 @@ impl Trial {
         } else {
             "Content-Type: application/json\r\n".to_owned()
         };
+        if path == ACCOUNT && self.response == Response::DifferentAccount {
+            fields.push_str("Location: /accounts/other\r\n");
+        }
         if path == PRIMARY && self.offer && !problem {
             write!(
                 fields,
@@ -213,9 +227,14 @@ impl Trial {
         } else {
             "account"
         };
+        let status = match self.response {
+            Response::AccountStatus(value) => value,
+            _ => "valid",
+        };
+        let body = json!({"status":status}).to_string();
         self.queue(
             account,
-            self.post(ACCOUNT, "", r#"{"status":"valid"}"#, &first, Some(&second)),
+            self.post(ACCOUNT, "", &body, &first, Some(&second)),
         );
         if count == 3 {
             return;
@@ -239,14 +258,23 @@ impl Trial {
             );
             return;
         }
-        let order = format!(
-            r#"{{
+        let finalize = if self.response == Response::DifferentFinalize {
+            2
+        } else {
+            1
+        };
+        let mut order = json!({
             "status":"valid","expires":"2030-01-02T00:00:00Z",
-            "identifiers":[{{"type":"dns","value":"example.org"}},{{"type":"dns","value":"*.example.org"}}],
-            "authorizations":["{origin}/auth/apex","{origin}/auth/wild"],
-            "finalize":"{origin}/finalize/1","certificate":"{origin}{PRIMARY}"
-        }}"#
-        );
+            "identifiers":[{"type":"dns","value":"example.org"},{"type":"dns","value":"*.example.org"}],
+            "authorizations":[format!("{origin}/auth/apex"), format!("{origin}/auth/wild")],
+            "finalize":format!("{origin}/finalize/{finalize}"),
+        });
+        if self.response == Response::InvalidOrder {
+            order["status"] = json!("invalid");
+        } else {
+            order["certificate"] = json!(format!("{origin}{PRIMARY}"));
+        }
+        let order = order.to_string();
         let third = self.fresh();
         self.queue("order", self.post(ORDER, "", &order, &second, Some(&third)));
         if count == 4 {

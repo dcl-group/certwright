@@ -4,14 +4,14 @@
 use std::{future::ready, time::UNIX_EPOCH};
 
 use certwright::{
-    AccountClaim, AccountKey, AccountRole,
+    AccountClaim, AccountKey, AccountRole, AccountStatus,
     AdapterError::{BudgetExhausted, Failed, PolicyDenied},
     AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptOrigin,
     BudgetStatus, Certainty, CloseRequest, Crypto, Dispatch, DispatchRequest, Durability,
     ExclusionWitness, Formats, Issuance, JournalId, Method, Observation, ObservationKind, Observer,
-    PinBinding, PinReservation, Plan, Purpose, Receipt, Registry, RegistryError, RegistryId,
-    RegistryResult, Rejection, ReleaseProof, RevocationAccess, RevocationReason, Scope, Settlement,
-    Signature, Signer, Stage, UnsentProof,
+    OrderStatus, PinBinding, PinReservation, Plan, Purpose, Receipt, Registry, RegistryError,
+    RegistryId, RegistryResult, Rejection, ReleaseProof, RevocationAccess, RevocationReason, Scope,
+    Settlement, Signature, Signer, Stage, UnsentProof,
 };
 use serde_json::{Value, json};
 
@@ -551,7 +551,14 @@ impl Journal<'_> {
                     .checked_add(u64::from(elapsed.subsec_nanos() != 0))
             });
         let until = if hold { earliest } else { None };
-        let blocked = (hold && until.is_none())
+        // A checked Location on the account itself must agree with the KID.
+        // Never learn an account binding from an error, a nonce or an order.
+        let account_conflict = matches!(receipt, Receipt::Headers(head)
+            if head.status() == 200
+            && matches!(event.plan().purpose(), Purpose::ReadAccount | Purpose::ReadAccountForRevocation)
+            && head.info().location().is_some_and(|url| url != self.0.binding.account.url().as_str()));
+        let blocked = account_conflict
+            || (hold && until.is_none())
             || event.conflicting_order_location().is_some()
             || matches!(
                 event.kind(),
@@ -598,10 +605,26 @@ impl Journal<'_> {
         } else {
             "unknown"
         };
+        // RFC 8555 §§7.1.2–3 and 7.1.6. A terminal account or order must
+        // survive even if the worker never receives this acknowledgment.
+        let account = row.account_status.as_deref().map(|status| match status {
+            AccountStatus::Valid => "valid",
+            AccountStatus::Deactivated => "deactivated",
+            AccountStatus::Revoked => "revoked",
+            _ => "unknown",
+        });
+        let order = row.issuance.order();
+        // A projection outside this demo's store profile needs manual reconciliation.
+        let saved = order.and_then(|view| self.0.order_receipt(view, id).ok());
+        let blocked = matches!(account, Some("deactivated" | "revoked"))
+            || row.issuance.binding_conflict().is_some()
+            || row.issuance.superseded_order().is_some()
+            || (order.is_some() && saved.is_none())
+            || order.is_some_and(|view| view.details().status() == &OrderStatus::Invalid);
         self.0.append(
             json!({"event":"settle","id":id,"call":self.0.permitted(settlement.plan())?,"result":result,"spent":settlement.body_charge(),
             "handed_off":row.handed_off(),"lost_hold":settlement.may_have_lost_hold(),
-            "blocked":row.issuance.binding_conflict().is_some()}),
+            "account_status":account, "order_v1":saved, "blocked":blocked}),
         )
     }
 }

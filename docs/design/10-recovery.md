@@ -40,6 +40,14 @@ grant credit to its successor. Settlement and the atomic attachment of an artifa
 decisions. The [loopback checks](../../dev/certwright/tests/restart.rs) interrupt each side of those
 decisions and test a separate revocation approval.
 
+The [restriction checks](../../dev/certwright/tests/restart/restrictions.rs) carry a conflicting
+account Location across a worker exit at the header commit. A deactivated or revoked account blocks
+both revocation roles at settlement. An unknown status leaves the next worker dependent on a fresh
+confirmation. The order settlement stores its complete v1 comparison record even if delivery of the
+certificate reference never finishes. Check subsequent order reads against those fields. An invalid
+order remains terminal. A matching read can supply a fresh certificate reference without changing
+the prior issuance.
+
 The [acceptance check](../../dev/certwright/tests/restart/alternates.rs) commits the caller's
 independent decision and corresponding artifact revision together. Stopping either side of the write
 leaves exactly the previous or the next complete version. A later path visit preserves that

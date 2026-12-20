@@ -325,3 +325,5 @@
   restoration. Preserve a sibling's reserved bytes in the continuation test observer.
 - Expose a checked account status at settlement, including on a denied refresh of a retired issuer.
   Keep terminal evidence available when a worker loses the response.
+- Retain account conflicts at the header commit and the checked order fields at settlement in the
+  supervised example. Reject a changed finalize target before downloading a certificate.
