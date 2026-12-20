@@ -108,8 +108,10 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 - [`ari`](src/ari.rs) processes raw DER and JSON separately. Generated certificates vary the key
   identifier and positive serial from
   [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1). Decode the resulting path
-  components independently. Compare generated window instants and the display reference. The harness
-  limits renewal JSON to 64 KiB and certificate DER to 1 MiB.
+  components independently. Vary [issuer names](src/ari/issuer.rs) with and without a key. Preserve
+  the result for a valid pair, then reject an incomplete or nonminimal object identifier or a
+  malformed explicit value after a valid first name. Compare generated window instants and the
+  display reference. The harness limits renewal JSON to 64 KiB and certificate DER to 1 MiB.
 - [`url`](src/references.rs) checks exact spelling, reference resolution, route authorization and
   lowered limits. A separate RFC 3986 comparison covers dot-segment-free paths, including empty
   queries and network-path references. It also requires acceptance for a known-valid subset. The

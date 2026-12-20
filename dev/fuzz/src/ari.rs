@@ -17,6 +17,8 @@ use crate::{
     protocol::{DisplayReference, timestamp},
 };
 
+mod issuer;
+
 // Design §§4.3 and 9.1. Use one extra input byte for the certificate refusal.
 // Exercise a lower caller body limit independently of the certificate size.
 const DER_CAP: usize = 1_048_576;
@@ -128,6 +130,7 @@ fn generated_der(input: &[u8]) {
     let id = identify(&certificate(&serial, &field)).unwrap().unwrap();
     let (left, right) = id.as_str().split_once('.').unwrap();
     assert!(octets(left) == key && octets(right) == serial);
+    issuer::check(&serial, &key, &id, b);
 
     // Noncanonical serial or duplicate key. The surrounding lengths stay valid.
     if a & 128 == 0 {
