@@ -335,6 +335,12 @@ partition its clients while sharing one authoritative ledger and inventory. Acro
 processes, recover protected observations and recheck all permissions in the host. A client-local
 marker cannot arbitrate independent workers.
 
+Report the checked account status to the observer at settlement. Waiting for the returned snapshot
+would omit adverse evidence on a denied retired refresh or a lost reply. A generic HTTP 200 cannot
+establish that the account is active. The attempt retains one bounded status value, including an
+unknown spelling with redacted formatting. Journal adapters must carry forward a terminal
+restriction even if no live view reached the application. No v1 bytes change.
+
 ## 16.13 Exposing a stored projection
 
 Use a crate-owned `EncodedRecord` for compact [v1 resource bytes](10-recovery.md#resume-v1). The

@@ -156,6 +156,12 @@ registration is decisive and the problem stays on the GET. This prevents a calle
 child's response as a rejection of the requested mutation. A shared, immutable projection avoids
 copying sensitive text. Body, subproblem and attempt ceilings apply independently.
 
+For an [account observation](06-directory-accounts.md#62-account-outcomes), inspect
+`AttemptSummary::account_status`. The client records a complete, bound response's status before
+checking whether the account can still be used. Keep this evidence even on a failed retired refresh
+or a lost settlement acknowledgment. A nonce, a problem or an incomplete account body supplies no
+account status. Only a fresh eligible account operation can grant a live view.
+
 For an embedded [order error](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) inspect
 `AttemptSummary::issuance` through `IssuanceEvidence::order_error()`. A decoded order may retain
 this diagnostic when publication or delivery fails. A listed candidate also exposes the embedded

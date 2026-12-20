@@ -1,5 +1,7 @@
 //! An operation signs only after admission. The HTTP path remains the same as for discovery.
 
+use std::sync::Arc;
+
 use zeroize::Zeroizing;
 
 use crate::{
@@ -21,6 +23,7 @@ pub(crate) struct Representation<'a> {
     pub(crate) operation: crate::OperationId,
     pub(crate) id: crate::ObservationId,
     pub(crate) facts: &'a mut crate::IssuanceEvidence,
+    pub(crate) account_status: &'a mut Option<Arc<crate::AccountStatus>>,
     pub(crate) head: &'a ReceiptMetadata,
     pub(crate) body: &'a [u8],
     pub(crate) original: Option<&'a Target>,
@@ -308,16 +311,17 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 permit,
                 attempt,
                 &payload,
-                |head, body, facts| {
+                |response| {
                     decode(Representation {
                         id: crate::ObservationId::new(
                             exchange.plan.journal(),
                             exchange.plan.attempt(),
                         ),
                         operation: exchange.plan.operation(),
-                        facts,
-                        head,
-                        body,
+                        facts: response.issuance,
+                        account_status: response.account_status,
+                        head: response.head,
+                        body: response.body,
                         original: state.original.as_ref(),
                         expected_eab: state
                             .external_binding

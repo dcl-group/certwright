@@ -73,6 +73,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             let url = self.account_location(identity, Intent::Read(reference), &reply)?;
             let document = account_wire::decode(reply.body, None, &self.limits)?;
             let status = AccountStatus::observed(document.status);
+            *reply.account_status = Some(Arc::new(status.clone()));
             // Withdraw earlier views even if settlement or delivery of this observation fails.
             self.accounts
                 .observe(identity.claim, &guard, url, &status)?;

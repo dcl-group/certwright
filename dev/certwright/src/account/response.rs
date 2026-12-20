@@ -1,5 +1,7 @@
 //! RFC 8555 §§7.1.2 and 7.3. Bind a complete representation to its own attempt.
 
+use std::sync::Arc;
+
 use crate::{
     Client, Clock, Contacts, Crypto, Failure, FailureKind, Method, Observer, Purpose, Target,
     Transport,
@@ -46,11 +48,14 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         identity: &AccountIdentity<'_, S, G>,
         guard: &AccountGuard,
         intent: Intent<'_>,
-        reply: &Representation<'_>,
+        reply: Representation<'_>,
     ) -> Result<Decoded<AccountSnapshot>, FailureKind> {
-        let url = self.account_location(identity, intent, reply)?;
+        let url = self.account_location(identity, intent, &reply)?;
         let document = wire::decode(reply.body, reply.expected_eab, &self.limits)?;
         let status = AccountStatus::observed(document.status);
+        // The journal needs adverse evidence even if this response loses publication.
+        let observation = reply.account_status;
+        *observation = Some(Arc::new(status.clone()));
         self.accounts.observe(identity.claim, guard, url, &status)?;
         let (origin, association) = match intent {
             Intent::Lookup => (AccountOrigin::Lookup, ExternalAssociation::Unproven),

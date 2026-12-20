@@ -174,6 +174,11 @@ pub struct AttemptSummary {
     pub finalize_retry: FinalizeRetry,
     /// An acknowledged transfer or closure. Absence after Reserve requires reconciliation.
     pub retry_handoff: Option<RetryHandoff>,
+    /// Checked account status on this attempt, including a terminal status that prevented
+    /// confirmation or revocation access. Commit it with the original account binding at
+    /// settlement. An absent status cannot clear an earlier restriction. This observation
+    /// alone grants no permission, even when the value is [valid](crate::AccountStatus::Valid).
+    pub account_status: Option<Arc<crate::AccountStatus>>,
     /// Resource-specific evidence for settlement and reconciliation, even when delivery stops.
     pub issuance: crate::IssuanceEvidence,
     /// Verified operator request from this signed attempt, including an incomplete challenge.
@@ -274,6 +279,7 @@ impl AttemptSummary {
             rejection: None,
             finalize_retry: FinalizeRetry::NoReservation,
             retry_handoff: None,
+            account_status: None,
             issuance: crate::IssuanceEvidence::default(),
             operator_action: None,
             headers_recorded: false,

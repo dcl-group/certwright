@@ -315,6 +315,16 @@ fn an_inactive_read_withdraws_previously_issued_update_authority() {
                 Certainty::NotApplicable,
             );
             assert!(read.value.status().as_str().eq(status));
+            let attempt = read.evidence.decisive_attempt().unwrap();
+            assert_eq!(attempt.account_status.as_deref(), Some(read.value.status()));
+            assert!(
+                read.evidence
+                    .attempts
+                    .iter()
+                    .filter(|row| row.parent.is_some())
+                    .all(|row| row.account_status.is_none())
+            );
+            assert!(!format!("{attempt:?}").contains("opaque-future-state"));
             assert!(read.value.usable().is_none() && created.usable().is_none());
             assert!(matches!(created.status(), AccountStatus::Valid));
             let before = p.identities();

@@ -88,6 +88,15 @@ struct Exchange<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> {
     plan: Plan,
 }
 
+// A success decoder can contribute checked facts before publication. It cannot
+// modify the original receipt, dispatch, byte charge or operation certainty.
+struct Response<'a> {
+    head: &'a ReceiptMetadata,
+    body: &'a [u8],
+    issuance: &'a mut crate::IssuanceEvidence,
+    account_status: &'a mut Option<Arc<crate::AccountStatus>>,
+}
+
 // A valid resource can leave the mutation unconfirmed (design §§3.2 and 6.2).
 // The observer needs that distinction before accepting the settlement.
 pub(crate) struct Decoded<T> {
@@ -516,7 +525,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             permit,
             attempt,
             payload,
-            |head, bytes, _| decode(head, bytes).map(Decoded::confirmed),
+            |response| decode(response.head, response.body).map(Decoded::confirmed),
             None,
         )
         .await
@@ -530,12 +539,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         permit: Permit<'_>,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(
-            &ReceiptMetadata,
-            &[u8],
-            &mut crate::IssuanceEvidence,
-        ) -> Result<Decoded<R>, FailureKind>
-        + Send,
+        decode: impl FnOnce(Response<'_>) -> Result<Decoded<R>, FailureKind> + Send,
         retry: Option<Retry<'_, '_>>,
     ) -> Result<R, FailureKind> {
         // Drop this marker before the slot. A woken waiter must already see any abandoned
@@ -576,12 +580,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(
-            &ReceiptMetadata,
-            &[u8],
-            &mut crate::IssuanceEvidence,
-        ) -> Result<Decoded<R>, FailureKind>
-        + Send,
+        decode: impl FnOnce(Response<'_>) -> Result<Decoded<R>, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         self.check()?;
         let client = self.client;
@@ -606,12 +605,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
         payload: &[u8],
-        decode: impl FnOnce(
-            &ReceiptMetadata,
-            &[u8],
-            &mut crate::IssuanceEvidence,
-        ) -> Result<Decoded<R>, FailureKind>
-        + Send,
+        decode: impl FnOnce(Response<'_>) -> Result<Decoded<R>, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         let client = self.client;
         let spec = RequestSpec {
@@ -731,12 +725,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt: &mut Attempt,
         stream: Option<(T::Body, Option<BodyLimits>)>,
         at: Duration,
-        decode: impl FnOnce(
-            &ReceiptMetadata,
-            &[u8],
-            &mut crate::IssuanceEvidence,
-        ) -> Result<Decoded<R>, FailureKind>
-        + Send,
+        decode: impl FnOnce(Response<'_>) -> Result<Decoded<R>, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         let Some(Receipt::Headers(head)) = attempt.summary.metadata.as_ref() else {
             return Err(FailureKind::InvalidResponse);
@@ -759,7 +748,13 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 if method == Method::Get && attempt.nonce.is_none() {
                     return Err(FailureKind::InvalidResponse);
                 }
-                let value = decode(head, &[], &mut attempt.summary.issuance)?.value;
+                let value = decode(Response {
+                    head,
+                    body: &[],
+                    issuance: &mut attempt.summary.issuance,
+                    account_status: &mut attempt.summary.account_status,
+                })?
+                .value;
                 attempt.summary.stage = Stage::Validated;
                 return Ok(value);
             }
@@ -802,7 +797,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt.summary.stage = Stage::BodyComplete;
         attempt.summary.body_bytes = Some(bytes.len());
         if status < 400 {
-            let decoded = decode(head, &bytes, &mut attempt.summary.issuance);
+            let decoded = decode(Response {
+                head,
+                body: &bytes,
+                issuance: &mut attempt.summary.issuance,
+                account_status: &mut attempt.summary.account_status,
+            });
             if attempt.summary.issuance.binding_conflict()
                 == Some(crate::BindingConflict::Confirmed)
             {

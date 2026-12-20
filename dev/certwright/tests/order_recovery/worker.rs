@@ -87,7 +87,7 @@ async fn work(store: &Inventory, run: Run) {
     assert!(reply.value.contacts().unwrap().as_slice().eq(&[contact]));
     let account = Account::new(&identity, reply.value.usable().unwrap());
     if store.worker == 1 {
-        create(store, &client, &account, run).await;
+        Box::pin(create(store, &client, &account, run)).await;
     } else {
         Box::pin(recover(store, &client, &account, run)).await;
     }

@@ -294,6 +294,7 @@ pub struct AttemptSummary {
     pub rejection: Option<RejectionEvidence>,
     pub finalize_retry: FinalizeRetry,
     pub retry_handoff: Option<RetryHandoff>,
+    pub account_status: Option<Arc<AccountStatus>>,
     pub issuance: IssuanceEvidence,
     pub operator_action: Option<OperatorAction>,
     pub headers_recorded: bool,

@@ -323,3 +323,5 @@
   histories. Keep the protocol parser usable separately from the client's recovery types.
 - Give each call in the restart example its own committed operation ID, including local account
   restoration. Preserve a sibling's reserved bytes in the continuation test observer.
+- Expose a checked account status at settlement, including on a denied refresh of a retired issuer.
+  Keep terminal evidence available when a worker loses the response.

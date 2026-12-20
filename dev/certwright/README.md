@@ -319,6 +319,11 @@ matching, CA-valid issuer grants a view for that issuance. No ordinary operation
 application observer must opt in with `supports_revocation`, implement `check_revocation` and
 recheck the protected decision atomically at every dispatch, including nonce acquisitions.
 
+Compare a checked account Location to the bound URL before acknowledging a successful account read.
+Keep any conflict in the shared store. At settlement retain `AttemptSummary::account_status` even
+when the caller receives no usable account. A terminal account status blocks later use of the
+issuer. An unknown status requires fresh confirmation.
+
 Use the original primary leaf DER with `revoke`. Distinguish `Revoked` from `AlreadyRevoked`. The
 latter requires a complete, acknowledged HTTP 400 problem. On uncertain delivery, preserve the debit
 and the attempt and stop for reconciliation. The local deployment decision is separate.

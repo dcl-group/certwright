@@ -68,6 +68,7 @@ fn journal(observer: &impl Observer, event: Observation<'_>, settlement: Settlem
         (plan.journal(), plan.attempt(), plan.claim());
     let _: (Option<&TermsConsent>, bool) = (plan.terms_consent(), plan.uses_external_binding());
     let _: Certainty = settlement.attempt().effect;
+    let _: Option<&AccountStatus> = settlement.attempt().account_status.as_deref();
     send::<AdapterResult<()>>(observer.observe(event));
     send::<AdapterResult<()>>(observer.settle(settlement));
 }

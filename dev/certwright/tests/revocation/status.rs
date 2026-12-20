@@ -91,6 +91,8 @@ fn adverse_retired_observation_invalidates_prior_views_even_if_settlement_is_los
                 (error.effect, error.stage),
                 (Certainty::NotApplicable, Stage::BodyComplete)
             );
+            let attempt = error.evidence.decisive_attempt().unwrap();
+            assert!(attempt.account_status.as_ref().unwrap().as_str().eq(status));
             let before = p.counts();
             for state in [&prior.value, issuer.active.as_revocation_only()] {
                 let op = p.approve(&issuer.record, Route::Retired, None);
