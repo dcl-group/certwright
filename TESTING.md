@@ -243,6 +243,11 @@ cargo test --locked -p certwright --features https --test restart --test replace
   the order refresh and candidate commit. Match the primary leaf exactly. Charge a different-leaf
   response and an interrupted attempt without creating another issuance. A subsequent worker
   restores both committed representations locally.
+- [Race two workers](dev/certwright/tests/restart/bounds.rs) for the final 1 MiB. Seven synthetic
+  failed reads and a verified primary account for the initial 7 MiB. Hold both dispatches until the
+  two reservations fill the 8 MiB limit. Kill one worker with a body read pending, reopen the
+  journal and replay the survivor's settlement twice. Check the original expiry, one refund, all ten
+  debits and the accepted primary after refusal of another visit.
 - [Check holds through worker loss](dev/certwright/tests/restart/holds.rs) on a 429, 503 or complete
   rate-limit problem. Test just before and exactly at the original deadline. A lost body decision
   requires a new floor measured from recovery. An explicit hold with missing advice blocks the job.

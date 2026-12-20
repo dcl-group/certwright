@@ -330,3 +330,5 @@
   supervised example. Reject a changed finalize target before downloading a certificate.
 - Check every authority issuer name when deriving an ARI identifier. Reject incomplete object
   identifiers, missing open values and malformed EDI or X.400 fields even when no key is present.
+- Exercise two processes competing for the final 1 MiB of a collection. Reopen the example store
+  after losing one worker. Verify one refund, the original deadline and the accepted primary.

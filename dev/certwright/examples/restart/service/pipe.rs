@@ -5,10 +5,10 @@ use std::io::{self, BufRead, Read, Write};
 use certwright::{AdapterError::Failed, AdapterResult};
 use zeroize::Zeroizing;
 
-pub(super) const FRAME: usize = 96 * 1024;
-pub(super) type Bytes = Zeroizing<Vec<u8>>;
+pub(crate) const FRAME: usize = 96 * 1024;
+pub(crate) type Bytes = Zeroizing<Vec<u8>>;
 
-pub(super) fn write(out: &mut impl Write, bytes: &[u8], limit: usize) -> AdapterResult<()> {
+pub(crate) fn write(out: &mut impl Write, bytes: &[u8], limit: usize) -> AdapterResult<()> {
     if bytes.len() > limit {
         return Err(Failed);
     }
@@ -18,7 +18,7 @@ pub(super) fn write(out: &mut impl Write, bytes: &[u8], limit: usize) -> Adapter
     out.flush().map_err(|_| Failed)
 }
 
-pub(super) fn read(input: &mut impl Read, limit: usize) -> AdapterResult<Bytes> {
+pub(crate) fn read(input: &mut impl Read, limit: usize) -> AdapterResult<Bytes> {
     let mut prefix = [0; 4];
     input.read_exact(&mut prefix).map_err(|_| Failed)?;
     let len = usize::try_from(u32::from_be_bytes(prefix)).map_err(|_| Failed)?;
@@ -34,7 +34,7 @@ pub(super) fn read(input: &mut impl Read, limit: usize) -> AdapterResult<Bytes> 
 const INVITE: &[u8] = b"certwright-demo-v1";
 const READY: &[u8] = b"certwright-worker-ready\n";
 
-pub(super) fn connect() -> AdapterResult<()> {
+pub(crate) fn connect() -> AdapterResult<()> {
     if read(&mut io::stdin().lock(), INVITE.len())?.as_slice() != INVITE {
         return Err(Failed);
     }
@@ -44,7 +44,7 @@ pub(super) fn connect() -> AdapterResult<()> {
     out.flush().map_err(|_| Failed)
 }
 
-pub(super) fn invite(input: &mut impl BufRead, out: &mut impl Write) -> AdapterResult<()> {
+pub(crate) fn invite(input: &mut impl BufRead, out: &mut impl Write) -> AdapterResult<()> {
     write(out, INVITE, FRAME)?;
     // The Rust test executable can emit a short preamble before running its selected worker.
     for line in input.take(1024).split(b'\n') {

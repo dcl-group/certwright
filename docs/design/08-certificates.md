@@ -146,3 +146,10 @@ cannot refund twice. Restore the ledger and original expiry before admitting mor
 local monotonic deadline from the remaining trusted UTC interval and the caller's shorter deadline.
 Stop on expiry or unreliable time. Never reset a budget on restart or discard an accepted primary
 when the collection ends.
+
+The [two-worker check](../../dev/certwright/tests/restart/bounds.rs) exercises a single writer
+serving two independent processes. After 7 MiB of charges it serializes two competing 1 MiB
+requests, assigning 768 KiB and 256 KiB. It retains the full first allowance after interrupted
+delivery. The second worker accounts for the received bytes. Reopening the file and processing the
+same settlement again leaves the committed revision unchanged. The writer retains its key and
+current ordinal throughout.

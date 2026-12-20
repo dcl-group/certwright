@@ -997,6 +997,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "only_a_committed_primary_satisfies_a_new_worker: test",
             "providers_at_one_url_keep_confirmations_keys_and_nonces_separate: test",
             "restart_worker: test",
+            "bounds::two_workers_share_the_last_mib_across_process_loss: test",
             "restrictions::a_conflicting_account_header_stops_both_revocation_roles_after_restart: test",
             "restrictions::an_unknown_account_status_requires_a_fresh_confirmation: test",
             "restrictions::invalid_order_settlement_blocks_a_contradictory_later_download: test",

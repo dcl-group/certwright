@@ -5,6 +5,8 @@
 
 #[path = "restart/alternates.rs"]
 mod alternates;
+#[path = "restart/bounds.rs"]
+mod bounds;
 #[path = "restart/holds.rs"]
 mod holds;
 #[path = "restart/issuer.rs"]

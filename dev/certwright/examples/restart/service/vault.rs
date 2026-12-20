@@ -21,7 +21,7 @@ const SEALED: usize = FRAME + MAX_TAG_LEN;
 const MAX_RECORDS: u32 = 512;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-pub(super) struct Vault {
+pub(crate) struct Vault {
     path: PathBuf,
     file: File,
     key: RandomizedNonceKey,
@@ -31,7 +31,7 @@ pub(super) struct Vault {
 }
 
 impl Vault {
-    pub(super) fn provision() -> AdapterResult<Self> {
+    pub(crate) fn provision() -> AdapterResult<Self> {
         let mut secret = Zeroizing::new([0; 32]);
         fill(&mut *secret).map_err(|_| Failed)?;
         let key = RandomizedNonceKey::new(&AES_256_GCM, &*secret).map_err(|_| Failed)?;
@@ -64,7 +64,7 @@ impl Vault {
         Ok(())
     }
 
-    pub(super) fn append(&mut self, expected: u32, bytes: &[u8]) -> AdapterResult<()> {
+    pub(crate) fn append(&mut self, expected: u32, bytes: &[u8]) -> AdapterResult<()> {
         self.check()?;
         if expected != self.count || self.count >= MAX_RECORDS || bytes.len() > FRAME {
             return Err(Failed);
@@ -96,7 +96,20 @@ impl Vault {
         Ok(())
     }
 
-    pub(super) fn load(&mut self) -> AdapterResult<Vec<Bytes>> {
+    // The test supervisor survives the worker. Replace its file handle and
+    // authenticate every committed row against the retained ordinal and length.
+    #[cfg(test)]
+    pub(crate) fn reopen(mut self) -> AdapterResult<Self> {
+        self.file = File::options()
+            .read(true)
+            .write(true)
+            .open(&self.path)
+            .map_err(|_| Failed)?;
+        self.load()?;
+        Ok(self)
+    }
+
+    pub(crate) fn load(&mut self) -> AdapterResult<Vec<Bytes>> {
         self.check()?;
         self.file.rewind().map_err(|_| Failed)?;
         let mut entries = Vec::new();
@@ -140,6 +153,7 @@ mod tests {
         assert!(vault.append(0, &vec![0; FRAME + 1]).is_err());
         vault.append(0, b"first").unwrap();
         let boundary = vault.end;
+        let mut vault = vault.reopen().unwrap();
         assert!(vault.append(0, b"stale").is_err());
         vault.append(1, b"second").unwrap();
         let rows = vault.load().unwrap();
@@ -148,6 +162,7 @@ mod tests {
         vault.file.set_len(boundary).unwrap();
         assert!(vault.load().is_err());
         assert!(vault.append(2, b"lost").is_err());
+        assert!(vault.reopen().is_err());
     }
 
     #[test]

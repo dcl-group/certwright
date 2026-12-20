@@ -19,9 +19,9 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 #[path = "service/pipe.rs"]
-mod pipe;
+pub(crate) mod pipe;
 #[path = "service/vault.rs"]
-mod vault;
+pub(crate) mod vault;
 
 use pipe::FRAME;
 use vault::Vault;
@@ -202,7 +202,7 @@ impl Supervisor {
     }
 }
 
-fn finished(child: &mut Child, began: Instant) -> bool {
+pub(crate) fn finished(child: &mut Child, began: Instant) -> bool {
     while began.elapsed() < WATCHDOG {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
