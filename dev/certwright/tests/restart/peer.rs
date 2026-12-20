@@ -1,6 +1,10 @@
 //! Independent issuance input and exact peer expectations. The worker never builds a script.
 
-use std::{fmt::Write, process::Command, time::Duration};
+use std::{
+    fmt::Write,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use base64ct::{Base64UrlUnpadded, Encoding};
 use certwright::{AwsLcCrypto, Crypto, Digest};
@@ -29,7 +33,7 @@ pub(super) enum Work {
     Retired,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) enum Boundary {
     Before,
     After,
@@ -325,6 +329,7 @@ impl Trial {
             job["approved"] = json!(self.approval.unwrap().as_bytes());
         }
         let mut pending = cut;
+        let started = Instant::now();
         let result = self
             .store
             .run(&mut command, &job, |event| {
@@ -342,7 +347,14 @@ impl Trial {
                 }
             })
             .unwrap();
-        assert!(pending.is_none(), "worker missed the selected transaction");
+        assert!(
+            pending.is_none(),
+            "worker missed {cut:?} on {:?} after {:?}, outcome {result:?}, {} of {} requests",
+            self.tls,
+            started.elapsed(),
+            self.server.journal().requests,
+            self.wire.len()
+        );
         // A worker that reached its cut or sent a report cannot initiate another request.
         // Every expected call here reached peer acceptance before the cut.
         assert_eq!(
