@@ -307,6 +307,8 @@
   decisions. Exercised changes to caller-supplied roots with outstanding permits.
 - Exercised an unsigned ARI request, an explicit replacement with matching echoes and revocation of
   the original certificate against local Pebble. Checked both certificates independently.
+- Check for a late Pebble container after a local Docker create timeout. Report uncertain cleanup
+  under the original label and never repeat creation.
 - Added parser campaigns for ARI and replacement orders. Extended the ordinary chain checks with
   explicit alternative visits and byte-for-byte comparisons of the original leaf.
 - Exercise replacement recovery across actual worker loss. A committed refusal may support a new

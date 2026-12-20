@@ -120,7 +120,10 @@ omits the `no-store` directive required by
 [client policy](../../../docs/design/05-crypto-jose.md#52-replay-protection) records this diagnostic
 and still requires a usable nonce. The fixture never caches HTTP responses.
 
-The driver prints aggregate counters, keeps generated keys out of Git and removes its containers on
-normal completion and handled failures. A machine or daemon crash can interrupt cleanup. Identify
-these temporary containers by the `certwright.fixture` label before any manual cleanup. No test
-root, DNS record or key should be installed on the host.
+The driver prints aggregate counters and keeps generated keys out of Git. Each disposable container
+has a unique `certwright.fixture` label. The driver checks removal after normal completion and on
+handled failures. A timed-out create can still finish inside the daemon. The driver waits up to 60
+additional seconds for that label, removes a late container by its full ID and preserves the
+original timeout. It never repeats creation. If confirmation times out, check the exact label in the
+diagnostic before any manual cleanup. A daemon or machine failure can interrupt this process. No
+test root, DNS record or key should be installed on the host.

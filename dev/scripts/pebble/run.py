@@ -12,6 +12,7 @@ import runpy
 import subprocess
 import tarfile
 import tempfile
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -67,6 +68,10 @@ def pinned(value):
     return value
 
 
+class DockerTimeout(RuntimeError):
+    """The local CLI stopped waiting before the daemon returned a result."""
+
+
 class Engine:
     """Local Docker with no image pulls, published ports, daemon mounts or host networking."""
 
@@ -90,7 +95,7 @@ class Engine:
                 env=self.env,
             )
         except subprocess.TimeoutExpired:
-            raise RuntimeError(f"Local Docker {args[0]} timed out") from None
+            raise DockerTimeout(f"Local Docker {args[0]} timed out") from None
         require(
             result.returncode == 0,
             f"Local Docker {args[0]} failed with status {result.returncode}",
@@ -125,17 +130,36 @@ class Engine:
             )
         print(f"Client Linux/amd64 {actual}, Pebble v2.10.3 at {VERSION}", flush=True)
 
+    def wait_for_creation(self, selector, label):
+        # A timed-out create can become visible after several empty listings.
+        # Query only this operation's unique label. Never repeat the create.
+        deadline = time.monotonic() + 60
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                listing = self.call(*selector, timeout=remaining)
+            except DockerTimeout:
+                break
+            if listing.strip():
+                return listing
+            if (remaining := deadline - time.monotonic()) > 0:
+                time.sleep(min(2, remaining))
+        raise RuntimeError(
+            f"Local Docker create timed out and cleanup remains unconfirmed for {label}"
+        )
+
     @contextlib.contextmanager
     def container(self, network, *args, start=True):
         label = "certwright.fixture=" + uuid.uuid4().hex
+        pending = False
         try:
-            cid = (
-                self.call(
+            try:
+                created = self.call(
                     "create", *RESTRICT, "--label", label, "--network=" + network, *args
                 )
-                .decode()
-                .strip()
-            )
+            except DockerTimeout:
+                pending = True
+                raise
+            cid = created.decode().strip()
             require(re.fullmatch(r"[a-f0-9]{64}", cid), "Missing container ID")
             if start:
                 self.call("start", cid)
@@ -150,9 +174,13 @@ class Engine:
             )
             yield cid
         finally:
-            # Also remove a successful create whose response was lost.
             selector = ("ps", "--no-trunc", "-aq", "--filter", "label=" + label)
-            for value in self.call(*selector).decode().splitlines():
+            listing = (
+                self.wait_for_creation(selector, label)
+                if pending
+                else self.call(*selector)
+            )
+            for value in listing.decode().splitlines():
                 require(re.fullmatch(r"[a-f0-9]{64}", value), "Unknown cleanup ID")
                 self.call("rm", "--force", value)
             require(not self.call(*selector).strip(), "Disposable container remains")

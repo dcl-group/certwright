@@ -387,6 +387,10 @@ All inputs are synthetic and local. The temporary project and generated inputs a
 
 ## Isolated DNS-01 issuance
 
+The regular verifier runs the [cleanup tests](dev/scripts/pebble/test_cleanup.py) with a simulated
+clock and Docker commands. They cover delayed container creation after a timeout, the additional
+60-second observation limit and cleanup by exact label and full ID. These checks require no daemon.
+
 Use the [local Pebble instructions](dev/scripts/pebble/README.md) with preloaded images and a pinned
 source revision. The driver requires a local Docker Engine and an offline build environment. Keep
 this opt-in run separate from CI. It uses no public service or external DNS. Require actual issuer

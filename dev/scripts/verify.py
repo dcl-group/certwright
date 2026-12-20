@@ -1077,6 +1077,10 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="certwright-check-") as directory:
         output = Path(directory).resolve()
+        subprocess.run(
+            [sys.executable, "-I", "-B", WORKSPACE / "scripts/pebble/test_cleanup.py"],
+            check=True,
+        )
         verify_uri_corpus(toolchain, output)
         subprocess.run(
             [sys.executable, "-B", WORKSPACE / "scripts/test_verify.py"],
