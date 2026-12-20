@@ -3,7 +3,8 @@
 //!
 //! The supervisor provisions synthetic history and an encrypted, single-writer journal.
 //! It interrupts one download after its headers, then checks a fresh worker's completed
-//! artifact. The last worker restores that artifact without another HTTP exchange.
+//! artifact. A third worker restores it locally. A fourth selects an alternate and
+//! the last worker restores both representations without another HTTP exchange.
 //! The caller owns trust. This dialogue never deploys a certificate or contacts an issuer.
 
 use std::{
@@ -60,10 +61,12 @@ fn main() -> Result<()> {
         (1, Exit::Lost),
         (2, Exit::Reported(session::COLLECTED)),
         (3, Exit::Reported(session::RECOVERED)),
+        (4, Exit::Reported(session::VISITED)),
+        (5, Exit::Reported(session::RECOVERED)),
     ] {
         let mut child = Command::new(env::current_exe()?);
         child.arg("--worker");
-        let actual = store.run(&mut child, &json!({"run":run}), |event| {
+        let actual = store.run(&mut child, &json!({"run":run,"visit":run>=4}), |event| {
             let kill = event.get("event") == Some(&json!("headers"))
                 && event.get("pem") == Some(&Value::Bool(true))
                 && !interrupted;
@@ -83,11 +86,12 @@ fn main() -> Result<()> {
             .filter(|v| v.get("event").and_then(Value::as_str) == Some(kind))
             .count()
     };
-    // Discovery, nonce, account, order and download twice. No creation or issuer effect.
-    if count("dispatch") != 10
-        || count("settle") != 9
+    // Two primary attempts and one separate alternate. No creation or issuer effect.
+    if count("dispatch") != 15
+        || count("settle") != 14
         || count("primary") != 1
-        || store.signatures != 6
+        || count("alternate") != 1
+        || store.signatures != 9
     {
         return Err(Failed.into());
     }
@@ -131,7 +135,8 @@ fn steps(run: u64) -> Result<Vec<Step>> {
     let [first, second, third] = match run {
         1 => ["AA", "AQ", "Ag"],
         2 => ["Aw", "BA", "BQ"],
-        3 => return Ok(Vec::new()),
+        3 | 5 => return Ok(Vec::new()),
+        4 => ["Bg", "Bw", "CA"],
         _ => return Err(Failed.into()),
     };
     let issued = r#"{
@@ -140,6 +145,26 @@ fn steps(run: u64) -> Result<Vec<Step>> {
         "authorizations":["https://ca.example/auth/apex","https://ca.example/auth/wild"],
         "finalize":"https://ca.example/finalize/1","certificate":"https://ca.example/cert/1"
     }"#;
+    let download = if run == 4 {
+        // This alternate omits the issuer. The first certificate is identical.
+        let (leaf, _) = chain::CHAIN
+            .split_once("\n-----BEGIN CERTIFICATE-----")
+            .ok_or(Failed)?;
+        Step::new(
+            Purpose::Download,
+            "https://ca.example/cert/%41?issuer=2",
+            200,
+            format!("{leaf}\n"),
+        )
+    } else {
+        Step::new(
+            Purpose::Download,
+            "https://ca.example/cert/1",
+            200,
+            chain::CHAIN,
+        )
+        .field("Link", r#"</cert/%41?issuer=2>; rel="alternate""#)
+    };
     Ok(vec![
         Step::new(Purpose::NewNonce, "https://ca.example/nonce", 200, "")
             .field("Cache-Control", "no-store")
@@ -158,11 +183,6 @@ fn steps(run: u64) -> Result<Vec<Step>> {
             issued,
         )
         .field("Replay-Nonce", third),
-        Step::new(
-            Purpose::Download,
-            "https://ca.example/cert/1",
-            200,
-            chain::CHAIN,
-        ),
+        download,
     ])
 }

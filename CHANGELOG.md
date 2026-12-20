@@ -311,4 +311,5 @@
   explicit alternative visits and byte-for-byte comparisons of the original leaf.
 - Preserve ordinary path records, original publications and completed alternate representations
   across worker exits. Rebuild unfinished visits with a durable observer and fresh account and order
-  reads. Keep the primary-only v1 encoding readable.
+  reads. Keep the primary-only v1 encoding readable. Exercise one separately selected alternate
+  across five starts of the offline worker.

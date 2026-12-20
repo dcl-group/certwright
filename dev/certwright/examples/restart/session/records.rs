@@ -1,15 +1,14 @@
 //! Join independent, ordered v1 records to their protected application history.
 //! Only a completed artifact transaction attaches a receipt to the fetching attempt.
 
-use std::{collections::BTreeMap, time::UNIX_EPOCH};
+use std::collections::BTreeMap;
 
 use certwright::{
     AccountRecord,
     AdapterError::{Failed, PolicyDenied},
-    AwsLcCrypto, CertificateRecord, CertificateRef, CollectionCharge, CollectionDebit,
-    CollectionDispatch, CollectionOperation, CollectionRecord, CollectionSnapshot, Crypto, Digest,
-    Formats, MediaType, Method, ObservationId, OrderRecord, OrderReference, OrderSnapshot, Primary,
-    PrimaryArtifact, PrimaryReceipt, ProvisionalOrderRecord, Purpose, RecordVersion,
+    Alternate, AwsLcCrypto, CertificateRecord, CertificateRef, CollectionRecord, Crypto, Digest,
+    OrderRecord, OrderReference, OrderSnapshot, PathReceipt, PathRecord, Primary,
+    ProvisionalOrderRecord,
 };
 use serde_json::{Value, json};
 
@@ -18,7 +17,16 @@ use super::{
     operation, sequence, text, version,
 };
 
+#[path = "records/artifacts.rs"]
+mod artifacts;
+#[path = "records/ledger.rs"]
+mod ledger;
+
+pub(super) use artifacts::store_head;
+
 pub(super) struct Saved {
+    pub(super) has_edge: bool,
+    pub(super) visited: bool,
     pub(super) account: AccountRecord,
     pub(super) order: OrderReference,
     pub(super) leaf: Option<Vec<u8>>,
@@ -62,6 +70,7 @@ impl Binding {
                 .last_key_value()
                 .is_some_and(|(&last, _)| last >= rev)
                 || text(find(log, rev, "settle").ok_or(Failed)?, "result")? != "validated"
+                || text(find(log, rev, "dispatch").ok_or(Failed)?, "call")? != "order"
             {
                 return Err(Failed.into());
             }
@@ -96,37 +105,62 @@ impl Binding {
 impl Application {
     pub(super) fn restore(&self) -> Result<Saved> {
         let log = self.log.lock().map_err(|_| Failed)?;
-        let history = self.binding.history(&log)?;
-        let mut saved = log.iter().filter(|v| text(v, "event") == Ok("primary"));
-        let completed = saved.next();
-        if saved.next().is_some() {
+        let b = &self.binding;
+        let history = b.history(&log)?;
+        // Compare each saved projection with exactly the journal prefix it committed.
+        // Later debits cannot be discarded just because their body commit was lost.
+        for (index, row) in log.iter().enumerate() {
+            if let Some(record) = row.get("collection_v1") {
+                let prefix = log.get(..=index).ok_or(Failed)?;
+                let verified = b.history(prefix)?.project(
+                    b,
+                    prefix,
+                    number(row, "id")?,
+                    Some(record.as_str().ok_or(Failed)?),
+                )?;
+                self.check_totals(&verified, prefix)?;
+            } else if matches!(text(row, "event")?, "primary" | "alternate") {
+                return Err(Failed.into());
+            }
+        }
+        let mut saved_leaf = None;
+        let mut has_edge = false;
+        let mut visited = false;
+        if let Some((&rev, _)) = history.certificates.last_key_value() {
+            let latest = log
+                .iter()
+                .filter(|row| row["event"] == "dispatch" && row["collection"] == true)
+                .try_fold(rev, |prior, row| number(row, "id").map(|id| prior.max(id)))?;
+            let current = history.project(b, &log, latest, None)?;
+            self.check_totals(&current, &log)?;
+            if let Some(primary) = current.primary() {
+                let leaf = primary.certificates().next().ok_or(Failed)?;
+                if self
+                    .approved
+                    .is_some_and(|expected| AwsLcCrypto.sha256(leaf) != Ok(expected))
+                {
+                    return Err(PolicyDenied.into());
+                }
+                saved_leaf = Some(leaf.to_vec());
+                has_edge = !current.paths().is_empty();
+                visited = !current.alternates().is_empty();
+            }
+        } else if log
+            .iter()
+            .any(|row| row["event"] == "dispatch" && row["collection"] == true)
+        {
             return Err(Failed.into());
         }
-        let leaf = if let Some(record) = completed {
-            let restored = history.collection(&self.binding, &log, record, true)?;
-            self.check_totals(&restored, &log)?;
-            let primary = restored.primary().ok_or(Failed)?;
-            let leaf = primary.certificates().next().ok_or(Failed)?;
-            if self
-                .approved
-                .is_some_and(|expected| AwsLcCrypto.sha256(leaf) != Ok(expected))
-            {
-                return Err(PolicyDenied.into());
-            }
-            Some(leaf.to_vec())
-        } else {
-            // Validate every earlier grant, even if the body never arrived or its commit was lost.
-            history.ledger(&self.binding, &log, None)?;
-            None
-        };
         Ok(Saved {
             account: history.account,
             order: history.order,
-            leaf,
+            leaf: saved_leaf,
+            has_edge,
+            visited,
         })
     }
 
-    pub(super) fn check_totals(&self, saved: &CollectionRecord, log: &[Value]) -> Result<()> {
+    fn check_totals(&self, saved: &CollectionRecord, log: &[Value]) -> Result<()> {
         let (attempts, bytes) = self.remaining(log)?;
         let grant = &self.binding.grant;
         if saved.attempts_used().checked_add(attempts) != Some(grant.attempt_limit())
@@ -144,7 +178,7 @@ impl Application {
         account: &AccountRecord,
         current: &OrderSnapshot,
         reference: &CertificateRef,
-    ) -> Result<()> {
+    ) -> Result<Option<CollectionRecord>> {
         let b = &self.binding;
         if reference.url() != &b.certificate {
             return Err(PolicyDenied.into());
@@ -165,243 +199,108 @@ impl Application {
             &b.routes,
             &b.limits,
         )?;
-        self.append(
-            json!({"event":"order","id":rev, "order":encoded(&order.encode()?)?,
-            "certificate":encoded(&certificate.encode()?)?}),
-        )?;
-        Ok(())
+        let mut row = json!({"event":"order","id":rev, "order":encoded(&order.encode()?)?,
+            "certificate":encoded(&certificate.encode()?)?});
+        if self.visit {
+            // Pin a new edge and primary artifact revision to the freshly observed order.
+            let mut rows = self.log.lock().map_err(|_| Failed)?.clone();
+            let root = rows
+                .iter()
+                .find(|r| r["event"] == "primary")
+                .ok_or(Failed)?;
+            row.as_object_mut()
+                .ok_or(Failed)?
+                .insert("path_v1".to_owned(), b.advance_edge(root, &certificate)?);
+            rows.push(row);
+            return Ok(Some(self.publish(rows, Some(certificate))?));
+        }
+        self.append(row)?;
+        Ok(None)
     }
 
     pub(super) fn save_primary(&self, response: &Primary) -> Result<()> {
-        let mut record = {
-            let log = self.log.lock().map_err(|_| Failed)?;
-            let history = self.binding.history(&log)?;
-            let (_, cert) = history.certificates.last_key_value().ok_or(Failed)?;
-            let (artifact, _) = PrimaryArtifact::from_primary(
-                version(11, 1)?,
+        let b = &self.binding;
+        let mut rows = self.log.lock().map_err(|_| Failed)?.clone();
+        let data = b.history(&rows)?;
+        let (&rev, cert) = data.certificates.last_key_value().ok_or(Failed)?;
+        let edge = match response.paths() {
+            [] => None,
+            [path] if path.url() == &b.alternate => Some(PathRecord::from_reference(
+                version(13, rev)?,
                 cert,
-                version(12, 1)?,
-                response,
-                &AwsLcCrypto,
-            )?;
-            let mut record = json!({
-                "event":"primary", "id":sequence(artifact.fetch.attempt().as_bytes())?,
-                "certificate":artifact.certificate.revision(), "at":artifact.observed_at.duration_since(UNIX_EPOCH)?.as_secs(),
-                "target":artifact.target.as_bytes(), "digest":artifact.digest.as_bytes(),
-                "size":artifact.size, "type":artifact.media_type, "body":std::str::from_utf8(response.pem())?,
-            });
-            let projection = history.collection(&self.binding, &log, &record, false)?;
-            self.check_totals(&projection, &log)?;
-            record.as_object_mut().ok_or(Failed)?.insert(
-                "collection_v1".to_owned(),
-                json!(encoded(&projection.encode()?)?),
-            );
-            record
+                path,
+                &b.routes,
+                &b.limits,
+            )?),
+            _ => return Err(PolicyDenied.into()),
         };
-        // One issuance per approved job. A subsequent visit must reuse it.
-        record.as_object_mut().ok_or(Failed)?.insert(
-            "issuance".to_owned(),
-            json!(self.binding.grant.issuance().as_bytes()),
-        );
-        self.append(record)?;
+        let versions = edge.as_ref().map(PathRecord::version);
+        let (receipt, _) = PathReceipt::from_primary(
+            version(11, rev)?,
+            cert,
+            version(12, 1)?,
+            response,
+            versions.as_slice(),
+            &AwsLcCrypto,
+        )?;
+        let mut row = artifacts::publication("primary", &receipt, response.pem())?;
+        if let Some(record) = edge {
+            row.as_object_mut()
+                .ok_or(Failed)?
+                .insert("path_v1".to_owned(), json!(encoded(&record.encode()?)?));
+        }
+        rows.push(row);
+        self.publish(rows, None)?;
         Ok(())
     }
-}
 
-struct Rows<'a> {
-    dispatch: Vec<CollectionDispatch<'a>>,
-    debits: Vec<CollectionDebit>,
-    operations: Vec<CollectionOperation<'a>>,
-}
+    pub(super) fn save_alternate(&self, response: &Alternate) -> Result<()> {
+        let mut rows = self.log.lock().map_err(|_| Failed)?.clone();
+        let data = self.binding.history(&rows)?;
+        let (&rev, cert) = data.certificates.last_key_value().ok_or(Failed)?;
+        let (receipt, _) = PathReceipt::from_alternate(
+            version(14, rev)?,
+            cert,
+            version(15, 1)?,
+            response,
+            &[],
+            &AwsLcCrypto,
+        )?;
+        rows.push(artifacts::publication(
+            "alternate",
+            &receipt,
+            response.pem(),
+        )?);
+        self.publish(rows, None)?;
+        Ok(())
+    }
 
-impl History {
-    fn ledger<'a>(
-        &'a self,
-        b: &'a Binding,
-        log: &[Value],
-        receipt: Option<(u64, PrimaryReceipt)>,
-    ) -> Result<Rows<'a>> {
-        let mut rows = Rows {
-            dispatch: Vec::new(),
-            debits: Vec::new(),
-            operations: Vec::new(),
-        };
-        let mut operations = BTreeMap::new();
-        for row in log.iter().filter(|r| {
-            text(r, "event") == Ok("dispatch") && r.get("collection") == Some(&Value::Bool(true))
-        }) {
-            let id = number(row, "id")?;
-            let aid = attempt(id)?;
-            let admitted = find(log, id, "admit").ok_or(Failed)?;
-            let call = text(admitted, "call")?;
-            let (method, purpose, target) = match (call, text(admitted, "method")?) {
-                ("primary", "POST") => (Method::Post, Purpose::Download, &b.certificate),
-                ("nonce", "HEAD") => (Method::Head, Purpose::NewNonce, &b.nonce),
-                ("nonce", "GET") => (Method::Get, Purpose::NewNonce, &b.nonce),
-                _ => return Err(Failed.into()),
-            };
-            let op = operation(number(admitted, "op")?)?;
-            let cert = self
-                .certificates
-                .get(&number(row, "certificate")?)
-                .ok_or(Failed)?;
-            if text(admitted, "url")? != target.as_str()
-                || text(row, "url")? != target.as_str()
-                || number(row, "op")? != number(admitted, "op")?
-                || text(row, "call")? != call
-            {
+    // The local projection and blob have no authority until one acknowledged append.
+    fn publish(
+        &self,
+        mut rows: Vec<Value>,
+        live: Option<CertificateRecord>,
+    ) -> Result<CollectionRecord> {
+        let b = &self.binding;
+        let mut history = b.history(&rows)?;
+        let id = number(rows.last().ok_or(Failed)?, "id")?;
+        if let Some(parent) = live {
+            // Only the fresh observation can authorize a local rebind. A decoded v1
+            // order has no live attempt, even if its encoded bytes are identical.
+            let original = parent.encode()?;
+            let decoded = history.certificates.insert(id, parent).ok_or(Failed)?;
+            if original.as_bytes() != decoded.encode()?.as_bytes() {
                 return Err(Failed.into());
             }
-            let target_digest = digest(row, "digest")?;
-            let reserved = usize::try_from(number(row, "grant")?)?;
-            let charge = if let Some(done) = find(log, id, "settle") {
-                CollectionCharge::Settled(usize::try_from(number(done, "spent")?)?)
-            } else {
-                // A new lease proves the old worker has exited. No refund on incomplete evidence.
-                CollectionCharge::Forfeited
-            };
-            let primary = receipt.filter(|(fetch, _)| *fetch == id).map(|(_, r)| r);
-            rows.dispatch.push(CollectionDispatch {
-                id: ObservationId::new(b.journal, aid),
-                operation: op,
-                attempt_limit: EXCHANGES,
-                account: &b.account,
-                certificate: cert.version(),
-                collection: b.grant.collection(),
-                method,
-                purpose,
-                target,
-                reserved,
-                charge,
-                primary,
-            });
-            rows.debits.push(CollectionDebit {
-                attempt: aid,
-                collection: b.grant.collection(),
-                target: target_digest,
-                reserved,
-                charge,
-            });
-            operations.entry(op).or_insert(CollectionOperation {
-                operation: op,
-                attempt_limit: EXCHANGES,
-                certificate: cert,
-                nonce: Some(&b.nonce),
-            });
         }
-        rows.dispatch.sort_by_key(|r| r.id.attempt());
-        rows.debits.sort_by_key(|r| r.attempt);
-        rows.operations = operations.into_values().collect();
-        if let Some((rev, parent)) = self.certificates.last_key_value() {
-            if receipt.is_none() {
-                let snapshot = rows.empty_artifact(b, version(10, *rev)?);
-                CollectionRecord::new_with_history(
-                    version(8, *rev)?,
-                    parent,
-                    &snapshot,
-                    &rows.operations,
-                    parent.observed_at(),
-                    &b.routes,
-                    &b.limits,
-                    &AwsLcCrypto,
-                )?;
-            }
-        } else if !rows.dispatch.is_empty() {
-            return Err(Failed.into());
-        }
-        Ok(rows)
-    }
-
-    fn collection(
-        &self,
-        b: &Binding,
-        log: &[Value],
-        row: &Value,
-        restoring: bool,
-    ) -> Result<CollectionRecord> {
-        let id = number(row, "id")?;
-        let parent = self.certificates.last_key_value().ok_or(Failed)?.1;
-        let head = find(log, id, "headers").ok_or(Failed)?;
-        let settled = find(log, id, "settle").ok_or(Failed)?;
-        if number(head, "status")? != 200
-            || head.get("pem") != Some(&Value::Bool(true))
-            || text(settled, "result")? != "validated"
-            || text(row, "type")? != Formats::PemChain.accept()
-            || (restoring && row.get("issuance") != Some(&json!(b.grant.issuance().as_bytes())))
-        {
-            return Err(Failed.into());
-        }
-        let bytes = text(row, "body")?.as_bytes();
-        let receipt = PrimaryReceipt {
-            artifact: version(11, 1)?,
-            status: 200,
-            observed_at: instant(number(head, "at")?)?,
-            media_type: MediaType::PemChain,
-            digest: AwsLcCrypto.sha256(bytes)?,
-        };
-        let artifact = PrimaryArtifact {
-            version: version(11, 1)?,
-            certificate: version(7, number(row, "certificate")?)?,
-            issuance: b.grant.issuance(),
-            collection: b.grant.collection(),
-            target: digest(row, "target")?,
-            fetch: ObservationId::new(b.journal, attempt(id)?),
-            observed_at: instant(number(row, "at")?)?,
-            media_type: Formats::PemChain.accept(),
-            size: usize::try_from(number(row, "size")?)?,
-            digest: digest(row, "digest")?,
-            body: version(12, 1)?,
-            acceptance: None,
-        };
-        let rows = self.ledger(b, log, Some((id, receipt)))?;
-        let snapshot = CollectionSnapshot {
-            artifact: Some(artifact),
-            body: Some((artifact.body, bytes)),
-            ..rows.empty_artifact(b, version(10, id)?)
-        };
-        let rev = version(8, id)?;
-        Ok(if restoring {
-            CollectionRecord::decode_with_history(
-                text(row, "collection_v1")?.as_bytes(),
-                rev,
-                parent,
-                &snapshot,
-                &rows.operations,
-                &b.routes,
-                &b.limits,
-                &AwsLcCrypto,
-            )?
-        } else {
-            CollectionRecord::new_with_history(
-                rev,
-                parent,
-                &snapshot,
-                &rows.operations,
-                artifact.observed_at,
-                &b.routes,
-                &b.limits,
-                &AwsLcCrypto,
-            )?
-        })
-    }
-}
-
-impl Rows<'_> {
-    fn empty_artifact<'a>(
-        &'a self,
-        b: &'a Binding,
-        ledger: RecordVersion,
-    ) -> CollectionSnapshot<'a> {
-        CollectionSnapshot {
-            budget: b.grant,
-            formats: Formats::PemChain,
-            ledger,
-            journal: b.journal,
-            nonce: Some(&b.nonce),
-            attempts: &self.dispatch,
-            debits: &self.debits,
-            artifact: None,
-            body: None,
-        }
+        let result = history.project(b, &rows, id, None)?;
+        self.check_totals(&result, &rows)?;
+        let mut record = rows.pop().ok_or(Failed)?;
+        record.as_object_mut().ok_or(Failed)?.insert(
+            "collection_v1".to_owned(),
+            json!(encoded(&result.encode()?)?),
+        );
+        self.append(record)?;
+        Ok(result)
     }
 }

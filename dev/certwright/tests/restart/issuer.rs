@@ -81,6 +81,11 @@ impl Issued {
         AwsLcCrypto.sha256(&self.leaf).unwrap()
     }
 
+    pub fn alternate(&self) -> String {
+        // RFC 8555 §7.4.2. Omit the issuer while preserving the original leaf exactly.
+        pki::pem(&self.leaf)
+    }
+
     pub fn payload(&self) -> String {
         // RFC 8555 §7.6, RFC 5280 §5.3.1. Revoke the original, with reason superseded.
         let mut output = vec![0; Base64UrlUnpadded::encoded_len(&self.leaf)];

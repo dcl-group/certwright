@@ -23,6 +23,7 @@ const REVOKE: &str = "/revoke";
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Work {
     Collect,
+    Visit,
     Active,
     Retired,
 }
@@ -45,6 +46,8 @@ pub(super) struct Trial {
     pub(super) approval: Option<Digest>,
     pub(super) rejection: Option<&'static str>,
     pub(super) limited: Option<(u16, Option<u32>)>,
+    pub(super) offer: bool,
+    pub(super) alternate: String,
     pub(super) disconnect: Option<Barrier>,
     tls: TlsVersion,
     nonce: u8,
@@ -65,10 +68,13 @@ impl Trial {
             .unwrap();
         store.seed(&seed).unwrap();
         assert!(store.seed(&seed).is_err());
+        let issued = Issued::new();
         Self {
             server,
             store,
-            issued: Issued::new(),
+            alternate: issued.alternate(),
+            offer: false,
+            issued,
             at: NOW,
             root,
             approval: None,
@@ -93,13 +99,21 @@ impl Trial {
         let problem = hold.is_some() || path == REVOKE && self.rejection.is_some();
         let mut fields = if problem {
             "Content-Type: application/problem+json\r\n".to_owned()
-        } else if path == PRIMARY {
+        } else if matches!(path, PRIMARY | session::ALTERNATE) {
             "Content-Type: application/pem-certificate-chain\r\n".to_owned()
         } else if path == REVOKE {
             String::new()
         } else {
             "Content-Type: application/json\r\n".to_owned()
         };
+        if path == PRIMARY && self.offer && !problem {
+            write!(
+                fields,
+                "Link: <{}>; rel=\"alternate\"\r\n",
+                session::ALTERNATE
+            )
+            .unwrap();
+        }
         if let Some(value) = nonce {
             write!(fields, "Replay-Nonce: {value}\r\n").unwrap();
         }
@@ -153,7 +167,7 @@ impl Trial {
     }
 
     fn queue(&mut self, call: &'static str, step: Step) {
-        let step = if matches!(call, "primary" | "revoke")
+        let step = if matches!(call, "primary" | "alternate" | "revoke")
             && let Some(boundary) = self.disconnect.take()
         {
             step.disconnect_at(boundary).unwrap()
@@ -205,7 +219,7 @@ impl Trial {
         if count == 3 {
             return;
         }
-        if work != Work::Collect {
+        if matches!(work, Work::Active | Work::Retired) {
             assert_eq!(count, 4);
             let post = self.post(
                 REVOKE,
@@ -238,11 +252,16 @@ impl Trial {
             return;
         }
         assert_eq!(count, 5);
+        let (call, url, pem) = if work == Work::Visit {
+            ("alternate", session::ALTERNATE, &self.alternate)
+        } else {
+            ("primary", PRIMARY, &self.issued.pem)
+        };
         let get = self
-            .post(PRIMARY, "", &self.issued.pem, &third, None)
+            .post(url, "", pem, &third, None)
             .expect_header("accept", b"application/pem-certificate-chain")
             .unwrap();
-        self.queue("primary", get);
+        self.queue(call, get);
     }
 
     pub(super) fn approve(&mut self) {
@@ -268,7 +287,8 @@ impl Trial {
             "--test-threads=1",
         ]);
         let mut job = json!({"port":self.server.addr().port(),"root":self.root,"at":self.at,"retired":work==Work::Retired});
-        if work != Work::Collect {
+        job["visit"] = json!(work == Work::Visit);
+        if matches!(work, Work::Active | Work::Retired) {
             job["approved"] = json!(self.approval.unwrap().as_bytes());
         }
         let mut pending = cut;
@@ -404,6 +424,7 @@ fn check_journal(rows: &[Value], debits: &[Value], withheld: &[usize]) {
             "revision",
             "collection",
             "approval",
+            "edge",
         ] {
             assert!(debit[key].eq(&admitted[key]));
         }

@@ -262,8 +262,15 @@ cannot register, create orders or submit another CSR.
 
 The example interrupts the first worker after the primary response headers. A new process rechecks
 the protected records, charges the full outstanding allowance, then reads the account and order
-again and completes the download. The last process restores the artifact locally. The program exits
+again and completes the download. The third worker restores the primary locally. A fourth,
+explicitly authorized worker refreshes the account and order, commits the new parent and artifact
+revisions and retrieves one alternate. The last worker restores both chains locally. These five
+starts produce 15 debits, 14 settlements and two representations of one issuance. The program exits
 successfully only if its checks pass. No certificate is deployed.
+
+The [example store](examples/restart/session/records/artifacts.rs) accepts only the demonstration's
+two known download response shapes and exact destinations. Use a complete protected receipt schema
+and preserve every approved relation when adapting it to other issuers.
 
 The [journal](examples/restart/service/vault.rs) uses a private temporary file, an ephemeral key,
 encrypted authenticated records and a committed boundary retained by the supervisor. It serializes

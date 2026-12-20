@@ -67,8 +67,8 @@ cargo run --manifest-path dev/Cargo.toml --locked -p certwright --features aws-l
   time from polling advice, provider holds and order backoff. The application prepares an explicit
   replacement.
 - [Worker recovery](dev/certwright/examples/restart/main.rs) stops a process after download headers.
-  A surviving supervisor commits the journal. A second worker finishes collection and a third
-  restores the saved chain locally.
+  A surviving supervisor commits the journal. A second worker finishes the primary, a third restores
+  it locally, a fourth gets a separately selected alternate and the fifth restores both chains.
 
 ## Try certificate issuance
 

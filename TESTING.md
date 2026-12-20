@@ -229,6 +229,10 @@ cargo test --locked -p certwright --features https --test restart --test trust_r
   acknowledgments, the 300-second recovery floor, expiry, cancellation and repeated worker loss.
   Confirm one primary artifact and verify the exact leaf against independent roots before
   authorizing a revocation. An unanswered write must block replay across active and retired jobs.
+- [Recover the alternate](dev/certwright/tests/restart/alternates.rs) after stopping on each side of
+  the order refresh and candidate commit. Match the primary leaf exactly. Charge a different-leaf
+  response and an interrupted attempt without creating another issuance. A subsequent worker
+  restores both committed representations locally.
 - [Check holds through worker loss](dev/certwright/tests/restart/holds.rs) on a 429, 503 or complete
   rate-limit problem. Test just before and exactly at the original deadline. A lost body decision
   requires a new floor measured from recovery. An explicit hold with missing advice blocks the job.

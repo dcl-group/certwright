@@ -146,15 +146,8 @@ impl Application {
         Ok(Some(STOP))
     }
 
-    fn permitted(&self, plan: &Plan) -> AdapterResult<&'static str> {
+    fn check_approval(&self, plan: &Plan) -> AdapterResult<()> {
         let b = &self.binding;
-        if plan.scope() != b.routes.scope()
-            || plan.journal() != b.journal
-            || plan.attempt_limit() != EXCHANGES
-            || plan.binding().is_some()
-        {
-            return Err(PolicyDenied);
-        }
         if let Some(intent) = plan.revocation() {
             let record = intent.record();
             let account = record.account();
@@ -184,6 +177,19 @@ impl Application {
                 return Err(PolicyDenied);
             }
         }
+        Ok(())
+    }
+
+    fn permitted(&self, plan: &Plan) -> AdapterResult<&'static str> {
+        let b = &self.binding;
+        if plan.scope() != b.routes.scope()
+            || plan.journal() != b.journal
+            || plan.attempt_limit() != EXCHANGES
+            || plan.binding().is_some()
+        {
+            return Err(PolicyDenied);
+        }
+        self.check_approval(plan)?;
         if let Some(download) = plan.download()
             && (download.budget() != &b.grant
                 || download.formats() != Formats::PemChain
@@ -234,10 +240,19 @@ impl Application {
             }
             (Purpose::Download, Method::Post)
                 if !self.retired
+                    && !self.visit
                     && target == &b.certificate
                     && plan.download().is_some_and(|d| d.path().is_none()) =>
             {
                 Ok("primary")
+            }
+            (Purpose::Download, Method::Post)
+                if self.visit
+                    && !self.retired
+                    && target == &b.alternate
+                    && plan.download().is_some_and(|d| d.path().is_some()) =>
+            {
+                Ok("alternate")
             }
             _ => Err(PolicyDenied),
         }
@@ -257,6 +272,7 @@ impl Application {
     fn allowance(&self, plan: &Plan) -> AdapterResult<usize> {
         self.permitted(plan)?;
         let log = self.log.lock().map_err(|_| Failed)?;
+        self.check_selection(plan, &log)?;
         let operation = sequence(plan.operation().as_bytes())?;
         let mut used = 0;
         for row in &*log {
@@ -433,7 +449,7 @@ impl Journal<'_> {
         self.0.append(
             json!({"event":"admit","id":id,"op":op,"call":call,"url":p.target().as_str(),
             "method":p.method().as_str(),"revision":p.endpoint_revision(),
-            "at":self.0.at,"collection":p.download().is_some(),
+            "at":self.0.at,"collection":p.download().is_some(), "edge":selection(p)?,
             "approval":p.revocation().map(|intent| json!({"retired": self.0.retired,
                 "issuance":intent.record().issuance().as_bytes(), "leaf":intent.record().digest().as_bytes(),
                 "superseded":intent.reason()==Some(RevocationReason::Superseded)}))}),
@@ -465,6 +481,7 @@ impl Journal<'_> {
                 || find(&log, id, "close").is_some()
                 || text(row, "url")? != p.target().as_str()
                 || text(row, "method")? != p.method().as_str()
+                || row.get("edge") != Some(&selection(p)?)
             {
                 return Err(Failed);
             }
@@ -525,21 +542,15 @@ impl Journal<'_> {
             ObservationKind::Rejected(_) => "rejection",
             _ => return Err(Failed),
         };
-        let (pem, links) = if let Receipt::Headers(head) = receipt {
-            (
-                head.info().accepts_pem_chain(),
-                head.info()
-                    .links()
-                    .iter()
-                    .map(certwright::Link::target)
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            (false, Vec::new())
+        let (pem, details) = match receipt {
+            Receipt::Headers(head) if head.info().accepts_pem_chain() => {
+                (true, super::records::store_head(head))
+            }
+            _ => (false, Value::Null),
         };
         self.0.append(
             json!({"event":action,"id":id,"call":self.0.permitted(event.plan())?,"at":at,"status":receipt.status(),"pem":pem,
-            "links":links, "until_hold":until,"blocked":blocked,
+            "details":details, "until_hold":until,"blocked":blocked,
             "advice":earliest, "date_based":receipt.advice().retry_date().is_some()}),
         )
     }
@@ -568,5 +579,84 @@ impl Journal<'_> {
             "handed_off":row.handed_off(),"lost_hold":settlement.may_have_lost_hold(),
             "blocked":row.issuance.binding_conflict().is_some()}),
         )
+    }
+}
+
+// This store has one authorized primary and at most one ordinary outgoing edge. Persist its
+// revision and both original observations independently of the destination of a nonce child.
+fn selection(plan: &Plan) -> AdapterResult<Value> {
+    let Some(download) = plan.download() else {
+        return Ok(Value::Null);
+    };
+    let Some(path) = download.path() else {
+        return Ok(Value::Null);
+    };
+    let revision = sequence(
+        download
+            .certificate()
+            .order()
+            .observed_by()
+            .attempt()
+            .as_bytes(),
+    )?;
+    let selected = certwright::PathSelection::from_reference(
+        super::version(13, revision).map_err(|_| Failed)?,
+        path,
+    );
+    Ok(json!({
+        "revision":selected.path.revision(), "primary":sequence(selected.primary.attempt().as_bytes())?,
+        "source":sequence(selected.source.attempt().as_bytes())?, "digest":selected.source_digest.as_bytes(),
+        "url":selected.url.as_str(), "relations":selected.relations.iter().map(|r| r.as_str()).collect::<Vec<_>>(),
+    }))
+}
+
+impl Application {
+    fn check_selection(&self, plan: &Plan, log: &[Value]) -> AdapterResult<()> {
+        let Some(download) = plan.download() else {
+            return Ok(());
+        };
+        let latest = log
+            .iter()
+            .rev()
+            .find(|row| row["event"] == "order")
+            .ok_or(Failed)?;
+        let revision = sequence(
+            download
+                .certificate()
+                .order()
+                .observed_by()
+                .attempt()
+                .as_bytes(),
+        )?;
+        let root = log.iter().find(|row| row["event"] == "primary");
+        if revision != number(latest, "id")?
+            || self.visit != download.path().is_some()
+            || self.retired
+            || self.approved.is_some()
+        {
+            return Err(PolicyDenied);
+        }
+        let Some(path) = download.path() else {
+            return if root.is_none() {
+                Ok(())
+            } else {
+                Err(PolicyDenied)
+            };
+        };
+        let expected = root.ok_or(PolicyDenied)?;
+        let source = path.source_attempt();
+        if path.primary_attempt() != source
+            || source.journal() != self.binding.journal
+            || sequence(source.attempt().as_bytes())? != number(expected, "id")?
+            || expected.get("digest") != Some(&json!(path.source_digest().as_bytes()))
+            || path.source_metadata().target() != &self.binding.certificate
+            || path.url() != &self.binding.alternate
+            || path.relations() != [certwright::Relation::Alternate]
+            || latest.get("path_v1").is_none()
+            || log.iter().any(|row| row["event"] == "alternate")
+        {
+            return Err(PolicyDenied);
+        }
+        Ok(())
     }
 }

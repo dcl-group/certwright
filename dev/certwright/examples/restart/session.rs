@@ -40,6 +40,9 @@ pub(crate) const STOP: u8 = 4;
 pub(crate) const CANCELLED: u8 = 5;
 pub(crate) const UNCERTAIN: u8 = 6;
 pub(crate) const REJECTED: u8 = 7;
+pub(crate) const VISITED: u8 = 9;
+// The demo authorizes one optional visit to this exact synthetic destination.
+pub(crate) const ALTERNATE: &str = "/cert/%41?issuer=2";
 
 const EXCHANGES: u32 = 4;
 const WAIT: Duration = Duration::from_secs(10);
@@ -98,6 +101,7 @@ pub(crate) struct Binding {
     account: AccountReference,
     original: OrderReference,
     certificate: Target,
+    alternate: Target,
     nonce: Target,
     revoke: Target,
     grant: CollectionBudget,
@@ -143,6 +147,7 @@ impl Binding {
         )?;
         Ok(Self {
             certificate: url("/cert/1")?,
+            alternate: url(ALTERNATE)?,
             nonce: url("/nonce")?,
             revoke: url("/revoke")?,
             routes,
@@ -187,6 +192,7 @@ struct Application {
     key: AccountKey,
     approved: Option<Digest>,
     retired: bool,
+    visit: bool,
     at: u64,
     log: Mutex<Vec<Value>>,
     cancelled: AtomicBool,
@@ -284,6 +290,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         key: start.key,
         approved,
         retired: start.job.get("retired") == Some(&Value::Bool(true)),
+        visit: start.job.get("visit") == Some(&Value::Bool(true)),
         at,
         log: Mutex::new(start.history),
         cancelled: AtomicBool::new(false),
@@ -306,20 +313,30 @@ pub(crate) async fn run<T: Transport, C: Clock>(
 }
 
 impl Application {
+    fn local_decision(&self, saved: &records::Saved) -> Result<Option<u8>> {
+        if self.visit {
+            if self.approved.is_some() || self.retired || !saved.has_edge {
+                return Ok(Some(STOP));
+            }
+            if saved.visited {
+                return Ok(Some(RECOVERED));
+            }
+        } else if self.approved.is_some() {
+            return Ok(saved.leaf.is_none().then_some(STOP));
+        } else if saved.leaf.is_some() {
+            return Ok(Some(RECOVERED));
+        }
+        Ok((self.retired || !self.collection_open()?).then_some(STOP))
+    }
+
     async fn continue_order<T: Transport, C: Clock>(&self, client: &Host<'_, T, C>) -> Result<u8> {
         let b = &self.binding;
         let saved = self.restore()?;
         if let Some(status) = self.stop_status()? {
             return Ok(status);
         }
-        if self.approved.is_none() && saved.leaf.is_some() {
-            return Ok(RECOVERED);
-        }
-        if self.approved.is_some() != saved.leaf.is_some()
-            || (self.retired && self.approved.is_none())
-            || (saved.leaf.is_none() && !self.collection_open()?)
-        {
-            return Ok(STOP);
+        if let Some(result) = self.local_decision(&saved)? {
+            return Ok(result);
         }
         let restored = client
             .resume_account(&self.op(client)?, self, saved.account.reference())?
@@ -359,19 +376,7 @@ impl Application {
                     Some(RevocationReason::Superseded),
                 )
                 .await;
-            return Ok(match response {
-                Ok(value)
-                    if matches!(
-                        value.value,
-                        RevocationOutcome::Revoked | RevocationOutcome::AlreadyRevoked
-                    ) =>
-                {
-                    REVOKED
-                }
-                Err(failure) if failure.effect == certwright::Certainty::Unknown => UNCERTAIN,
-                Err(failure) if failure.effect == certwright::Certainty::Rejected => REJECTED,
-                _ => STOP,
-            });
+            return Ok(revocation_result(response));
         }
 
         let confirmed = client
@@ -387,7 +392,28 @@ impl Application {
             return Ok(STOP);
         }
         let certificate = current.certificate().ok_or(PolicyDenied)?;
-        self.save_order(&saved.account, &current, certificate)?;
+        let collection = self.save_order(&saved.account, &current, certificate)?;
+        if self.visit {
+            let history = collection.ok_or(Failed)?;
+            let options = client.resume_paths(&confirmed, certificate, &history)?;
+            let [path] = options.as_slice() else {
+                return Ok(STOP);
+            };
+            if path.url() != &b.alternate {
+                return Ok(STOP);
+            }
+            let response = client
+                .download_alternate(
+                    &self.op(client)?,
+                    &account,
+                    path,
+                    &Formats::PemChain,
+                    &b.grant,
+                )
+                .await?;
+            self.save_alternate(&response.value)?;
+            return Ok(VISITED);
+        }
         let result = client
             .download(
                 &self.op(client)?,
@@ -400,5 +426,21 @@ impl Application {
         // Settlement and storage are distinct. A lost commit cannot grant a candidate.
         self.save_primary(&result.value)?;
         Ok(COLLECTED)
+    }
+}
+
+fn revocation_result(response: certwright::Outcome<RevocationOutcome>) -> u8 {
+    match response {
+        Ok(value)
+            if matches!(
+                value.value,
+                RevocationOutcome::Revoked | RevocationOutcome::AlreadyRevoked
+            ) =>
+        {
+            REVOKED
+        }
+        Err(failure) if failure.effect == certwright::Certainty::Unknown => UNCERTAIN,
+        Err(failure) if failure.effect == certwright::Certainty::Rejected => REJECTED,
+        _ => STOP,
     }
 }
