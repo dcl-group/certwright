@@ -1010,6 +1010,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "only_a_saved_refusal_and_a_fresh_grant_allow_an_ordinary_order: test",
             "lost_acceptance_or_incomplete_refusal_blocks_orders_even_after_the_hold: test",
             "a_saved_location_allows_only_a_bound_read_with_the_original_echo: test",
+            "a_saved_ordinary_location_reconciles_only_the_second_creation: test",
             "revocation::a_new_approval_can_follow_only_a_proven_unsent_revocation: test",
             "revocation::only_a_settled_terminal_refusal_closes_the_recovered_job: test",
             "rotating_back_to_the_original_roots_cannot_revive_a_signed_permit: test",

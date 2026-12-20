@@ -50,6 +50,21 @@ fn refused(log: &[Value], id: &Value) -> bool {
         )
 }
 
+// Only the creation that returned this Location supplies the read binding.
+// The replacement's refusal cannot supply the subsequent ordinary intent.
+fn located(log: &[Value]) -> Option<(&Value, &Value)> {
+    let first = replacement(log)?;
+    let creation = if refused(log, &first["id"]) {
+        log.iter()
+            .find(|r| r["event"] == "dispatch" && r["call"] == "ordinary")?
+    } else {
+        first
+    };
+    let head = find(log, &creation["id"], "headers")?;
+    (head["status"] == 201 && head["location"].is_string() && head["provisional"].is_string())
+        .then_some((creation, head))
+}
+
 fn known_hold(log: &[Value], id: &Value) -> bool {
     find(log, id, "headers").is_some_and(|head| head.get("until").is_some())
         || find(log, id, "body_limit").is_some()
@@ -123,22 +138,24 @@ impl Worker {
             None,
             &self.limits,
         )
-        .unwrap()
-        .with_replacement(&self.prior)
         .unwrap();
+        let intent = if debit["call"] == "replace" {
+            intent.with_replacement(&self.prior).unwrap()
+        } else {
+            assert!(debit["call"] == "ordinary" && debit["replaces"].is_null());
+            intent
+        };
         let url = Target::parse(location, &self.limits).unwrap();
         OrderReference::from_trusted(intent, &url, &self.routes, &self.limits).unwrap()
     }
 
     pub(super) fn restore_location(&self) -> Option<OrderReference> {
         let log = self.history();
-        let debit = replacement(&log)?;
-        let head = find(&log, &debit["id"], "headers")?;
-        if head["status"] != 201 {
-            return None;
+        let (debit, head) = located(&log)?;
+        if debit["call"] == "replace" {
+            // Withdrawal stops new replacements without erasing the expected echo.
+            self.prior.withdraw();
         }
-        // The original approval is gone. Historical reconciliation must still compare the echo.
-        self.prior.withdraw();
         let trusted = self.reference(debit, head["location"].as_str().unwrap());
         let record = ProvisionalOrderRecord::decode(
             head["provisional"].as_str().unwrap().as_bytes(),
@@ -189,9 +206,9 @@ impl Worker {
                         .iter()
                         .any(|r| r["event"] == "dispatch" && r["call"] == "ordinary")
             }
-            "read" => find(&log, id, "headers").is_some_and(|head| {
-                head["status"] == 201 && head["location"] == plan.target().as_str()
-            }),
+            "read" => {
+                located(&log).is_some_and(|(_, head)| head["location"] == plan.target().as_str())
+            }
             _ => false,
         }
     }
@@ -224,8 +241,20 @@ impl Worker {
             }
             (Purpose::ReadOrder, Method::Post, Some(Issuance::ReadOrder(order))) => {
                 assert!(order.details().is_none() && plan.predecessor().is_none());
-                self.check_prior(order.intent().predecessor().unwrap());
-                assert_eq!(order.intent().operation(), operation(1, 3));
+                let log = self.history();
+                let (creation, _) = located(&log).unwrap();
+                let intent = order.intent();
+                self.check_account(intent.account());
+                assert_eq!(intent.names(), self.prior.names());
+                assert!(intent.requested_profile().is_none());
+                assert_eq!(intent.creation().journal(), namespace());
+                assert!(creation["id"].eq(&json!(intent.creation().attempt().as_bytes())));
+                assert!(creation["op"].eq(&json!(intent.operation().as_bytes())));
+                if creation["call"] == "replace" {
+                    self.check_prior(intent.predecessor().unwrap());
+                } else {
+                    assert!(intent.predecessor().is_none());
+                }
                 assert_eq!(order.url(), plan.target());
                 ("read", ORDER)
             }
@@ -360,8 +389,10 @@ impl Observer for Journal<'_> {
                         && (400..=599).contains(&status)
                         && head.info().accepts_problem()
                 );
-                if call == "replace" && status == 201 {
-                    let location = head.info().location().unwrap();
+                if matches!(call, "replace" | "ordinary")
+                    && status == 201
+                    && let Some(location) = head.info().location()
+                {
                     let reference = self
                         .0
                         .reference(find(&self.0.history(), &id, "dispatch").unwrap(), location);

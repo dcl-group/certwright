@@ -22,7 +22,8 @@ use peer::{
     Cut::{After, Before, Continue},
     Script::{
         AccountLimited, AccountUnavailable, AlreadyReplaced, ChangedEcho, Located,
-        LostOrdinaryReply, LostReply, Malformed, MatchingEcho, NoIo, Ordinary, Refresh, Truncated,
+        LostOrdinaryReply, LostReply, Malformed, MatchingEcho, NoIo, Ordinary, OrdinaryRead,
+        Refresh, Truncated,
     },
     Trial,
 };
@@ -183,5 +184,37 @@ fn a_saved_location_allows_only_a_bound_read_with_the_original_echo() {
         assert_eq!(s.count("snapshot"), 0);
         assert_eq!(s.run("read", MatchingEcho, Continue), Reported(RECONCILED));
         s.finish(4, 15, 3, &[4]);
+    }
+}
+
+// RFC 8555 §7.4 and design §10.3. After a definitive refusal, the separately
+// authorized ordinary order has its own intent, 201 Location and attempt.
+#[test]
+fn a_saved_ordinary_location_reconciles_only_the_second_creation() {
+    for tls in [Tls12, Tls13] {
+        for cut in [After("headers"), Before("settle"), After("settle")] {
+            let mut s = Trial::new(tls);
+            assert_eq!(
+                s.run("replace", AlreadyReplaced, Continue),
+                Reported(REJECTED)
+            );
+            assert_eq!(s.run("ordinary", Ordinary, cut), Lost);
+            assert_eq!(
+                s.count("settle"),
+                if cut == After("settle") { 8 } else { 7 }
+            );
+            assert_eq!(s.count("snapshot"), 0);
+            s.check_ordinary_location();
+
+            // Neither creation grant authorizes a read or a second submission.
+            assert_eq!(s.run("replace", Refresh, Continue), Reported(DENIED));
+            assert_eq!(s.run("ordinary", Refresh, Continue), Reported(DENIED));
+            assert_eq!(s.count("floor"), 0);
+            // The echo that would match the original replacement is unsolicited here.
+            assert_eq!(s.run("read", MatchingEcho, Continue), Reported(PROVISIONAL));
+            assert_eq!(s.count("snapshot"), 0);
+            assert_eq!(s.run("read", OrdinaryRead, Continue), Reported(RECONCILED));
+            s.finish(6, 22, 7, &[8]);
+        }
     }
 }

@@ -28,6 +28,7 @@ pub(super) enum Script {
     LostOrdinaryReply,
     Located,
     Ordinary,
+    OrdinaryRead,
     ChangedEcho,
     MatchingEcho,
 }
@@ -160,8 +161,8 @@ impl Trial {
     fn script(&mut self, script: Script) {
         use Script::{
             AccountLimited, AccountUnavailable, AlreadyReplaced, ChangedEcho, Located,
-            LostOrdinaryReply, LostReply, Malformed, MatchingEcho, NoIo, Ordinary, Refresh,
-            Truncated,
+            LostOrdinaryReply, LostReply, Malformed, MatchingEcho, NoIo, Ordinary, OrdinaryRead,
+            Refresh, Truncated,
         };
         if script == NoIo {
             return;
@@ -201,7 +202,7 @@ impl Trial {
         let identifiers = r#""identifiers":[{"type":"dns","value":"*.leaf.test"},{"type":"dns","value":"leaf.test"}]"#;
         let replaces = format!(r#","replaces":"{CERT_ID}""#);
         let echo = match script {
-            Ordinary | LostOrdinaryReply => "",
+            Ordinary | LostOrdinaryReply | OrdinaryRead => "",
             ChangedEcho => r#","replaces":"AQID.AIE""#,
             _ => &replaces,
         };
@@ -209,7 +210,7 @@ impl Trial {
             r#"{{"status":"ready",{identifiers},"authorizations":["{origin}/wild","{origin}/apex"],"finalize":"{origin}/finalize"{echo}}}"#
         );
         let third = self.fresh();
-        if matches!(script, ChangedEcho | MatchingEcho) {
+        if matches!(script, ChangedEcho | MatchingEcho | OrdinaryRead) {
             let read = self.post(ORDER, "", 200, &order, &second, &third);
             self.queue("read", read);
             return;
@@ -333,6 +334,30 @@ impl Trial {
         }
     }
 
+    pub(super) fn check_ordinary_location(&mut self) {
+        let log = self.store.records().unwrap();
+        let debit = log
+            .iter()
+            .find(|r| r["event"] == "dispatch" && r["call"] == "ordinary")
+            .unwrap();
+        assert!(debit["op"].eq(&json!(operation(2, 3).as_bytes())));
+        let head = find(&log, &debit["id"], "headers").unwrap();
+        let url = format!("{}{ORDER}", self.server.origin());
+        assert!(head["status"] == 201 && head["location"] == url);
+        let saved: Value = serde_json::from_str(head["provisional"].as_str().unwrap()).unwrap();
+        assert!(saved["url"] == url && saved.get("replaces").is_none());
+        Self::check_origin(&saved, debit);
+    }
+
+    fn check_origin(saved: &Value, debit: &Value) {
+        for (field, key) in [("intent", "op"), ("creation_attempt", "id")] {
+            let bytes: [u8; 16] = serde_json::from_value(debit[key].clone()).unwrap();
+            let mut buffer = [0; 22];
+            let encoded = Base64UrlUnpadded::encode(&bytes, &mut buffer).unwrap();
+            assert!(saved[field].eq(encoded));
+        }
+    }
+
     pub(super) fn count(&mut self, event: &str) -> usize {
         self.store
             .records()
@@ -361,8 +386,19 @@ impl Trial {
             let saved = log.last().unwrap();
             assert!(saved["event"] == "snapshot" && saved["observed"] == last["id"]);
             let record: Value = serde_json::from_str(saved["record"].as_str().unwrap()).unwrap();
-            let expected = (last["call"] == "read").then_some(CERT_ID);
-            assert!(record.get("replaces").and_then(Value::as_str).eq(&expected));
+            let mut created = debits.iter().filter(|row| {
+                matches!(row["call"].as_str(), Some("replace" | "ordinary"))
+                    && find(&log, &row["id"], "headers").is_some_and(|h| h["status"] == 201)
+            });
+            let origin = created.next().unwrap();
+            assert!(created.next().is_none());
+            Self::check_origin(&record, origin);
+            assert!(record["url"].eq(&format!("{}{ORDER}", self.server.origin())));
+            if origin["call"] == "replace" {
+                assert!(record["replaces"].eq(CERT_ID));
+            } else {
+                assert!(record.get("replaces").is_none());
+            }
         } else {
             assert_eq!(snapshots, 0);
         }

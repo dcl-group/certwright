@@ -260,13 +260,14 @@ impl Worker {
         let intent = order.reference().intent();
         self.check_account(intent.account());
         assert_eq!(intent.names(), self.prior.names());
-        if origin == OrderOrigin::Read {
-            let prior = intent.predecessor().unwrap();
+        if let Some(prior) = intent.predecessor() {
+            assert_eq!(origin, OrderOrigin::Read);
             self.check_prior(prior);
             assert!(prior.is_withdrawn());
+        }
+        if origin == OrderOrigin::Read {
             assert_ne!(intent.creation(), observation.observed_by());
         } else {
-            assert!(intent.predecessor().is_none());
             assert_eq!(intent.creation(), observation.observed_by());
         }
         let record = OrderRecord::from_observation(
