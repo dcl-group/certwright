@@ -81,17 +81,24 @@ redacted!(ResponseInfo);
 impl ResponseInfo {
     // Recovery preserves the authenticated resource projection only. Display references and
     // Location are never taken from an artifact or promoted into current authority.
-    pub(crate) fn recovered(head: &crate::DownloadHead<'_>) -> Self {
+    pub(crate) fn recovered(
+        media: MediaType,
+        coding: ContentCoding,
+        status: LinkStatus,
+        count: usize,
+        index: IndexStatus,
+        links: &[Link],
+    ) -> Self {
         Self {
-            media: head.media_type,
-            coding: head.coding,
+            media,
+            coding,
             location_status: LocationStatus::Unavailable,
             location: None,
             links: Links {
-                status: head.link_status,
-                count: head.link_count,
-                index: head.index,
-                items: head.links.to_vec(),
+                status,
+                count,
+                index,
+                items: links.to_vec(),
                 help: Vec::new(),
                 terms: Vec::new(),
                 unusable_terms: true,

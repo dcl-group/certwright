@@ -73,7 +73,14 @@ impl ReceiptMetadata {
             crate::protocol::retry(&super::RetryEvidence::Unavailable, head.observed_at),
             head.scope.clone(),
             head.target.clone(),
-            ResponseInfo::recovered(head),
+            ResponseInfo::recovered(
+                head.media_type,
+                head.coding,
+                head.link_status,
+                head.link_count,
+                head.index,
+                head.links,
+            ),
         )
         .with_nonce(head.nonce, head.no_store)
     }
