@@ -7,7 +7,7 @@ use der::{
 
 use crate::FailureKind;
 
-mod open;
+pub(crate) mod open;
 
 // Design §§4.3 and 8.1. A single DER object cannot exceed the entire response.
 pub(crate) const MAX_BYTES: usize = 1_048_576;

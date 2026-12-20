@@ -121,7 +121,10 @@ challenge tokens use a separate literal alphabet rule.
 [ARI derivation](docs/design/09-renewal-revocation.md#91-renewal-information) limits serial INTEGER
 content to 20 octets, including any leading zero. For example, a private issuer using all 160 random
 bits with the high bit set would require 21 DER content octets. This profile rejects that serial
-under the [RFC 5280 issuer requirement](https://www.rfc-editor.org/rfc/rfc5280#section-4.1.2.2).
+under the [RFC 5280 issuer requirement](https://www.rfc-editor.org/rfc/rfc5280#section-4.1.2.2). The
+[issuer syntax checks](dev/certwright/tests/ari_identifier/issuer.rs) cover all nine name forms,
+even when the key identifier is absent. EDI and X.400 checks cover structure and field bounds. The
+caller verifies issuer identity and the meaning of open values.
 
 A [CSR](docs/design/07-orders-dns01.md#74-finalization) can identify every ordered name through DNS
 common names, DNS SANs or both. Other subject metadata does not change this comparison. The local

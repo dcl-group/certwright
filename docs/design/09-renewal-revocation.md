@@ -10,11 +10,22 @@ and one keyIdentifier at most. A present keyIdentifier must contain 1–64 octet
 Reject duplicate extensions, zero, negative, nonminimal, truncated or overlong serials. For this
 derivation require a positive serial with at most 20 content octets including any sign octet,
 following the [RFC 5280 issuer profile](https://www.rfc-editor.org/rfc/rfc5280#section-4.1.2.2). A
-missing AKI or keyIdentifier yields `Ok(None)` from `AriIdentifier::from_leaf_der`. This pure
-constructor accepts at most 1 MiB and returns a typed local error for oversized or malformed input.
-Apply any smaller caller limit before invoking it. An absent identifier or endpoint makes renewal
-information unavailable without a GET. Deriving an ID alone cannot establish predecessor eligibility
-or authorize a request. See the [published example](../vectors/README.md).
+missing AKI or a well-formed AKI without keyIdentifier yields `Ok(None)` from
+`AriIdentifier::from_leaf_der`. This pure constructor accepts at most 1 MiB and returns a typed
+local error for oversized or malformed input. Apply any smaller caller limit before invoking it. An
+absent identifier or endpoint makes renewal information unavailable without a GET. Deriving an ID
+alone cannot establish predecessor eligibility or authorize a request. See the
+[published example](../vectors/README.md).
+
+The [issuer and its serial](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.1) must occur
+together. Check each [issuer name](https://www.rfc-editor.org/rfc/rfc5280#section-4.2.1.6) even when
+the key is absent. Require complete, minimal object identifiers and exactly one explicit value in
+each `otherName`. Check the EDI party and the
+[X.400 fields and collection bounds](https://www.rfc-editor.org/rfc/rfc5280#appendix-A.1). The
+reader checks the DER structure of open values. It cannot infer their type-specific meaning or
+authenticate an issuer. A certificate envelope error can precede the AKI check, including for an
+invalid universal object identifier inside the extension. Neither kind of error supplies a renewal
+identifier.
 
 Bind the identifier to the predecessor's expiry and the caller's current replacement state. The
 scheduler must stop checks at expiry or replacement and recheck eligibility at dispatch. Reject

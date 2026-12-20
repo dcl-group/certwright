@@ -12,7 +12,7 @@ use super::value;
 // descent consumes a complete header. Primitive implicit values remain opaque.
 const MAX_DEPTH: u8 = 32;
 
-pub(super) fn read(input: &mut SliceReader<'_>) -> der::Result<()> {
+pub(crate) fn read(input: &mut SliceReader<'_>) -> der::Result<()> {
     read_value(input, MAX_DEPTH)
 }
 
@@ -77,7 +77,7 @@ fn wide<const N: usize>(bytes: &[u8], decode: impl Fn([u8; N]) -> u32) -> der::R
     Ok(())
 }
 
-pub(super) fn oid<'a>(input: &mut SliceReader<'a>) -> der::Result<&'a [u8]> {
+pub(crate) fn oid<'a>(input: &mut SliceReader<'a>) -> der::Result<&'a [u8]> {
     let id = value(input, Tag::ObjectIdentifier)?;
     arcs(id)?;
     Ok(id)
@@ -85,7 +85,7 @@ pub(super) fn oid<'a>(input: &mut SliceReader<'a>) -> der::Result<&'a [u8]> {
 
 // X.690 §§8.19–8.20. Compare original minimal subidentifier encodings, avoiding a
 // size or numeric range restriction on unfamiliar algorithm and extension IDs.
-fn arcs(bytes: &[u8]) -> der::Result<()> {
+pub(crate) fn arcs(bytes: &[u8]) -> der::Result<()> {
     if bytes.is_empty()
         || bytes.last().is_some_and(|byte| byte & 0x80 != 0)
         || bytes

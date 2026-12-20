@@ -9,6 +9,8 @@ use serde_json::Value;
 
 #[path = "support/ari.rs"]
 mod envelope;
+#[path = "ari_identifier/issuer.rs"]
+mod issuer;
 
 use envelope::{AKI_OID, EXAMPLE, authority, certificate, decode, example, extensions, leaf, tlv};
 

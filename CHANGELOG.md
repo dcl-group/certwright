@@ -328,3 +328,5 @@
   Keep terminal evidence available when a worker loses the response.
 - Retain account conflicts at the header commit and the checked order fields at settlement in the
   supervised example. Reject a changed finalize target before downloading a certificate.
+- Check every authority issuer name when deriving an ARI identifier. Reject incomplete object
+  identifiers, missing open values and malformed EDI or X.400 fields even when no key is present.

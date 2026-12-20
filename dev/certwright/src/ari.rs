@@ -63,7 +63,9 @@ impl fmt::Debug for AriIdentifier {
 impl AriIdentifier {
     /// Derives the identifier from one complete DER leaf, retaining the serial's sign octet.
     ///
-    /// An absent Authority Key Identifier extension or absent `keyIdentifier` yields `Ok(None)`.
+    /// An absent Authority Key Identifier extension or a well-formed one without
+    /// `keyIdentifier` yields `Ok(None)`. The optional issuer and authority serial must
+    /// occur together. Their structure is checked even when the key is absent.
     /// Apply any smaller caller limit first. This local operation checks envelope syntax only.
     /// The caller verifies the certificate and its association with the issuance.
     ///

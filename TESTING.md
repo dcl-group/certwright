@@ -207,10 +207,13 @@ cargo test --locked -p certwright --features https --test restart --test replace
   [budget inquiry](dev/certwright/tests/orders/budget.rs) before a nonce, its fallback or a
   signature. Recheck credit after a competing operation spends the last available attempt.
 - Compare the [published identifier examples](dev/certwright/tests/ari_identifier.rs) with the
-  original AKI and serial octets. On [loopback](dev/certwright/tests/orders/renewal.rs) require an
-  unsigned GET with no credentials, independent polling advice, a shared cutoff and an explicit
-  replacement echo through submission. Interrupt nonce and signed requests after the debit. Check
-  the preceding approval and its protected v1 comparison independently.
+  original AKI and serial octets. Check
+  [every issuer name](dev/certwright/tests/ari_identifier/issuer.rs) with and without a key,
+  including a malformed name after a valid one. On
+  [loopback](dev/certwright/tests/orders/renewal.rs) require an unsigned GET with no credentials,
+  independent polling advice, a shared cutoff and an explicit replacement echo through submission.
+  Interrupt nonce and signed requests after the debit. Check the preceding approval and its
+  protected v1 comparison independently.
 - [Interrupt a replacement](dev/certwright/tests/replacement_recovery.rs) before and after the
   rejection record commits. A separate ordinary order needs an explicit new budget and a definitive
   rejection. An unanswered creation or incomplete refusal blocks both request forms even after the

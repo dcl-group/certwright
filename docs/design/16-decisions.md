@@ -534,6 +534,14 @@ reconciliation. This clarifies the existing flow without changing the API or sto
 
 ## 16.22 Predecessor history and renewal approval
 
+Validate every optional authority issuer name before returning an
+[ARI identifier](09-renewal-revocation.md#91-renewal-information). Ignoring later fields would
+accept malformed evidence once the key was found. Rejecting unfamiliar name forms outright would
+also exclude valid certificates. Check the ASN.1 shape and bounds while leaving the meaning of open
+values and issuer trust to the certificate verifier. An older client may have derived an ID from
+malformed evidence. Recheck the original leaf before issuing new approval. Keep the original order
+echo for reconciliation. The identifier and v1 record encodings are unchanged.
+
 Keep the original certificate identity on a replacement order, including after the application
 considers the old certificate replaced. Separate authorization to start a new operation from
 evidence used for reconciliation.
