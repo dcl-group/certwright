@@ -40,6 +40,11 @@ grant credit to its successor. Settlement and the atomic attachment of an artifa
 decisions. The [loopback checks](../../dev/certwright/tests/restart.rs) interrupt each side of those
 decisions and test a separate revocation approval.
 
+The [acceptance check](../../dev/certwright/tests/restart/alternates.rs) commits the caller's
+independent decision and corresponding artifact revision together. Stopping either side of the write
+leaves exactly the previous or the next complete version. A later path visit preserves that
+decision. Revocation still requires explicit approval for that action.
+
 The supervisor must survive. Losing its keys or current boundary stops recovery. A persistent
 service needs independently authenticated current revisions, key custody and bounded nonblocking
 callbacks. For concurrent workers, replace the single lease with transactions that fence old

@@ -81,6 +81,12 @@ impl Issued {
         AwsLcCrypto.sha256(&self.leaf).unwrap()
     }
 
+    pub fn decision(&self, approved: Digest, fetch: u64) -> serde_json::Value {
+        serde_json::json!({"fetch":fetch, "leaf":approved.as_bytes(),
+            "issuer":AwsLcCrypto.sha256(&self.issuer).unwrap().as_bytes(),
+            "representation":AwsLcCrypto.sha256(self.pem.as_bytes()).unwrap().as_bytes()})
+    }
+
     pub fn alternate(&self) -> String {
         // RFC 8555 §7.4.2. Omit the issuer while preserving the original leaf exactly.
         pki::pem(&self.leaf)

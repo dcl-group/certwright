@@ -24,6 +24,7 @@ const REVOKE: &str = "/revoke";
 pub(super) enum Work {
     Collect,
     Visit,
+    Record,
     Active,
     Retired,
 }
@@ -288,6 +289,10 @@ impl Trial {
         ]);
         let mut job = json!({"port":self.server.addr().port(),"root":self.root,"at":self.at,"retired":work==Work::Retired});
         job["visit"] = json!(work == Work::Visit);
+        if work == Work::Record {
+            let fetch = self.matching("primary", "")[0]["id"].as_u64().unwrap();
+            job["acceptance"] = self.issued.decision(self.approval.unwrap(), fetch);
+        }
         if matches!(work, Work::Active | Work::Retired) {
             job["approved"] = json!(self.approval.unwrap().as_bytes());
         }
@@ -399,7 +404,7 @@ fn check_journal(rows: &[Value], debits: &[Value], withheld: &[usize]) {
     // Every debit has exactly one allocation and matching admission in the same journal.
     let mut next = 2u64;
     for row in rows {
-        if row["event"] == "allocate" {
+        if row["event"] == "allocate" || row["event"] == "acceptance" {
             assert_eq!(row["id"], next);
             next = next.checked_add(1).unwrap();
         }

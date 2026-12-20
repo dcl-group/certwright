@@ -115,3 +115,47 @@ fn cancellation_and_a_different_leaf_preserve_the_first_artifact_and_all_debits(
         s.finish(&[9], 0, 12);
     }
 }
+
+// The caller verifies the exact primary independently. This decision is historical.
+// It updates the primary and reverse fetch reference together and never authorizes a POST.
+#[test]
+fn caller_acceptance_and_the_artifact_revision_commit_together() {
+    use super::{peer::Work::Record, session::RECORDED};
+
+    for version in VERSIONS {
+        for cut in [Before, After] {
+            let mut s = Trial::new(version);
+            s.offer = true;
+            assert_eq!(s.run(Collect, 5, None), Reported(COLLECTED));
+            s.approve();
+            let original = projection(&s.matching("primary", "")[0]);
+            let approved = s.approval;
+            s.approval = Some(certwright::Digest::new([1; 32]));
+            assert_eq!(s.run(Record, 0, None), Reported(REFUSED));
+            s.approval = approved;
+            assert_eq!(s.run(Record, 0, Some(("acceptance", "", cut))), Lost);
+            assert_eq!(
+                s.matching("acceptance", "").len(),
+                usize::from(matches!(cut, After))
+            );
+            assert_eq!(s.run(Collect, 0, None), Reported(RECOVERED));
+            assert_eq!(s.run(Record, 0, None), Reported(RECORDED));
+            let saved = s.matching("acceptance", "");
+            assert_eq!(saved.len(), 1);
+            let accepted = projection(&saved[0]);
+            assert!(accepted["artifacts"][0]["id"].eq(&original["artifacts"][0]["id"]));
+            assert!(
+                accepted["artifacts"][0]["revision"].as_u64().unwrap()
+                    > original["artifacts"][0]["revision"].as_u64().unwrap()
+            );
+            s.approval = None;
+            assert_eq!(s.run(Visit, 5, None), Reported(VISITED));
+            assert_eq!(s.run(Collect, 0, None), Reported(RECOVERED));
+            assert_eq!(s.matching("acceptance", "").len(), 1);
+            candidates(&mut s, 1);
+            assert_eq!(s.run(Record, 0, None), Reported(RECORDED));
+            assert_eq!(s.matching("dispatch", "revoke").len(), 0);
+            s.finish(&[], 0, 6);
+        }
+    }
+}

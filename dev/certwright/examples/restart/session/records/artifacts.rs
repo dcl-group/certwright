@@ -72,6 +72,44 @@ pub(super) struct Stored<'a> {
     edges: Vec<RecordVersion>,
 }
 
+fn revalidate(
+    log: &[Value],
+    row: &Value,
+    original: &PrimaryArtifact<'static>,
+    parent: &CertificateRecord,
+) -> Result<PrimaryArtifact<'static>> {
+    let mut revision = parent.version().revision();
+    let mut acceptance = None;
+    if text(row, "event")? == "primary" {
+        let mut decisions = log.iter().filter(|r| r["event"] == "acceptance");
+        if let Some(saved) = decisions.next() {
+            let proof = saved.get("decision").ok_or(Failed)?;
+            let id = number(saved, "id")?;
+            if decisions.next().is_some()
+                || id <= number(row, "id")?
+                || saved.get("issuance") != row.get("issuance")
+                || digest(proof, "leaf")? != digest(row, "leaf")?
+                || digest(proof, "representation")? != original.digest
+                || number(proof, "fetch")? != number(row, "id")?
+                || number(saved, "at")? < number(row, "at")?
+            {
+                return Err(PolicyDenied.into());
+            }
+            // Retain which independent issuer the caller trusted. No issuer or
+            // enrollment authority is reconstructed from this historical digest.
+            let _issuer = digest(proof, "issuer")?;
+            revision = revision.max(id);
+            acceptance = Some(version(16, id)?);
+        }
+    }
+    Ok(PrimaryArtifact {
+        version: RecordVersion::new(original.version.id(), revision),
+        certificate: parent.version(),
+        acceptance,
+        ..*original
+    })
+}
+
 impl<'a> Stored<'a> {
     pub(super) fn load(
         b: &'a Binding,
@@ -120,11 +158,7 @@ impl<'a> Stored<'a> {
             body: version(key.checked_add(1).ok_or(Failed)?, 1)?,
             acceptance: None,
         };
-        let current = PrimaryArtifact {
-            version: version(key, parent.version().revision())?,
-            certificate: parent.version(),
-            ..original
-        };
+        let current = revalidate(log, row, &original, parent)?;
         let reverse = PrimaryReceipt {
             artifact: current.version,
             status: 200,

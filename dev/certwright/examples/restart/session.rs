@@ -41,6 +41,7 @@ pub(crate) const CANCELLED: u8 = 5;
 pub(crate) const UNCERTAIN: u8 = 6;
 pub(crate) const REJECTED: u8 = 7;
 pub(crate) const VISITED: u8 = 9;
+pub(crate) const RECORDED: u8 = 10;
 // The demo authorizes one optional visit to this exact synthetic destination.
 pub(crate) const ALTERNATE: &str = "/cert/%41?issuer=2";
 
@@ -191,6 +192,7 @@ struct Application {
     binding: Binding,
     key: AccountKey,
     approved: Option<Digest>,
+    acceptance: Option<Value>,
     retired: bool,
     visit: bool,
     at: u64,
@@ -230,7 +232,7 @@ impl Application {
         let log = self.log.lock().map_err(|_| Failed)?;
         let allocated = log
             .iter()
-            .filter(|v| text(v, "event") == Ok("allocate"))
+            .filter(|v| matches!(text(v, "event"), Ok("allocate" | "acceptance")))
             .count();
         u64::try_from(allocated)
             .map_err(|_| Failed)?
@@ -288,6 +290,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let worker = Application {
         binding,
         key: start.key,
+        acceptance: start.job.get("acceptance").cloned(),
         approved,
         retired: start.job.get("retired") == Some(&Value::Bool(true)),
         visit: start.job.get("visit") == Some(&Value::Bool(true)),
@@ -314,6 +317,13 @@ pub(crate) async fn run<T: Transport, C: Clock>(
 
 impl Application {
     fn local_decision(&self, saved: &records::Saved) -> Result<Option<u8>> {
+        if let Some(decision) = &self.acceptance {
+            if self.visit || self.retired || self.approved.is_some() || saved.leaf.is_none() {
+                return Ok(Some(STOP));
+            }
+            self.save_acceptance(decision)?;
+            return Ok(Some(RECORDED));
+        }
         if self.visit {
             if self.approved.is_some() || self.retired || !saved.has_edge {
                 return Ok(Some(STOP));

@@ -272,6 +272,11 @@ The [example store](examples/restart/session/records/artifacts.rs) accepts only 
 two known download response shapes and exact destinations. Use a complete protected receipt schema
 and preserve every approved relation when adapting it to other issuers.
 
+The standalone script leaves the representations unverified. A caller can separately record an
+independent decision about the primary. Keep its exact fetch, leaf and representation digests and
+issuer with the new artifact revision. A past decision cannot establish current trust or authorize
+revocation.
+
 The [journal](examples/restart/service/vault.rs) uses a private temporary file, an ephemeral key,
 encrypted authenticated records and a committed boundary retained by the supervisor. It serializes
 one worker at a time. The scripted callbacks use blocking pipes and a watchdog. Use bounded

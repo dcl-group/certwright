@@ -986,6 +986,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "alternates::an_explicit_second_path_survives_restart_without_a_second_issuance: test",
             "alternates::an_unacknowledged_alternate_can_only_return_as_a_committed_artifact: test",
             "alternates::cancellation_and_a_different_leaf_preserve_the_first_artifact_and_all_debits: test",
+            "alternates::caller_acceptance_and_the_artifact_revision_commit_together: test",
             "holds::a_missing_body_decision_needs_a_floor_and_missing_advice_blocks_the_job: test",
             "holds::a_revocation_without_a_response_stays_uncertain_after_a_new_lease: test",
             "holds::a_saved_hold_survives_worker_loss_and_expires_at_its_original_deadline: test",

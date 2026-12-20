@@ -119,7 +119,7 @@ impl Application {
                     Some(record.as_str().ok_or(Failed)?),
                 )?;
                 self.check_totals(&verified, prefix)?;
-            } else if matches!(text(row, "event")?, "primary" | "alternate") {
+            } else if matches!(text(row, "event")?, "primary" | "alternate" | "acceptance") {
                 return Err(Failed.into());
             }
         }
@@ -129,7 +129,10 @@ impl Application {
         if let Some((&rev, _)) = history.certificates.last_key_value() {
             let latest = log
                 .iter()
-                .filter(|row| row["event"] == "dispatch" && row["collection"] == true)
+                .filter(|row| {
+                    row["event"] == "acceptance"
+                        || (row["event"] == "dispatch" && row["collection"] == true)
+                })
                 .try_fold(rev, |prior, row| number(row, "id").map(|id| prior.max(id)))?;
             let current = history.project(b, &log, latest, None)?;
             self.check_totals(&current, &log)?;
@@ -271,6 +274,25 @@ impl Application {
             &receipt,
             response.pem(),
         )?);
+        self.publish(rows, None)?;
+        Ok(())
+    }
+
+    // A surviving supervisor can submit its independently verified decision. Store it
+    // once with the exact representation. It confers no authority for a later request.
+    pub(super) fn save_acceptance(&self, decision: &Value) -> Result<()> {
+        let mut rows = self.log.lock().map_err(|_| Failed)?.clone();
+        if let Some(previous) = rows.iter().find(|row| row["event"] == "acceptance") {
+            if previous.get("decision") != Some(decision) {
+                return Err(PolicyDenied.into());
+            }
+            return Ok(());
+        }
+        let id = self.next()?;
+        rows.push(
+            json!({"event":"acceptance","id":id,"at":self.at,"decision":decision,
+            "issuance":self.binding.grant.issuance().as_bytes()}),
+        );
         self.publish(rows, None)?;
         Ok(())
     }
