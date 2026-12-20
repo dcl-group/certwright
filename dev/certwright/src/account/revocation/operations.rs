@@ -96,9 +96,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// or use [a retired issuer refresh](Self::read_account_for_revocation). Pass the original
     /// primary leaf DER, even if a different path was deployed. No signer substitution occurs.
     ///
-    /// HTTP 200 confirms this request. A matching HTTP 400 alreadyRevoked is a distinct
-    /// terminal outcome after both rejection and settlement acknowledgments. That attempt
-    /// retains [rejected](Certainty::Rejected) effect and the validated problem in evidence.
+    /// Only a complete HTTP 200 response with an empty body confirms this request. A nonempty
+    /// 200 leaves the effect [unknown](Certainty::Unknown). A matching top-level HTTP 400
+    /// `alreadyRevoked` problem is a distinct terminal outcome after both rejection and
+    /// settlement acknowledgments. That attempt retains [rejected](Certainty::Rejected)
+    /// effect and the validated problem in evidence.
     ///
     /// # Cancellation
     ///

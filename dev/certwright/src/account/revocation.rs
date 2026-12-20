@@ -315,7 +315,7 @@ impl TryFrom<u8> for RevocationReason {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum RevocationOutcome {
-    /// The issuer confirmed this revocation with HTTP 200.
+    /// The issuer confirmed this revocation with a complete HTTP 200 response and an empty body.
     Revoked,
     /// The issuer definitively refused the request because the certificate was already revoked.
     AlreadyRevoked,
