@@ -13,17 +13,19 @@ use certwright::{
     AccountRole, AdapterResult, AwsLcCrypto, BindingConflict, Certainty, Client, Clock,
     CorrelationToken, CreationAction, Digest, DirectoryUrl, DnsNames, ExclusionWitness, Failure,
     FailureKind, HttpsTransport, IssuanceRecord, Limits, NeverCancel, OperationContext,
-    OperationId, OrderInput, OrderOrigin, OrderRecord, OrderReference, OrderSnapshot, OrderStatus,
-    Outcome, PinBinding, PinReservation, Predecessor, ProductVersion, ProviderId, Purpose,
-    RecordId, RecordVersion, Registry, RegistryError, RegistryId, RegistryResult, ReleaseProof,
+    OperationId, OrderInput, OrderOrigin, OrderReference, OrderSnapshot, OrderStatus, Outcome,
+    PinBinding, PinReservation, Predecessor, ProductVersion, ProviderId, Purpose, RecordId,
+    RecordVersion, Registry, RegistryError, RegistryId, RegistryResult, ReleaseProof,
     ResolvedAddresses, Resolver, RoutingPolicy, Scope, Signature, Signer, Target, TokioClock,
     TransportIdentity,
 };
 use serde_json::{Value, json};
 
 use super::{
-    ACCOUNT, CERT_ID, CREATED, DENIED, HELD, NOW, PROVISIONAL, RECONCILED, REJECTED, WAIT,
-    journal::Journal, service,
+    ACCOUNT, CERT_ID, CREATED, DENIED, HELD, NOW, PROVISIONAL, QUARANTINED, RECONCILED, REJECTED,
+    WAIT,
+    journal::{Journal, find},
+    service,
 };
 
 fn instant(seconds: u64) -> SystemTime {
@@ -233,8 +235,29 @@ impl Worker {
         assert_eq!(prior.expires(), self.prior.expires());
     }
 
+    fn creation_input(&self) -> Option<(OrderInput, u32)> {
+        let plain = OrderInput::new(self.prior.names().clone());
+        match self.job["grant"].as_str().unwrap() {
+            "replace" => Some((plain.replacing(&self.prior.approve().ok()?), 2)),
+            "ordinary" | "review" => Some((plain, 1)),
+            _ => None,
+        }
+    }
+
     fn read_result(&self, result: Outcome<OrderSnapshot>, located: &OrderReference) -> u8 {
         match result {
+            Err(failure)
+                if failure.evidence.binding_conflict == Some(BindingConflict::Confirmed) =>
+            {
+                let attempt = failure.evidence.decisive_attempt().unwrap();
+                assert_eq!(failure.kind, FailureKind::BindingMismatch);
+                assert_eq!(
+                    attempt.issuance.creation(),
+                    Some(located.intent().creation())
+                );
+                assert!(self.quarantined());
+                QUARANTINED
+            }
             Err(failure) => {
                 assert_eq!(
                     failure.evidence.binding_conflict,
@@ -270,18 +293,15 @@ impl Worker {
         } else {
             assert_eq!(intent.creation(), observation.observed_by());
         }
-        let record = OrderRecord::from_observation(
-            version(2),
-            &self.account,
-            observation,
-            &self.routes,
-            &self.limits,
-        )
-        .unwrap();
-        let bytes = record.encode().unwrap();
+        let record = self.order_record(observation);
+        let id = json!(observation.observed_by().attempt().as_bytes());
+        {
+            let log = self.log.lock().unwrap();
+            let settled = find(&log, &id, "settle").unwrap();
+            assert!(settled["order_v1"].eq(&record));
+        }
         self.append(json!({
-            "event": "snapshot", "record": str::from_utf8(bytes.as_bytes()).unwrap(),
-            "observed": observation.observed_by().attempt().as_bytes(),
+            "event": "snapshot", "record": record, "observed": id,
         }));
     }
 }
@@ -303,10 +323,16 @@ pub(super) async fn run(start: service::Startup) -> u8 {
     let root: Vec<u8> = serde_json::from_value(start.history[0]["root"].clone()).unwrap();
     let w = Worker::open(start);
     w.append(w.job.clone());
+    if w.quarantined() {
+        return QUARANTINED;
+    }
     if w.held(at) {
         return HELD;
     }
     let located = w.restore_location();
+    if w.job["grant"] == "read" && located.is_none() {
+        return DENIED;
+    }
     let transport = HttpsTransport::new(w.routes.clone(), Local, &[&root]).unwrap();
     let client = Client::new(
         transport,
@@ -362,11 +388,8 @@ pub(super) async fn run(start: service::Startup) -> u8 {
             .unwrap_err();
         assert_eq!(refusal.kind, FailureKind::PolicyDenied);
     }
-    let plain = OrderInput::new(w.prior.names().clone());
-    let (input, budget) = match w.job["grant"].as_str().unwrap() {
-        "replace" => (plain.replacing(&w.prior.approve().unwrap()), 2),
-        "ordinary" | "review" => (plain, 1),
-        _ => panic!("unexpected grant or missing location"),
+    let Some((input, budget)) = w.creation_input() else {
+        return DENIED;
     };
     if fresh != original {
         // Try the previous ID as well. Its spare credit cannot be reassigned.

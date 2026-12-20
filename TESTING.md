@@ -221,7 +221,9 @@ cargo test --locked -p certwright --features https --test restart --test replace
   through second 59. Check that a later 90-second account hold still controls reads. Reconcile a
   saved Location with an independent order read. Compare the original echo after local withdrawal.
   Stop the ordinary worker after headers and on both sides of settlement. Require the second intent
-  and attempt in the recovered record. Reject a replacement echo on that ordinary order.
+  and attempt in the recovered record. Reject a replacement echo on that ordinary order. Compare the
+  first complete authorization set and finalize URL after losing a settlement reply. Require a
+  confirmed change to block the original creation across the next worker exit.
 - Exercise [revocation](dev/certwright/tests/revocation.rs) with both an active and a locally
   retired issuing account. Verify the original DER and reason, distinct account refresh, withdrawal
   of approval, lost acknowledgments and refusal classifications.

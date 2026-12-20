@@ -312,7 +312,8 @@
 - Exercise replacement recovery across actual worker loss. A committed refusal may support a new
   application decision. A lost reply to the subsequent ordinary order defers reads and blocks both
   creation forms. Preserve later account holds independently. Recover an observed ordinary Location
-  under its own creation attempt and reject any replacement echo on reread.
+  under its own creation attempt and reject any replacement echo on reread. Preserve checked order
+  fields and confirmed conflicts across the loss of a settlement reply.
 - Preserve ordinary path records, original publications and completed alternate representations
   across worker exits. Rebuild unfinished visits with a durable observer and fresh account and order
   reads. Keep the primary-only v1 encoding readable. Exercise one separately selected alternate

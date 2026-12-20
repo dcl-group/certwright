@@ -29,6 +29,9 @@ pub(super) enum Script {
     Located,
     Ordinary,
     OrdinaryRead,
+    ChangedFinalize,
+    ChangedAuthorization,
+    ChangedReplacementFinalize,
     ChangedEcho,
     MatchingEcho,
 }
@@ -159,11 +162,7 @@ impl Trial {
     // RFC 8555 §§7.1.1–3, 7.4 and RFC 9773 §§3 and 5. These literals are independent
     // of the client's identifier encoder, request serializer and restoration code.
     fn script(&mut self, script: Script) {
-        use Script::{
-            AccountLimited, AccountUnavailable, AlreadyReplaced, ChangedEcho, Located,
-            LostOrdinaryReply, LostReply, Malformed, MatchingEcho, NoIo, Ordinary, OrdinaryRead,
-            Refresh, Truncated,
-        };
+        use Script::{AccountLimited, AccountUnavailable, NoIo, Refresh};
         if script == NoIo {
             return;
         }
@@ -195,23 +194,49 @@ impl Trial {
         };
         let account = self.post(ACCOUNT, "", status, body, &first, &second);
         self.queue("account", account);
-        if matches!(script, Refresh | AccountUnavailable | AccountLimited) {
-            return;
+        if !matches!(script, Refresh | AccountUnavailable | AccountLimited) {
+            self.order(script, &second);
         }
+    }
 
+    fn order(&mut self, script: Script, used: &str) {
+        use Script::{
+            AlreadyReplaced, ChangedAuthorization, ChangedEcho, ChangedFinalize,
+            ChangedReplacementFinalize, Located, LostOrdinaryReply, LostReply, Malformed,
+            MatchingEcho, Ordinary, OrdinaryRead, Truncated,
+        };
+        let origin = self.server.origin();
         let identifiers = r#""identifiers":[{"type":"dns","value":"*.leaf.test"},{"type":"dns","value":"leaf.test"}]"#;
         let replaces = format!(r#","replaces":"{CERT_ID}""#);
         let echo = match script {
-            Ordinary | LostOrdinaryReply | OrdinaryRead => "",
+            Ordinary | LostOrdinaryReply | OrdinaryRead | ChangedFinalize
+            | ChangedAuthorization => "",
             ChangedEcho => r#","replaces":"AQID.AIE""#,
             _ => &replaces,
         };
+        let finalize = match script {
+            ChangedFinalize | ChangedReplacementFinalize => "second-finalize",
+            _ => "finalize",
+        };
+        let wild = if script == ChangedAuthorization {
+            "other"
+        } else {
+            "wild"
+        };
         let order = format!(
-            r#"{{"status":"ready",{identifiers},"authorizations":["{origin}/wild","{origin}/apex"],"finalize":"{origin}/finalize"{echo}}}"#
+            r#"{{"status":"ready",{identifiers},"authorizations":["{origin}/{wild}","{origin}/apex"],"finalize":"{origin}/{finalize}"{echo}}}"#
         );
         let third = self.fresh();
-        if matches!(script, ChangedEcho | MatchingEcho | OrdinaryRead) {
-            let read = self.post(ORDER, "", 200, &order, &second, &third);
+        if matches!(
+            script,
+            ChangedEcho
+                | MatchingEcho
+                | OrdinaryRead
+                | ChangedFinalize
+                | ChangedAuthorization
+                | ChangedReplacementFinalize
+        ) {
+            let read = self.post(ORDER, "", 200, &order, used, &third);
             self.queue("read", read);
             return;
         }
@@ -232,7 +257,7 @@ impl Trial {
             ("replace", replaces.as_str())
         };
         let payload = format!("{{{identifiers}{hint}}}");
-        let post = self.post(NEW_ORDER, &payload, status, body, &second, &third);
+        let post = self.post(NEW_ORDER, &payload, status, body, used, &third);
         let step = match script {
             LostReply | LostOrdinaryReply => {
                 post.effect().disconnect_at(Barrier::AfterEffect).unwrap()
@@ -381,7 +406,17 @@ impl Trial {
             .collect();
         let last = debits.last().unwrap();
         let snapshots = count("snapshot");
-        if last["call"] == "ordinary" || last["call"] == "read" {
+        if let Some(restriction) = find(&log, &last["id"], "quarantine") {
+            let source = find(&log, &restriction["creation"], "dispatch").unwrap();
+            assert!(last["call"] == "read" && last["id"] != source["id"]);
+            assert!(matches!(
+                source["call"].as_str(),
+                Some("replace" | "ordinary")
+            ));
+            let head = find(&log, &source["id"], "headers").unwrap();
+            assert!(head["status"] == 201 && head["location"] == last["url"]);
+            assert_eq!((snapshots, count("quarantine")), (0, 1));
+        } else if last["call"] == "ordinary" || last["call"] == "read" {
             assert_eq!(snapshots, 1);
             let saved = log.last().unwrap();
             assert!(saved["event"] == "snapshot" && saved["observed"] == last["id"]);

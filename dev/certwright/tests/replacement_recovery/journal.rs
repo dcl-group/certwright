@@ -11,8 +11,9 @@ use certwright::{
     AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptId,
     AttemptOrigin, Certainty, CloseRequest, Dispatch, DispatchRequest, Durability, FailureKind,
     Issuance, JournalId, Method, Observation, ObservationId, ObservationKind, Observer,
-    OperationId, OrderIntent, OrderReference, Plan, ProvisionalOrderRecord, Purpose, Receipt,
-    Rejection, Settlement, Stage, Target, UnsentProof,
+    OperationId, OrderIntent, OrderObservation, OrderRecord, OrderReference, Plan,
+    ProvisionalOrderRecord, Purpose, Receipt, RecordVersion, Rejection, Settlement, Stage, Target,
+    UnsentProof,
 };
 use serde_json::{Value, json};
 
@@ -25,6 +26,14 @@ pub(super) struct Journal<'a>(pub(super) &'a Worker);
 
 fn namespace() -> JournalId {
     JournalId::new([4; 16]).unwrap()
+}
+
+// Revision one is provisional. The supervisor's allocation sequence is strictly
+// increasing and every order observation follows discovery and account refresh.
+fn order_version(id: AttemptId) -> RecordVersion {
+    let sequence = id.as_bytes()[0];
+    assert!(sequence > 1 && id.as_bytes() == &[sequence; 16]);
+    version(u64::from(sequence))
 }
 
 pub(super) fn find<'a>(log: &'a [Value], id: &Value, event: &str) -> Option<&'a Value> {
@@ -149,6 +158,25 @@ impl Worker {
         OrderReference::from_trusted(intent, &url, &self.routes, &self.limits).unwrap()
     }
 
+    pub(super) fn quarantined(&self) -> bool {
+        self.history().iter().any(|r| r["event"] == "quarantine")
+    }
+
+    pub(super) fn order_record(&self, view: &OrderObservation) -> String {
+        assert_eq!(view.observed_by().journal(), namespace());
+        let record = OrderRecord::from_observation(
+            order_version(view.observed_by().attempt()),
+            &self.account,
+            view,
+            &self.routes,
+            &self.limits,
+        )
+        .unwrap();
+        str::from_utf8(record.encode().unwrap().as_bytes())
+            .unwrap()
+            .to_owned()
+    }
+
     pub(super) fn restore_location(&self) -> Option<OrderReference> {
         let log = self.history();
         let (debit, head) = located(&log)?;
@@ -166,7 +194,34 @@ impl Worker {
             &self.limits,
         )
         .unwrap();
-        Some(record.reference().clone())
+        // A worker can lose its acknowledgment after any checked creation or
+        // read. Decode each surviving comparison against the preceding one.
+        let mut reference = record.reference().clone();
+        let mut revision = 1;
+        for row in log.iter().filter(|row| row["order_v1"].is_string()) {
+            let source = find(&log, &row["id"], "dispatch").unwrap();
+            assert!(row["event"] == "settle" && row["call"] == source["call"]);
+            if source["call"] == "read" {
+                assert!(source["url"].eq(&head["location"]));
+            } else {
+                assert!(source["id"].eq(&debit["id"]));
+            }
+            let id = AttemptId::new(serde_json::from_value(row["id"].clone()).unwrap()).unwrap();
+            let current = order_version(id);
+            assert!(current.revision() > revision);
+            revision = current.revision();
+            let checked = OrderRecord::decode(
+                row["order_v1"].as_str().unwrap().as_bytes(),
+                current,
+                &self.account,
+                &reference,
+                &self.routes,
+                &self.limits,
+            )
+            .unwrap();
+            reference = checked.reference().clone();
+        }
+        Some(reference)
     }
 
     fn permits(&self, call: &str, plan: &Plan) -> bool {
@@ -240,8 +295,12 @@ impl Worker {
                 }
             }
             (Purpose::ReadOrder, Method::Post, Some(Issuance::ReadOrder(order))) => {
-                assert!(order.details().is_none() && plan.predecessor().is_none());
+                assert!(plan.predecessor().is_none());
                 let log = self.history();
+                assert_eq!(
+                    order.details().is_some(),
+                    log.iter().any(|row| row["order_v1"].is_string())
+                );
                 let (creation, _) = located(&log).unwrap();
                 let intent = order.intent();
                 self.check_account(intent.account());
@@ -422,6 +481,16 @@ impl Observer for Journal<'_> {
                     _ => panic!("unexpected replacement refusal"),
                 };
             }
+            (ObservationKind::Quarantine(original), Receipt::Headers(_)) => {
+                let log = self.0.history();
+                let (creation, _) = located(&log).unwrap();
+                assert!(call == "read" && original.journal() == namespace());
+                assert!(
+                    creation["id"] == json!(original.attempt().as_bytes()) && creation["id"] != id
+                );
+                row["event"] = json!("quarantine");
+                row["creation"] = creation["id"].clone();
+            }
             _ => panic!("unexpected observation"),
         }
         self.0.append(row);
@@ -453,8 +522,12 @@ impl Observer for Journal<'_> {
                 );
             }
         }
+        let checked = row.issuance.order().map(|view| {
+            assert_eq!(view.observed_by().attempt(), row.id);
+            self.0.order_record(view)
+        });
         self.0.append(json!({
-            "event": "settle", "id": row.id.as_bytes(), "call": call,
+            "event": "settle", "id": row.id.as_bytes(), "call": call, "order_v1":checked,
             "rejected": rejected, "lost_hold": settlement.may_have_lost_hold(),
         }));
         ready(Ok(()))
