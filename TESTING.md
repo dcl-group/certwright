@@ -77,9 +77,10 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 2. Check each direct dependency and its default features before fetching locked dependencies. Check
    all targets and run tests under defaults, no defaults and all features. Run the client with the
    provider alone and with HTTPS, each without defaults. Include normal doctests. Rerun the minimal
-   library, account and issuance records, contact and approval tests and all six paired HTTPS suites
-   with `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together. Cargo
-   can activate these features when another dependency shares the same parser.
+   library, account and issuance records, ARI identifier, contact and approval tests and all
+   [paired HTTPS suites](dev/scripts/verify.py) with `serde_json/arbitrary_precision`, `raw_value`
+   and `float_roundtrip` enabled together. Cargo can activate these features when another dependency
+   shares the same parser.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
 3. Enforce the [license gate](dev/deny.toml) against unused exceptions. Check normal, build and
