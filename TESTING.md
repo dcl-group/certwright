@@ -197,7 +197,7 @@ Run the order suites from the same directory. Both workers and the standalone mo
 cargo test --locked -p certwright --test order_reference --test issuance_records
 cargo test --locked -p certwright --features https --test orders --test order_recovery --test order_concurrency --test finalization
 cargo test --locked -p certwright --features https --test ari_identifier --test issuance_records --test revocation --test parallel_orders
-cargo test --locked -p certwright --features https --test restart --test trust_rotation
+cargo test --locked -p certwright --features https --test restart --test replacement_recovery --test trust_rotation
 ```
 
 - The [order suite](dev/certwright/tests/orders.rs) uses the public account, order, DNS-01, listing
@@ -210,6 +210,11 @@ cargo test --locked -p certwright --features https --test restart --test trust_r
   unsigned GET with no credentials, independent polling advice, a shared cutoff and an explicit
   replacement echo through submission. Interrupt nonce and signed requests after the debit. Check
   the preceding approval and its protected v1 comparison independently.
+- [Interrupt a replacement](dev/certwright/tests/replacement_recovery.rs) before and after the
+  rejection record commits. A separate ordinary order needs an explicit new budget and a definitive
+  rejection. An unanswered creation or incomplete refusal blocks both request forms even after the
+  60-second recovery floor. Reconcile a saved Location with an independent order read. Compare the
+  original echo after local withdrawal.
 - Exercise [revocation](dev/certwright/tests/revocation.rs) with both an active and a locally
   retired issuing account. Verify the original DER and reason, distinct account refresh, withdrawal
   of approval, lost acknowledgments and refusal classifications.

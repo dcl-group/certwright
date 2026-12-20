@@ -710,6 +710,7 @@ def verify_pair(output, roots, package, cargo, locked):
         "revocation",
         "parallel_orders",
         "restart",
+        "replacement_recovery",
         "trust_rotation",
     )
     # Exercise the shipped application modules, including the private store and signer.
@@ -992,6 +993,10 @@ def verify_pair(output, roots, package, cargo, locked):
             "only_a_committed_primary_satisfies_a_new_worker: test",
             "providers_at_one_url_keep_confirmations_keys_and_nonces_separate: test",
             "restart_worker: test",
+            "replacement_worker: test",
+            "only_a_saved_refusal_and_a_fresh_grant_allow_an_ordinary_order: test",
+            "lost_acceptance_or_incomplete_refusal_blocks_orders_even_after_the_hold: test",
+            "a_saved_location_allows_only_a_bound_read_with_the_original_echo: test",
             "revocation::a_new_approval_can_follow_only_a_proven_unsent_revocation: test",
             "revocation::only_a_settled_terminal_refusal_closes_the_recovered_job: test",
             "rotating_back_to_the_original_roots_cannot_revive_a_signed_permit: test",
@@ -1146,6 +1151,8 @@ def main():
             "parallel_orders",
             "--test",
             "restart",
+            "--test",
+            "replacement_recovery",
             "--test",
             "trust_rotation",
             "--test",

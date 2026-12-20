@@ -82,6 +82,10 @@ predecessor on creation, reads and finalization. After revocation with reason 4,
 service reports the original revoked and the replacement still valid. This covers the local issuer's
 active account and default profile only.
 
+[Replacement workers](dev/certwright/tests/replacement_recovery.rs) preserve the predecessor across
+a lost Location acknowledgment and require a matching echo on an independent read. They distinguish
+an acknowledged refusal from an incomplete body or unknown write.
+
 [Worker tests](dev/certwright/tests/restart.rs) compare the packaged application journal with an
 independently controlled TLS peer. They check only loss of a leased worker. The supervisor survives.
 [Root rotation](dev/certwright/tests/trust_rotation.rs) requires the caller to update its generation

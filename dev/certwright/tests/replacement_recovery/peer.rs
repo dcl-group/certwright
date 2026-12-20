@@ -1,0 +1,368 @@
+//! Queue exact wire expectations independently of the grants and the worker's journal.
+
+use std::{fmt::Write, process::Command};
+
+use base64ct::{Base64UrlUnpadded, Encoding};
+use certwright::{AwsLcCrypto, Crypto};
+use certwright_mock::{Barrier, MockServer, Outcome, Step, TlsVersion};
+use serde_json::{Value, json};
+
+use super::{
+    ACCOUNT, CERT_ID, NEW_ORDER, NOW, ORDER, WAIT,
+    journal::find,
+    pki,
+    service::{Decision, Exit, Supervisor},
+    worker::operation,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Script {
+    NoIo,
+    Refresh,
+    AlreadyReplaced,
+    Malformed,
+    Truncated,
+    LostReply,
+    Located,
+    Ordinary,
+    ChangedEcho,
+    MatchingEcho,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cut {
+    Before(&'static str),
+    After(&'static str),
+    Continue,
+}
+
+pub(super) struct Trial {
+    server: MockServer,
+    store: Supervisor,
+    tls: TlsVersion,
+    wire: Vec<&'static str>,
+    workers: u8,
+    nonce: u8,
+    pub(super) at: u64,
+}
+
+impl Trial {
+    pub(super) fn new(tls: TlsVersion) -> Self {
+        let server = MockServer::start_with(tls).unwrap();
+        let mut store = Supervisor::new().unwrap();
+        // One independently provisioned classic issuance. RFC 5280 §§4.1.2.2, 4.2.1.1.
+        let [leaf, _] = pki::issued_chain(&pki::leaf(), pki::NAMES, &[0, 0x80], Some(&[1, 2, 3]));
+        let digest = AwsLcCrypto.sha256(&leaf).unwrap();
+        let fingerprint = store.public().fingerprint(&AwsLcCrypto).unwrap();
+        store
+            .seed(&json!({
+                "event": "seed", "port": server.addr().port(), "root": server.root_der(),
+                "account": format!("{}{ACCOUNT}", server.origin()), "key": fingerprint.as_bytes(),
+                "leaf": leaf, "digest": digest.as_bytes(), "names": pki::NAMES,
+                "expires": NOW + 31 * 86_400, "issuance": ([7_u8; 16]),
+            }))
+            .unwrap();
+        Self {
+            server,
+            store,
+            tls,
+            wire: Vec::new(),
+            workers: 0,
+            nonce: 0,
+            at: NOW,
+        }
+    }
+
+    fn fresh(&mut self) -> String {
+        self.nonce = self.nonce.checked_add(1).unwrap();
+        Base64UrlUnpadded::encode(&[self.nonce], &mut [0; 2])
+            .unwrap()
+            .to_owned()
+    }
+
+    // RFC 8555 §§6.3–6.5, 6.7 and 7.4. The peer grants a distinct nonce even on
+    // the final response. A new process must start cold and never spend that nonce.
+    fn step(&self, method: &str, path: &str, status: u16, body: &str, nonce: Option<&str>) -> Step {
+        let media = if status >= 400 {
+            "application/problem+json"
+        } else {
+            "application/json"
+        };
+        let mut head = format!(
+            "HTTP/1.1 {status} Response\r\nContent-Type: {media}\r\nCache-Control: no-store\r\n"
+        );
+        if status == 201 {
+            write!(head, "Location: {}{ORDER}\r\n", self.server.origin()).unwrap();
+        }
+        if let Some(value) = nonce {
+            write!(head, "Replay-Nonce: {value}\r\n").unwrap();
+        }
+        write!(head, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+        let step = Step::new(
+            method,
+            &self.server.authority(),
+            path,
+            head.as_bytes(),
+            body.as_bytes(),
+        )
+        .unwrap()
+        .status(status)
+        .unwrap()
+        .expect_sni("localhost")
+        .unwrap()
+        .expect_header("connection", b"close")
+        .unwrap()
+        .timeout(WAIT)
+        .unwrap();
+        if let Some(value) = nonce {
+            step.issue_nonce(value).unwrap()
+        } else {
+            step
+        }
+    }
+
+    fn post(
+        &self,
+        path: &str,
+        payload: &str,
+        status: u16,
+        body: &str,
+        used: &str,
+        next: &str,
+    ) -> Step {
+        let origin = self.server.origin();
+        self.step("POST", path, status, body, Some(next))
+            .expect_kid(
+                &format!("{origin}{path}"),
+                self.store.public().public_key().key_bytes(),
+                &format!("{origin}{ACCOUNT}"),
+                used,
+                payload.as_bytes(),
+            )
+            .unwrap()
+    }
+
+    fn queue(&mut self, call: &'static str, step: Step) {
+        self.wire.push(call);
+        assert_eq!(self.server.enqueue(step).unwrap(), self.wire.len());
+    }
+
+    // RFC 8555 §§7.1.1–3, 7.4 and RFC 9773 §§3 and 5. These literals are independent
+    // of the client's identifier encoder, request serializer and restoration code.
+    fn script(&mut self, script: Script) {
+        use Script::{
+            AlreadyReplaced, ChangedEcho, Located, LostReply, Malformed, MatchingEcho, NoIo,
+            Ordinary, Refresh, Truncated,
+        };
+        if script == NoIo {
+            return;
+        }
+        let origin = self.server.origin();
+        let directory = format!(
+            r#"{{"newNonce":"{origin}/nonce","newAccount":"{origin}/register","newOrder":"{origin}{NEW_ORDER}","renewalInfo":"{origin}/ari"}}"#
+        );
+        self.queue(
+            "directory",
+            self.step("GET", "/directory", 200, &directory, None)
+                .expect_body(&[])
+                .unwrap(),
+        );
+        let first = self.fresh();
+        self.queue(
+            "nonce",
+            self.step("HEAD", "/nonce", 200, "", Some(&first))
+                .expect_body(&[])
+                .unwrap(),
+        );
+        let second = self.fresh();
+        let account = self.post(ACCOUNT, "", 200, r#"{"status":"valid"}"#, &first, &second);
+        self.queue("account", account);
+        if script == Refresh {
+            return;
+        }
+
+        let identifiers = r#""identifiers":[{"type":"dns","value":"*.leaf.test"},{"type":"dns","value":"leaf.test"}]"#;
+        let replaces = format!(r#","replaces":"{CERT_ID}""#);
+        let echo = match script {
+            Ordinary => "",
+            ChangedEcho => r#","replaces":"AQID.AIE""#,
+            _ => &replaces,
+        };
+        let order = format!(
+            r#"{{"status":"ready",{identifiers},"authorizations":["{origin}/wild","{origin}/apex"],"finalize":"{origin}/finalize"{echo}}}"#
+        );
+        let third = self.fresh();
+        if matches!(script, ChangedEcho | MatchingEcho) {
+            let read = self.post(ORDER, "", 200, &order, &second, &third);
+            self.queue("read", read);
+            return;
+        }
+        let (status, body) = match script {
+            AlreadyReplaced => (
+                409,
+                r#"{"type":"urn:ietf:params:acme:error:alreadyReplaced","status":409}"#,
+            ),
+            Truncated | Malformed => (
+                400,
+                r#"{"type":"urn:ietf:params:acme:error:malformed","status":400}"#,
+            ),
+            _ => (201, order.as_str()),
+        };
+        let (call, hint) = if script == Ordinary {
+            ("ordinary", "")
+        } else {
+            ("replace", replaces.as_str())
+        };
+        let payload = format!("{{{identifiers}{hint}}}");
+        let post = self.post(NEW_ORDER, &payload, status, body, &second, &third);
+        let step = match script {
+            LostReply => post.effect().disconnect_at(Barrier::AfterEffect).unwrap(),
+            Located => post.effect().disconnect_at(Barrier::AfterHead).unwrap(),
+            Truncated => post
+                .disconnect_at(Barrier::AfterBody(body.len().checked_sub(1).unwrap()))
+                .unwrap(),
+            Ordinary => post.effect(),
+            _ => post,
+        };
+        self.queue(call, step);
+    }
+
+    pub(super) fn run(&mut self, grant: &str, script: Script, mut cut: Cut) -> Exit {
+        self.script(script);
+        self.workers = self.workers.checked_add(1).unwrap();
+        let limit = match grant {
+            "review" => 0,
+            "replace" => 2,
+            "ordinary" | "read" => 1,
+            _ => panic!("unexpected grant"),
+        };
+        let job = json!({
+            "event": "lease", "worker": self.workers, "grant": grant, "at": self.at,
+            "op": operation(self.workers, 3).as_bytes(), "limit": limit,
+        });
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args([
+            "--exact",
+            "replacement_worker",
+            "--nocapture",
+            "--test-threads=1",
+        ]);
+        let result = self
+            .store
+            .run(&mut child, &job, |row| {
+                let (Cut::Before(event) | Cut::After(event)) = cut else {
+                    return Decision::CONTINUE;
+                };
+                if row["event"] != event || row["call"] != "replace" {
+                    return Decision::CONTINUE;
+                }
+                let commit = matches!(cut, Cut::After(_));
+                cut = Cut::Continue;
+                Decision {
+                    commit,
+                    kill: true,
+                    cancel: false,
+                }
+            })
+            .unwrap();
+        assert!(cut == Cut::Continue);
+        let last = self.server.wait_done(self.wire.len(), WAIT).unwrap();
+        let view = self.server.journal();
+        assert_eq!(
+            (view.requests, view.connections, view.exhausted),
+            (self.wire.len(), self.wire.len(), 0)
+        );
+        match script {
+            Script::LostReply => {
+                assert_eq!((last.outcome, last.response_bytes), (Outcome::Abrupt, 0));
+            }
+            Script::Located => assert_eq!((last.outcome, last.body_bytes), (Outcome::Abrupt, 0)),
+            Script::Truncated => assert!(last.outcome == Outcome::Abrupt && last.body_bytes > 0),
+            _ => {}
+        }
+        result
+    }
+
+    pub(super) fn count(&mut self, event: &str) -> usize {
+        self.store
+            .records()
+            .unwrap()
+            .iter()
+            .filter(|row| row["event"] == event)
+            .count()
+    }
+
+    pub(super) fn finish(mut self, workers: u8, requests: usize, closed: usize, effects: &[usize]) {
+        assert_eq!(self.workers, workers);
+        let log = self.store.records().unwrap();
+        let count = |event: &str| log.iter().filter(|r| r["event"] == event).count();
+        assert_eq!(count("lease"), usize::from(workers));
+        assert_eq!(count("admit"), requests);
+        assert_eq!(count("close"), closed);
+        assert_eq!(count("allocate"), requests.checked_add(closed).unwrap());
+        let debits: Vec<_> = log
+            .iter()
+            .filter(|row| row["event"] == "dispatch")
+            .collect();
+        let last = debits.last().unwrap();
+        let snapshots = count("snapshot");
+        if last["call"] == "ordinary" || last["call"] == "read" {
+            assert_eq!(snapshots, 1);
+            let saved = log.last().unwrap();
+            assert!(saved["event"] == "snapshot" && saved["observed"] == last["id"]);
+            let record: Value = serde_json::from_str(saved["record"].as_str().unwrap()).unwrap();
+            let expected = (last["call"] == "read").then_some(CERT_ID);
+            assert!(record.get("replaces").and_then(Value::as_str).eq(&expected));
+        } else {
+            assert_eq!(snapshots, 0);
+        }
+        let peer = self.server.shutdown().unwrap();
+        assert_eq!(
+            (self.wire.len(), debits.len(), peer.events.len()),
+            (requests, requests, requests)
+        );
+        assert_eq!(
+            (
+                peer.requests,
+                peer.connections,
+                peer.effects,
+                peer.exhausted
+            ),
+            (requests, requests, effects.len(), 0)
+        );
+        let signed = self
+            .wire
+            .iter()
+            .filter(|&&c| !matches!(c, "directory" | "nonce"))
+            .count();
+        assert_eq!(self.store.signatures, signed);
+        for ((row, call), event) in debits.iter().zip(self.wire).zip(peer.events) {
+            assert!(
+                row["call"] == call
+                    && event.request
+                    && event.sni_present
+                    && event.request_bytes > 0
+            );
+            let allocation = find(&log, &row["id"], "allocate").unwrap();
+            assert!(allocation["op"] == row["op"] && allocation["limit"] == row["limit"]);
+            if call == "nonce" {
+                let parent = find(&log, &allocation["parent"], "dispatch").unwrap();
+                assert!(parent["call"] == "account" && parent["op"] == row["op"]);
+            } else {
+                assert!(allocation["parent"].is_null());
+            }
+            if event.response_bytes > 0 {
+                let head = find(&log, &row["id"], "headers").unwrap();
+                assert!(head["status"].eq(&json!(event.status)));
+            } else {
+                assert!(find(&log, &row["id"], "headers").is_none());
+            }
+            assert_eq!(event.effect, effects.contains(&event.id));
+            assert_eq!((event.tls, event.resumed), (Some(self.tls), Some(false)));
+            assert!(matches!(
+                event.outcome,
+                Outcome::Complete | Outcome::Abrupt | Outcome::Disconnected
+            ));
+        }
+    }
+}

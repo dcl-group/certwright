@@ -1,0 +1,384 @@
+//! One lease, one account, one issuance. Recheck the surviving facts at admission and
+//! dispatch. Allocation and closing an unsent attempt never spend a grant (design §§4.1, 10).
+
+use std::{future::ready, sync::MutexGuard};
+
+use certwright::{
+    AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptId,
+    AttemptOrigin, Certainty, CloseRequest, Dispatch, DispatchRequest, Durability, FailureKind,
+    Issuance, JournalId, Method, Observation, ObservationId, ObservationKind, Observer,
+    OperationId, OrderIntent, OrderReference, Plan, ProvisionalOrderRecord, Purpose, Receipt,
+    Rejection, Settlement, Stage, Target, UnsentProof,
+};
+use serde_json::{Value, json};
+
+use super::{
+    CERT_ID, HOLD, NEW_ORDER, ORDER, service,
+    worker::{Worker, operation, version},
+};
+
+pub(super) struct Journal<'a>(pub(super) &'a Worker);
+
+fn namespace() -> JournalId {
+    JournalId::new([4; 16]).unwrap()
+}
+
+pub(super) fn find<'a>(log: &'a [Value], id: &Value, event: &str) -> Option<&'a Value> {
+    log.iter().find(|r| r["id"] == *id && r["event"] == event)
+}
+
+fn replacement(log: &[Value]) -> Option<&Value> {
+    log.iter()
+        .find(|r| r["event"] == "dispatch" && r["call"] == "replace")
+}
+
+// A committed ObservationKind::Rejected is independent of the worker receiving
+// its acknowledgment and of eventual cost settlement. The debit always survives.
+fn refused(log: &[Value], id: &Value) -> bool {
+    let (Some(head), Some(proof)) = (find(log, id, "headers"), find(log, id, "rejected")) else {
+        return false;
+    };
+    proof["status"] == head["status"]
+        && proof["call"] == "replace"
+        && matches!(
+            (head["status"].as_u64(), proof["reason"].as_str()),
+            (Some(409), Some("alreadyReplaced")) | (Some(400), Some("malformed"))
+        )
+}
+
+impl Worker {
+    fn history(&self) -> MutexGuard<'_, Vec<Value>> {
+        self.log.lock().unwrap()
+    }
+
+    pub(super) fn append(&self, row: Value) {
+        assert!(!service::commit(&row).unwrap());
+        self.history().push(row);
+    }
+
+    // Design §10.2. Loss of a potential hold blocks even discovery. A 201 with a
+    // validated Location cannot conceal a body-only throttle.
+    pub(super) fn held(&self, at: u64) -> bool {
+        let log = self.history();
+        let Some(row) = replacement(&log) else {
+            assert_eq!(self.job["worker"], 1, "missing original dispatch");
+            return false;
+        };
+        // Join every recovery decision to the protected issuance, including refusals
+        // without a Location. A matching ARI identifier alone is insufficient.
+        assert!(row["op"].eq(&json!(operation(1, 3).as_bytes())));
+        assert!(row["replaces"].eq(CERT_ID));
+        assert!(row["digest"].eq(&json!(self.prior.digest().as_bytes())));
+        assert!(row["issuance"].eq(&json!(self.prior.issuance().as_bytes())));
+        let id = &row["id"];
+        if let Some(floor) = find(&log, id, "floor") {
+            return at < floor["until"].as_u64().unwrap();
+        }
+        let missing = match find(&log, id, "settle") {
+            Some(done) => done["lost_hold"] == true,
+            None => {
+                !refused(&log, id)
+                    && find(&log, id, "headers").is_none_or(|head| head["status"] != 201)
+            }
+        };
+        if missing {
+            let floor = json!({"event": "floor", "id": id, "until": at.checked_add(HOLD).unwrap()});
+            drop(log);
+            self.append(floor);
+        }
+        missing
+    }
+
+    fn reference(&self, debit: &Value, location: &str) -> OrderReference {
+        let op = OperationId::new(serde_json::from_value(debit["op"].clone()).unwrap()).unwrap();
+        let id = AttemptId::new(serde_json::from_value(debit["id"].clone()).unwrap()).unwrap();
+        let intent = OrderIntent::from_trusted(
+            self.account.reference(),
+            op,
+            ObservationId::new(namespace(), id),
+            self.prior.names().clone(),
+            None,
+            &self.limits,
+        )
+        .unwrap()
+        .with_replacement(&self.prior)
+        .unwrap();
+        let url = Target::parse(location, &self.limits).unwrap();
+        OrderReference::from_trusted(intent, &url, &self.routes, &self.limits).unwrap()
+    }
+
+    pub(super) fn restore_location(&self) -> Option<OrderReference> {
+        let log = self.history();
+        let debit = replacement(&log)?;
+        let head = find(&log, &debit["id"], "headers")?;
+        if head["status"] != 201 {
+            return None;
+        }
+        // The original approval is gone. Historical reconciliation must still compare the echo.
+        self.prior.withdraw();
+        let trusted = self.reference(debit, head["location"].as_str().unwrap());
+        let record = ProvisionalOrderRecord::decode(
+            head["provisional"].as_str().unwrap().as_bytes(),
+            version(1),
+            &self.account,
+            &trusted,
+            &self.routes,
+            &self.limits,
+        )
+        .unwrap();
+        Some(record.reference().clone())
+    }
+
+    fn permits(&self, call: &str, plan: &Plan) -> bool {
+        let log = self.history();
+        let op = json!(plan.operation().as_bytes());
+        let used = log
+            .iter()
+            .filter(|r| r["event"] == "dispatch" && r["op"] == op)
+            .count();
+        if used >= usize::try_from(plan.attempt_limit()).unwrap() {
+            return false;
+        }
+        let lease = u8::try_from(self.job["worker"].as_u64().unwrap()).unwrap();
+        if call == "directory" {
+            return plan.operation() == operation(lease, 1) && plan.attempt_limit() == 1;
+        }
+        if matches!(call, "nonce" | "account") {
+            return plan.operation() == operation(lease, 2) && plan.attempt_limit() == 2;
+        }
+        if self.job["grant"] != call
+            || self.job["op"] != op
+            || self.job["limit"] != plan.attempt_limit()
+        {
+            return false;
+        }
+        let Some(first) = replacement(&log) else {
+            return call == "replace" && plan.operation() == operation(1, 3);
+        };
+        if first["op"] == op {
+            return false;
+        }
+        let id = &first["id"];
+        match call {
+            "ordinary" => {
+                refused(&log, id)
+                    && !log
+                        .iter()
+                        .any(|r| r["event"] == "dispatch" && r["call"] == "ordinary")
+            }
+            "read" => find(&log, id, "headers").is_some_and(|head| {
+                head["status"] == 201 && head["location"] == plan.target().as_str()
+            }),
+            _ => false,
+        }
+    }
+
+    fn call(&self, plan: &Plan) -> &'static str {
+        let account = self.account.reference();
+        assert_eq!(plan.scope(), account.scope());
+        assert_eq!(plan.journal(), namespace());
+        assert!(plan.binding().is_none());
+        let signed = plan.method() == Method::Post;
+        assert_eq!(plan.claim(), signed.then_some(account.claim()));
+        assert_eq!(plan.account_url(), signed.then_some(account.url()));
+        let (call, path) = match (plan.purpose(), plan.method(), plan.issuance()) {
+            (Purpose::Directory, Method::Get, None) => ("directory", "/directory"),
+            (Purpose::NewNonce, Method::Head, None) => ("nonce", "/nonce"),
+            (Purpose::ReadAccount, Method::Post, None) => ("account", super::ACCOUNT),
+            (Purpose::NewOrder, Method::Post, Some(Issuance::Create(input))) => {
+                assert_eq!(input.names(), self.prior.names());
+                assert!(input.profile().is_none());
+                if let Some(binding) = input.predecessor() {
+                    self.check_prior(binding.certificate());
+                    self.check_prior(plan.predecessor().unwrap());
+                    assert!(!self.prior.is_withdrawn());
+                    assert_eq!(plan.expires_at(), Some(self.prior.expires()));
+                    ("replace", NEW_ORDER)
+                } else {
+                    assert!(plan.predecessor().is_none());
+                    ("ordinary", NEW_ORDER)
+                }
+            }
+            (Purpose::ReadOrder, Method::Post, Some(Issuance::ReadOrder(order))) => {
+                assert!(order.details().is_none() && plan.predecessor().is_none());
+                self.check_prior(order.intent().predecessor().unwrap());
+                assert_eq!(order.intent().operation(), operation(1, 3));
+                assert_eq!(order.url(), plan.target());
+                ("read", ORDER)
+            }
+            _ => panic!("unexpected exchange"),
+        };
+        assert!(plan.target().as_str().eq(&format!("{}{path}", self.origin)));
+        call
+    }
+}
+
+impl Observer for Journal<'_> {
+    fn namespace(&self) -> JournalId {
+        namespace()
+    }
+    fn durability(&self) -> Durability {
+        Durability::Durable
+    }
+    fn supports_issuance(&self) -> bool {
+        true
+    }
+
+    fn allocate(
+        &self,
+        req: AllocationRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Allocation>> + Send {
+        assert_eq!(req.journal(), namespace());
+        assert_eq!(req.scope(), self.0.routes.scope());
+        assert!(req.pin_intent().is_none());
+        let parent = match req.origin() {
+            AttemptOrigin::Initial => None,
+            AttemptOrigin::NonceFor(parent) => Some(*parent.as_bytes()),
+            _ => panic!("unexpected automatic retry"),
+        };
+        let count = self
+            .0
+            .history()
+            .iter()
+            .filter(|r| r["event"] == "allocate")
+            .count();
+        let id =
+            AttemptId::new([u8::try_from(count.checked_add(1).unwrap()).unwrap(); 16]).unwrap();
+        self.0.append(json!({
+            "event": "allocate", "id": id.as_bytes(), "op": req.operation().as_bytes(),
+            "limit": req.attempt_limit(), "parent": parent,
+        }));
+        ready(Ok(req.allocated(id)))
+    }
+
+    fn admit<'a>(
+        &self,
+        req: AdmissionRequest<'a>,
+    ) -> impl Future<Output = AdapterResult<Admission<'a>>> + Send {
+        let p = req.plan();
+        let call = self.0.call(p);
+        if !self.0.permits(call, p) {
+            return ready(Ok(Admission::Deny));
+        }
+        self.0.append(json!({
+            "event": "admit", "id": p.attempt().as_bytes(), "op": p.operation().as_bytes(),
+            "call": call, "url": p.target().as_str(), "method": p.method().as_str(),
+            "limit": p.attempt_limit(),
+            "replaces": p.predecessor().map(|prior| prior.identifier().as_str()),
+            "digest": p.predecessor().map(|prior| *prior.digest().as_bytes()),
+            "issuance": p.predecessor().map(|prior| *prior.issuance().as_bytes()),
+        }));
+        ready(Ok(req.grant()))
+    }
+
+    fn dispatch(
+        &self,
+        req: DispatchRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<Dispatch>> + Send {
+        let p = req.plan();
+        let call = self.0.call(p);
+        assert!(self.0.permits(call, p));
+        let id = json!(p.attempt().as_bytes());
+        let mut debit = {
+            let log = self.0.history();
+            assert!(find(&log, &id, "dispatch").is_none() && find(&log, &id, "close").is_none());
+            find(&log, &id, "admit").unwrap().clone()
+        };
+        assert!(debit["call"] == call && debit["url"] == p.target().as_str());
+        assert!(
+            debit["op"] == json!(p.operation().as_bytes()) && debit["limit"] == p.attempt_limit()
+        );
+        let limit = p.body_limit();
+        let result = req.record(limit);
+        assert!(matches!(result, Dispatch::Recorded(_)));
+        debit["event"] = json!("dispatch");
+        self.0.append(debit);
+        ready(Ok(result))
+    }
+
+    fn close_unsent(
+        &self,
+        req: CloseRequest<'_>,
+    ) -> impl Future<Output = AdapterResult<UnsentProof>> + Send {
+        assert_eq!(req.reason(), FailureKind::PolicyDenied);
+        let id = json!(req.plan().attempt().as_bytes());
+        assert!(find(&self.0.history(), &id, "dispatch").is_none());
+        self.0
+            .append(json!({"event": "close", "id": id, "call": self.0.call(req.plan())}));
+        ready(Ok(req.closed()))
+    }
+
+    fn observe(&self, event: Observation<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
+        let call = self.0.call(event.plan());
+        let id = json!(event.plan().attempt().as_bytes());
+        let Receipt::Headers(head) = event.receipt() else {
+            panic!("expected accepted head")
+        };
+        assert_eq!(head.target(), event.plan().target());
+        let status = head.status();
+        let mut row = json!({"event": "headers", "id": id, "call": call, "status": status});
+        match event.kind() {
+            ObservationKind::Headers => {
+                if call == "replace" && status == 201 {
+                    let location = head.info().location().unwrap();
+                    let reference = self
+                        .0
+                        .reference(find(&self.0.history(), &id, "dispatch").unwrap(), location);
+                    let record = ProvisionalOrderRecord::new(
+                        version(1),
+                        &self.0.account,
+                        &reference,
+                        head.observed_at(),
+                        &self.0.routes,
+                        &self.0.limits,
+                    )
+                    .unwrap();
+                    row["location"] = json!(location);
+                    row["provisional"] =
+                        json!(str::from_utf8(record.encode().unwrap().as_bytes()).unwrap());
+                }
+            }
+            ObservationKind::Rejected(reason) => {
+                // RFC 9773 §5 and RFC 8555 §6.7. No reflected problem text enters the journal.
+                assert_eq!(call, "replace");
+                row["event"] = json!("rejected");
+                row["reason"] = match (status, reason) {
+                    (409, Rejection::AlreadyReplaced) => json!("alreadyReplaced"),
+                    (400, Rejection::MalformedOrder) => json!("malformed"),
+                    _ => panic!("unexpected replacement refusal"),
+                };
+            }
+            _ => panic!("unexpected observation"),
+        }
+        self.0.append(row);
+        ready(Ok(()))
+    }
+
+    fn settle(&self, settlement: Settlement<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
+        let row = settlement.attempt();
+        let call = self.0.call(settlement.plan());
+        assert!(row.dispatched() && row.handed_off() && row.retry_of.is_none());
+        let rejected = row.rejection.is_some_and(|r| r.acknowledged);
+        if call == "replace" {
+            assert_eq!(
+                rejected,
+                refused(&self.0.history(), &json!(row.id.as_bytes()))
+            );
+            if rejected {
+                assert_eq!(
+                    (row.effect, row.stage),
+                    (Certainty::Rejected, Stage::BodyComplete)
+                );
+                assert!(row.body_bytes.is_some() && !settlement.may_have_lost_hold());
+            } else {
+                assert_eq!(row.effect, Certainty::Unknown);
+                assert!(row.rejection.is_none() && settlement.may_have_lost_hold());
+            }
+        }
+        self.0.append(json!({
+            "event": "settle", "id": row.id.as_bytes(), "call": call,
+            "rejected": rejected, "lost_hold": settlement.may_have_lost_hold(),
+        }));
+        ready(Ok(()))
+    }
+}
