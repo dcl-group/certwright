@@ -393,7 +393,9 @@ The [order target](dev/fuzz/src/issuance/order.rs) exercises creation, authoriza
 reconciliation over a synthetic in-memory exchange. The
 [chain target](dev/fuzz/src/issuance/chain.rs) checks PEM boundaries, ordered DER preservation and a
 generated two-block response. It selects two explicit alternates, checks each source and verifies
-that the exact original leaf survives. The
+that the exact original leaf survives. The [path target](dev/fuzz/src/issuance/path.rs) checks
+ordinary v1 edges and a collection with two completed downloads. Compare the authenticated publisher
+and fetch histories, immutable bodies and charges independently of the restored JSON. The
 [replacement target](dev/fuzz/src/issuance/replacement.rs) checks the predecessor echo and both
 saved forms of the order. Re-encode validated records, recompute their bindings and allow a separate
 authenticated read after withdrawal. The [ARI target](dev/fuzz/src/ari.rs) compares the original

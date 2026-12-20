@@ -107,3 +107,10 @@ path = "fuzz_targets/replacement.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "path"
+path = "fuzz_targets/path.rs"
+test = false
+doc = false
+bench = false

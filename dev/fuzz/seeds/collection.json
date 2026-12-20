@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "kind": "collection",
+  "id": "Xl5eXl5eXl5eXl5eXl5eXg",
+  "revision": 6,
+  "scope": "-_v7-_v7-_v7-_v7-_v7-w",
+  "generation": 9,
+  "directory": "https://CA.example:443/directory?x=%2f",
+  "dialect": "classic",
+  "observed_at": "2026-12-18T00:00:02Z",
+  "parent_id": "XFxcXFxcXFxcXFxcXFxcXA",
+  "parent_revision": 4,
+  "issuance": "XV1dXV1dXV1dXV1dXV1dXQ",
+  "expires": "2026-12-18T01:00:00Z",
+  "attempt_limit": 2,
+  "byte_limit": 131072,
+  "path_limit": 2,
+  "targets": [
+    "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+    "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+  ],
+  "edges": [
+    {
+      "id": "ZWVlZWVlZWVlZWVlZWVlZQ",
+      "revision": 7
+    },
+    {
+      "id": "ZmZmZmZmZmZmZmZmZmZmZg",
+      "revision": 8
+    }
+  ],
+  "pending": [],
+  "artifacts": [
+    {
+      "id": "b29vb29vb29vb29vb29vbw",
+      "revision": 3
+    },
+    {
+      "id": "cHBwcHBwcHBwcHBwcHBwcA",
+      "revision": 4
+    }
+  ],
+  "ledger": "X19fX19fX19fX19fX19fXw",
+  "ledger_revision": 12
+}

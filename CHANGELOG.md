@@ -319,3 +319,5 @@
   in the supervised example. Retain the decision independently of revocation approval.
 - Recheck the directory endpoints before returning recovered paths if another operation refreshed
   the directory during local reconstruction.
+- Exercise the ordinary path and collection decoders with independent publication and fetch
+  histories. Keep the protocol parser usable separately from the client's recovery types.

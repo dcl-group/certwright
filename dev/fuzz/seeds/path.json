@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "kind": "path",
+  "id": "ZWVlZWVlZWVlZWVlZWVlZQ",
+  "revision": 7,
+  "scope": "-_v7-_v7-_v7-_v7-_v7-w",
+  "generation": 9,
+  "directory": "https://CA.example:443/directory?x=%2f",
+  "dialect": "classic",
+  "observed_at": "2026-12-18T00:00:00Z",
+  "parent_id": "XFxcXFxcXFxcXFxcXFxcXA",
+  "parent_revision": 4,
+  "url": "https://CA.example:443/issuer?x=%2f",
+  "source_attempt": "KioqKioqKioqKioqKioqKg",
+  "relations": ["up", "alternate"],
+  "issuance": "XV1dXV1dXV1dXV1dXV1dXQ",
+  "collection": "Xl5eXl5eXl5eXl5eXl5eXg"
+}

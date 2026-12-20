@@ -18,10 +18,12 @@ use crate::{
 
 mod chain;
 mod order;
+mod path;
 mod replacement;
 
 pub use chain::chain;
 pub use order::order;
+pub use path::path;
 pub use replacement::replacement;
 
 // RFC 8555 §§6.4 and 7.1.3. Distinct authorization targets differ by just one octet.

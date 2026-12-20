@@ -9,7 +9,8 @@ The [harness](src/lib.rs) also compiles the client's
 [renewal body parser](../certwright/src/ari/renewal.rs) by path. This lets the harness vary the
 response context without exposing a request constructor or a client feature. Keep the four parser
 dependencies aligned with the [workspace](../Cargo.toml). The ordinary Rust tests exercise the same
-input handlers as libFuzzer and also run the included modules' own tests.
+input handlers as libFuzzer and also run the included modules' own tests. The path target uses the
+public client's recovery types.
 
 Use Python 3.12 or newer, cargo-deny 0.20.2, cargo-fuzz 0.13.2, Clang and a nightly Rust toolchain
 that supports AddressSanitizer. From [dev](../Cargo.toml), install and fetch dependencies once.
@@ -90,6 +91,20 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   compare the first DER block with the primary. Keep previous results on failure. The runner also
   wraps the public leaf and issuer from [the signed flow](../../docs/vectors/flow.json). No
   certificate, signature or trust path is verified.
+- [`path`](src/issuance/path.rs) supplies each input to `PathRecord::decode` and
+  `CollectionRecord::decode_with_paths` under the same
+  [ordinary v1 history](src/issuance/path/history.rs). The caller supplies the pinned certificate,
+  grants, links, attempts, ledger and immutable bodies separately. The primary advertises a
+  completed alternate. The alternate advertises an unfetched destination differing only in percent
+  escape case. The alternate fetch sorts before its publisher by attempt ID. Compare the
+  [path](seeds/path.json) and [collection](seeds/collection.json) fields, UTC instants, canonical
+  re-encoding, publication order, distinct targets, original PEM, ordered DER and both charges.
+  Every input also varies the synthetic leaf, round-trips both projections and changes one protected
+  fact to require rejection. Separate tests check decoded duplicate keys, which the Serde comparison
+  tree cannot distinguish. The time comparison shares the client's calendar. Distinct sentinel
+  digests recognize the exact fixture bytes. The harness assumes authenticated, complete caller
+  history under one certificate revision. It cannot prove freshness, durability, cryptographic
+  validity or trust, and never resumes a visit.
 - [`ari`](src/ari.rs) processes raw DER and JSON separately. Generated certificates vary the key
   identifier and positive serial from
   [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1). Decode the resulting path
@@ -139,14 +154,14 @@ positive growth by reallocation. Enforce 16 MiB per exchange and 8 MiB from body
 validation, settlement and publication, per direct field inspection, for URL checks or for a
 complete account projection case. The same 8 MiB limit applies separately to each CSR preflight and
 each measured public issuance operation, including the local DNS-01 calculation, predecessor
-construction and each order record projection or decode with re-encoding. The
+construction and each order, path or collection record projection or decode with re-encoding. The
 [issuance scripts](src/issuance.rs) cap response bodies at 65,536 bytes and accept inputs through
-65,537 bytes to check refusal before body delivery. The replacement script also lowers both record
-limits to 65,536 bytes. The scripts build response and record comparison trees and PEM encodings
-outside the measured calls. The intervals include client bookkeeping and the in-memory peer's checks
-of outgoing replacement and alternate requests. They exclude corpus construction, libFuzzer and the
-surrounding process. Wire and object limits apply independently. libFuzzer sets separate ceilings of
-1,024 MiB process RSS, 64 MiB per allocation and two seconds per input.
+65,537 bytes to check refusal before body delivery. The replacement and path scripts lower their
+record limits to 65,536 bytes. The scripts build response and record comparison trees and PEM
+encodings outside the measured calls. The intervals include client bookkeeping and the in-memory
+peer's checks of outgoing replacement and alternate requests. They exclude corpus construction,
+libFuzzer and the surrounding process. Wire and object limits apply independently. libFuzzer sets
+separate ceilings of 1,024 MiB process RSS, 64 MiB per allocation and two seconds per input.
 
 A failing run leaves its corpus, log and any reproducer inside the printed directory under
 `target/`. Minimize there, reproduce without instrumentation and add a synthetic regression in the

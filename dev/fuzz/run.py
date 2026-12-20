@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 VECTORS = HERE.parents[1] / "docs" / "vectors"
 TARGETS = (
     "url", "json", "link", "retry", "framing", "account",
-    "csr", "order", "chain", "ari", "replacement",
+    "csr", "order", "chain", "ari", "replacement", "path",
 )
 ENV = {
     **os.environ,
@@ -422,6 +422,44 @@ def replacement_contexts():
         yield bytes([flags])
 
 
+def path_contexts():
+    """Design §§8.2–8.3, 10.1 and 14.2, RFC 8259 §§4–7 and RFC 4648 §5."""
+
+    def encode(value):
+        return json.dumps(value, separators=(",", ":")).encode()
+
+    path = json.loads((HERE / "seeds/path.json").read_bytes())
+    collection = json.loads((HERE / "seeds/collection.json").read_bytes())
+    for record in (path, collection):
+        body = encode(record)
+        yield body
+        yield body.replace(b"%2f", rb"%2\u0066")
+        yield body.replace(b"00Z", b"00.000Z")
+        yield rb'{"sch\u0065ma":1,' + body[1:]
+        yield encode(record | {"parent_revision": 5})
+        yield encode(record | {"revision": 1 << 64})
+        yield encode(record | {"observed_at": "2026-12-18T00:00:00+00:00"})
+        for size in (65535, 65536, 65537):
+            yield body.ljust(size)
+    # Fetch 41 completed the alternate. Fetch 42 published its incoming edge.
+    fetch = base64.urlsafe_b64encode(bytes([41]) * 16).decode().rstrip("=")
+    yield encode(path | {"source_attempt": fetch})
+    yield encode(path | {"url": path["url"].replace("%2f", "%2F")})
+    for relations in ([], ["alternate"], ["alternate", "up"], ["up", "alternate", "up"]):
+        yield encode(path | {"relations": relations})
+    for key in ("edges", "artifacts", "targets"):
+        yield encode(collection | {key: collection[key][::-1]})
+        yield encode(collection | {key: collection[key][:1]})
+    for count in (511, 512, 513):
+        yield encode(collection | {"edges": collection["edges"][:1] * count})
+    yield encode(collection | {"pending": [{}]})
+    yield encode(collection | {"ledger_revision": 11})
+    yield encode(collection | {"byte_limit": 131073})
+    yield encode(collection).replace(b'"revision":7', rb'"revision":7,"revis\u0069on":7')
+    for selector in range(8):
+        yield bytes([selector])
+
+
 def chain_contexts():
     """RFC 5280 §4.1, RFC 7468 §§3 and 5.1 and RFC 8555 §9.1 with erratum 5983."""
 
@@ -513,6 +551,7 @@ def seeds():
         "chain": list(chain_contexts()),
         "ari": list(ari_contexts()),
         "replacement": list(replacement_contexts()),
+        "path": list(path_contexts()),
         "account": list(account_contexts()),
         "url": [
             b"../a?x=%2f&x=%2F&y=",

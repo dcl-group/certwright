@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use certwright::{
-    Alternate, Clock, CollectionBudget, Digest, FailureKind, Formats, MediaType, PathRef, Primary,
-    Purpose, RecordId, Relation,
+    Alternate, Clock, CollectionBudget, Digest, FailureKind, Formats, MediaType, OrderSnapshot,
+    PathRef, Primary, Purpose, RecordId, Relation,
 };
 use serde_json::{json, to_vec};
 
@@ -31,8 +31,8 @@ const END: &str = "-----END CERTIFICATE-----";
 
 // RFC 8555 §§6.4 and 7.4.2, RFC 8288 §3, design §8.2. The two targets differ
 // only in percent escape case. Ignore the self-link and the cycle back to the primary.
-const LEFT: &str = "https://CA.example:443/issuer?x=%2f";
-const RIGHT: &str = "https://CA.example:443/issuer?x=%2F";
+pub(super) const LEFT: &str = "https://CA.example:443/issuer?x=%2f";
+pub(super) const RIGHT: &str = "https://CA.example:443/issuer?x=%2F";
 const LINKS: &str =
     r#"<issuer?x=%2f>; rel="up ALTERNATE", <>; rel=alternate, <issuer?x=%2F>; rel=alternate"#;
 // RFC 8288 §§3.1–3.3. A repeated target merges relations. A different
@@ -140,7 +140,7 @@ pub(super) fn envelope(serial: &[u8], suffix: &[u8], extensions: Option<Vec<u8>>
 
 // RFC 4648 §4 and RFC 7468 §3, Figure 3. Encode, never parse or delegate to the
 // client's Base64 implementation. A final short group supplies its own padding.
-fn pem(der: &[u8], eol: &str) -> String {
+pub(super) fn pem(der: &[u8], eol: &str) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut result = format!("{BEGIN}{eol}");
     for row in der.chunks(48) {
@@ -195,12 +195,31 @@ fn grant(s: &Session<'_>, primary_len: usize, visits: Option<&Visits<'_>>) -> Co
     .unwrap()
 }
 
-fn collect(body: &[u8], visits: Option<Visits<'_>>) -> Result<Primary, FailureKind> {
-    // RFC 8555 §§7.1.3, 7.4 and 7.4.2, design §§7.1 and 8.3. A valid creation
-    // requires reconciliation before a download handle can exist.
+// RFC 8555 §§7.1.3, 7.4 and 7.4.2. Both scripts reconcile a valid creation
+// before projecting a certificate or starting an ordinary download.
+pub(super) fn valid_order() -> Vec<u8> {
     let mut order = document("valid");
     order["certificate"] = json!(CERTIFICATE);
-    let valid = to_vec(&order).unwrap();
+    to_vec(&order).unwrap()
+}
+
+pub(super) fn reconciled(s: &Session<'_>, replies: &[Reply<'_>]) -> OrderSnapshot {
+    let initial = create(s);
+    let creation = replies[0].check(&initial);
+    let first = initial.unwrap().value;
+    assert!(first.observation().requires_reconciliation() && first.certificate().is_none());
+    let next = reread(s, &first);
+    let read = replies[1].check(&next);
+    let current = next.unwrap().value;
+    let reference = current.certificate().unwrap();
+    assert_eq!(reference.order().observed_by(), read);
+    assert!(reference.url().as_str().eq(CERTIFICATE));
+    assert_eq!(current.reference().intent().creation(), creation);
+    current
+}
+
+fn collect(body: &[u8], visits: Option<Visits<'_>>) -> Result<Primary, FailureKind> {
+    let valid = valid_order();
     let mut replies = vec![
         Reply::new(Purpose::NewOrder, &valid),
         Reply::new(Purpose::ReadOrder, &valid),
@@ -223,16 +242,9 @@ fn collect(body: &[u8], visits: Option<Visits<'_>>) -> Result<Primary, FailureKi
         });
     }
     issuance(&replies, |s| {
-        let initial = create(s);
-        let creation = replies[0].check(&initial);
-        let first = initial.unwrap().value;
-        assert!(first.observation().requires_reconciliation() && first.certificate().is_none());
-        let next = reread(s, &first);
-        let read = replies[1].check(&next);
-        let current = next.unwrap().value;
+        let current = reconciled(s, &replies);
         let reference = current.certificate().unwrap();
-        assert_eq!(reference.order().observed_by(), read);
-        assert!(reference.url().as_str().eq(CERTIFICATE));
+        let creation = current.reference().intent().creation();
         let budget = grant(s, body.len(), visits.as_ref());
         let reply = measured(|| {
             run(s.client.download(
