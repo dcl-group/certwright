@@ -650,3 +650,51 @@ fn an_imported_order_or_stale_current_nonce_cannot_replace_the_live_verification
             .set(p.debits.get().checked_add(log.completed).unwrap());
     });
 }
+
+// A shared client can finish a new discovery while a clock or digest provider is busy.
+// Do not publish a local selection against a superseded endpoint map.
+#[test]
+fn a_new_nonce_endpoint_during_reconstruction_withdraws_the_local_selection() {
+    run(5, |case| {
+        let p = case.peer;
+        let prior = case.round_trip(&case.snapshot);
+        let (client, log) = restart(p, &prior);
+        let (directory, account, order) = read(case, &client);
+        let certificate = order.certificate().unwrap();
+        let before = p.signatures();
+        revalidate(case, &account, &order, |fresh| {
+            let record = fresh.round_trip(&fresh.snapshot);
+            let (started, waiting) = std::sync::mpsc::channel();
+            let (resume, finished) = std::sync::mpsc::channel();
+            *log.lock().unwrap().during_recovery.lock().unwrap() = Some((started, finished));
+            std::thread::scope(|scope| {
+                let pending = scope.spawn(|| client.resume_paths(&account, certificate, &record));
+                waiting.recv_timeout(Duration::from_secs(20)).unwrap();
+                let url = client.scope().directory();
+                let body = format!(
+                    r#"{{"newNonce":"{}","newAccount":"{}","newOrder":"{}"}}"#,
+                    p.url("/nonce?new"),
+                    directory.data().new_account().as_str(),
+                    directory.data().new_order().as_str()
+                );
+                p.queue(p.step("GET", url.target().origin_form(), &Reply::json(200, &body)));
+                let changed = p
+                    .runtime
+                    .block_on(client.directory(&op(p, &client), url))
+                    .unwrap()
+                    .value;
+                assert_ne!(changed.endpoint_revision(), directory.endpoint_revision());
+                resume.send(()).unwrap();
+                assert_eq!(
+                    pending.join().unwrap().unwrap_err(),
+                    FailureKind::BindingMismatch
+                );
+            });
+        });
+        let log = log.lock().unwrap();
+        assert_eq!((log.completed, log.downloads), (5, 0));
+        assert_eq!(p.signatures(), before);
+        p.debits
+            .set(p.debits.get().checked_add(log.completed).unwrap());
+    });
+}

@@ -22,10 +22,17 @@ use certwright::{
 
 use crate::{Peer, peer::Loopback};
 
-pub(super) struct Fixed(TokioClock, Arc<AtomicU64>);
+// Dispatch samples the clock under the journal transaction. Give this test gate its own lock.
+type Pause = Arc<Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>>;
+pub(super) struct Fixed(TokioClock, Arc<AtomicU64>, Pause);
 
 impl Clock for Fixed {
     fn utc(&self) -> SystemTime {
+        let gate = self.2.lock().unwrap().take();
+        if let Some((started, finish)) = gate {
+            started.send(()).unwrap();
+            finish.recv_timeout(Duration::from_secs(20)).unwrap();
+        }
         UNIX_EPOCH
             .checked_add(Duration::from_secs(self.1.load(Relaxed)))
             .unwrap()
@@ -42,6 +49,7 @@ impl Clock for Fixed {
 
 #[derive(Default)]
 pub(super) struct Log {
+    pub(super) during_recovery: Pause,
     next: u8,
     permits: BTreeSet<AttemptId>,
     active: Option<AttemptId>,
@@ -207,7 +215,11 @@ pub(super) fn restart<'a>(p: &Peer, before: &'a CollectionRecord) -> (Host<'a>, 
     let client = Client::new(
         transport,
         store,
-        Fixed(TokioClock::new(), Arc::clone(&p.utc)),
+        Fixed(
+            TokioClock::new(),
+            Arc::clone(&p.utc),
+            Arc::clone(&log.lock().unwrap().during_recovery),
+        ),
         p.client.limits().clone(),
         p.routes.clone(),
         TransportIdentity::new(ProductVersion::new("loopback/1").unwrap(), None),

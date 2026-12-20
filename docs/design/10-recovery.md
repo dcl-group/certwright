@@ -337,8 +337,10 @@ directory, account and order. Project the live order observation and certificate
 revisions under stable IDs, including both ends of each artifact reference. Commit them together.
 Only then call [resume_paths](../../dev/certwright/src/resume/issuance/collection/rebind.rs) on the
 same client. Supply the fresh account snapshot, live certificate and revalidated collection. A
-decoded order has no live observation. A volatile observer cannot restore credits. Only the durable
-observer can serialize a later visit against all prior attempts.
+decoded order has no live observation. A concurrent change to the directory endpoints during local
+reconstruction invalidates the selection. Check the endpoint revision again before returning the
+graph. A volatile observer cannot restore credits. Only the durable observer can serialize a later
+visit against all prior attempts.
 
 ### Completed downloads
 

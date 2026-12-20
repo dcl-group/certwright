@@ -315,3 +315,5 @@
   across worker exits. Rebuild unfinished visits with a durable observer and fresh account and order
   reads. Keep the primary-only v1 encoding readable. Exercise one separately selected alternate
   across five starts of the offline worker.
+- Recheck the directory endpoints before returning recovered paths if another operation refreshed
+  the directory during local reconstruction.

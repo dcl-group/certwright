@@ -105,7 +105,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 Some(visit) => !visit.outstanding,
             },
         );
-        // A provider or clock callback can interleave with another account or order read.
+        // A provider or clock callback can interleave with a directory, account or order read.
         if self.time.clock().utc() >= end {
             return Err(FailureKind::Deadline);
         }
@@ -113,6 +113,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             return Err(FailureKind::BindingMismatch);
         }
         self.orders.current(&certificate.view.guard)?;
+        self.current_for(&directory)?;
         Ok(paths)
     }
 }

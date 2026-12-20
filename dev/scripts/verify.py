@@ -955,6 +955,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "alternates::retry::only_durable_acknowledgment_and_fresh_credit_allow_the_same_alternate_to_retry: test",
             "alternates::recovery::a_late_diamond_restores_one_representation_per_destination_and_all_incoming_edges: test",
             "alternates::recovery::continuation::a_new_client_rebinds_only_unfinished_destinations_and_never_renews_any_grant: test",
+            "alternates::recovery::continuation::a_new_nonce_endpoint_during_reconstruction_withdraws_the_local_selection: test",
             "alternates::recovery::continuation::an_imported_order_or_stale_current_nonce_cannot_replace_the_live_verification: test",
             "alternates::recovery::continuation::recovered_credit_and_fresh_observations_gate_rebinding_before_admission: test",
             "alternates::recovery::joins::a_consistent_cross_branch_cycle_or_premature_source_cannot_join_the_graph: test",
