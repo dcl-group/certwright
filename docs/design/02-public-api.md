@@ -83,12 +83,14 @@ Use `OrderInput` to select DNS names, an optional advertised profile and an opti
 `download` yields an unverified primary. An explicit `download_alternate` reads one selected
 [ordinary edge](08-certificates.md#82-link-traversal). Neither operation follows further links.
 
-Every ACME operation returns an owned [observed result or failure](03-semantics.md). The common
-context is omitted below. The standalone `AriIdentifier::from_leaf_der` constructor is pure. Its
-type is shown as `FromLeafDer` in the appendix. It requires neither a client nor an operation
-context and produces no exchange evidence. **Account** means a confirmed view including the
-directory, signer and registry. A read on an account uses signed POST-as-GET. Only local operations,
-directory discovery and ARI omit ACME signing.
+Every network operation returns an owned [observed result or failure](03-semantics.md). The local
+`resume_paths` method takes no operation context. It rebuilds unfinished edges without admission,
+key access or traffic. The common context is omitted below. The standalone
+`AriIdentifier::from_leaf_der` constructor is pure. Its type is shown as `FromLeafDer` in the
+appendix. It requires neither a client nor an operation context and produces no exchange evidence.
+**Account** means a confirmed view including the directory, signer and registry. A read on an
+account uses signed POST-as-GET. Only local operations, directory discovery and ARI omit ACME
+signing.
 
 | Operation                      | Additional inputs                                                                            | Successful result                                                                     | Effect                                |
 | ------------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
@@ -109,6 +111,7 @@ directory discovery and ARI omit ACME signing.
 | `read_challenge`               | Account, scoped challenge reference                                                          | Status and problem                                                                    | Read                                  |
 | `finalize_csr`                 | Account, ready order, immutable signed DER                                                   | Updated snapshot                                                                      | Request issuance                      |
 | `download`                     | Account, valid-order certificate reference, formats, collection budget                       | Primary candidate and links                                                           | Read                                  |
+| `resume_paths`                 | Fresh account and certificate observations, revalidated ordinary collection                  | Unfinished ordinary path references under the original grant                          | Local                                 |
 | `download_alternate`           | Account, approved path, formats, same collection budget                                      | Unverified ordinary alternate                                                         | Read                                  |
 | `AriIdentifier::from_leaf_der` | Leaf DER                                                                                     | Identifier or explicit absence                                                        | Local                                 |
 | `renewal_info`                 | Directory, eligible predecessor with ID, expiry and replacement state                        | Window and advice or unavailable                                                      | HTTPS GET without ACME authentication |

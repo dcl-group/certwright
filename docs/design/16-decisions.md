@@ -587,3 +587,22 @@ a current revision and atomic ownership changes. Replacing the demo's blocking p
 asynchronous adapters with bounded commit times. Preserve every issuance, hold and attempt across
 migration. A return to an earlier root set still requires a new generation and fresh permissions.
 Exercise the transition with [two providers](../../dev/certwright/tests/trust_rotation.rs).
+
+## 16.25 Restoring ordinary path permissions
+
+Keep inert edge records separate from live request inputs. Reconstructing a path from just a URL and
+a digest would lose the actual advertising response, earlier attempted destinations and alternative
+incoming edges. Downloading the primary again could consume the last available credit and return a
+different set of links.
+
+Use the [complete ordinary collection](10-recovery.md#rebuilding-an-ordinary-graph). Recheck each
+edge against the original observations, reparse each body and require the identical leaf. Compare
+the original and current revisions separately. The application stores this additional history and
+revalidates the parent after an account and order read. That costs local storage, reconciliation and
+explicit refresh requests. A previously saved primary-only record remains readable with its existing
+inputs. If the original advertising history was lost, preserve that primary and its charges. A
+partial record cannot confer an alternate visit.
+
+The old collection encoding already has lists of artifact and edge references. A primary-only reader
+rejects nonempty edges or multiple artifacts. Upgrade all readers before recording alternate visits.
+Keep pending work unsupported in this classic profile.

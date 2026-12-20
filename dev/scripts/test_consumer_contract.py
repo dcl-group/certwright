@@ -317,6 +317,32 @@ fn approve_revocation(observer: &impl Observer, plan: &Plan) {
         send::<AdapterResult<bool>>(observer.check_revocation(plan));
     }
 }
+// Design §10.1. Project a complete, authenticated graph and recover the original material.
+fn stored_paths<T: Transport, O: Observer, C: Clock, K: Crypto>(
+    client: &Client<T,O,C,K>, bytes: &[u8], current: &CertificateRef, account: &AccountSnapshot,
+    parent: &CertificateRecord, fields: PathRecordFields<'_>, snapshot: &PathSnapshot<'_>,
+    routes: &RoutingPolicy, limits: &Limits, path: RecordVersion, collection: RecordVersion,
+    now: std::time::SystemTime,
+) -> Result<(), ResumeError> {
+    let edge = PathRecord::new(path, parent, fields, routes, limits)?;
+    let saved = edge.encode()?;
+    let rebuilt = PathRecord::decode(saved.as_bytes(), path, parent, fields, routes, limits)?;
+    let _: (&Target, &[Relation], ObservationId, RecordId, RecordId) =
+        (rebuilt.url(), rebuilt.relations(), rebuilt.source_attempt(), rebuilt.collection(), rebuilt.issuance());
+    let _: Link = Link::from_stored(rebuilt.url(), rebuilt.relations())?;
+    let proof = CollectionRecord::new_with_paths(collection, parent, snapshot, now, routes, limits, client.crypto())?;
+    let _: EncodedRecord = proof.encode()?;
+    let history = CollectionRecord::decode_with_paths(bytes, collection, parent, snapshot, routes, limits, client.crypto())?;
+    let _: (&[Digest], &[PathRecord], &[RecoveredAlternate]) =
+        (history.targets(), history.paths(), history.alternates());
+    for candidate in history.alternates() {
+        let _: (&Target, ObservationId, &[u8], &PrimaryArtifact<'_>) =
+            (candidate.source(), candidate.advertised_by(), candidate.pem(), candidate.artifact());
+        for der in candidate.certificates() { let _: &[u8] = der; }
+    }
+    let _: Result<Vec<PathRef>, FailureKind> = client.resume_paths(account, current, &history);
+    Ok(())
+}
 // RFC 8555 §7.4.2 and design §8. An alternate is a separate, unverified observation.
 fn visit<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
     client: &Client<T, O, C, K>, op: &OperationContext<'_>, account: &Account<'_, S, G>,
@@ -1407,6 +1433,44 @@ def alternate_examples():
         )
 
 
+def path_record_examples():
+    """A portable edge or completed representation is never a live request permission."""
+    for kind in ("PathRecord", "RecoveredAlternate"):
+        yield Case(f"fn forge() -> {kind} {{ {kind} {{}} }}", None, "private fields")
+        yield no_display(kind)
+        yield from no_serde(kind)
+        yield wrong_argument(
+            f"&{kind}", "&PathRef", "download_alternate(op, a, v, &Formats::PemChain, b)",
+            ", b: &CollectionBudget",
+        )
+        yield Case(
+            f"fn invalid(v: {kind}) -> PathRef {{ v.into() }}",
+            "E0277",
+            f"certwright::PathRef: From<certwright::{kind}>",
+        )
+    for kind in (
+        "PathRecordFields", "PathOperation", "PathSelection", "PathAttempt",
+        "DownloadHead", "PathReceipt", "AlternateArtifact", "PathSnapshot",
+    ):
+        yield no_display(f"{kind}<'_>")
+        yield from no_serde(f"{kind}<'_>")
+        yield Case(
+            f"fn escape(v: {kind}<'_>) -> {kind}<'static> {{ v }}",
+            None,
+            "lifetime may not live long enough",
+        )
+    for kind in ("AccountRecord", "Unconfirmed", "Confirmed", "RevocationOnly"):
+        yield wrong_argument(
+            f"&{kind}", "&AccountSnapshot", "resume_paths(v, cert, stored)",
+            ", cert: &CertificateRef, stored: &CollectionRecord",
+        )
+    for kind in ("PathRecord", "RecoveredAlternate", "CertificateRecord"):
+        yield wrong_argument(
+            f"&{kind}", "&CertificateRef", "resume_paths(live, v, stored)",
+            ", live: &AccountSnapshot, stored: &CollectionRecord",
+        )
+
+
 def packaged_client(root, toolchain, env):
     """Build the archive under its own lock and return rustc's dependency flags."""
     cargo = ["cargo", f"+{toolchain}"]
@@ -1531,14 +1595,15 @@ def main():
     renewals = list(renewal_examples())
     revocations = list(revocation_examples())
     alternates = list(alternate_examples())
-    groups = (legacy, accounts, issuance, records, checkpoints, renewals, revocations, alternates)
+    paths = list(path_record_examples())
+    groups = (legacy, accounts, issuance, records, checkpoints, renewals, revocations, alternates, paths)
     examples = [case for group in groups for case in group]
     sources = {"".join(case.source.split()) for case in examples}
     counts = tuple(map(len, groups))
-    if counts != (95, 75, 139, 27, 69, 35, 48, 23) or len(sources) != len(examples):
+    if counts != (95, 75, 139, 27, 69, 35, 48, 23, 51) or len(sources) != len(examples):
         raise SystemExit(
             "Expected 95 original, 75 account, 139 issuance, 27 record, 69 checkpoint "
-            "35 renewal, 48 revocation and 23 alternate cases, all distinct"
+            "35 renewal, 48 revocation, 23 alternate and 51 path recovery cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:
         root = Path(work).resolve()

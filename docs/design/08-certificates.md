@@ -55,7 +55,9 @@ delivered result supplies live edges. The
 [in-process graph](../../dev/certwright/src/certificate/graph.rs) shares visits across copies. A
 duplicate in flight yields a deferral. After a successful visit, use `fetched_by()` to join the
 existing artifact and `incoming_sources()` to inspect all accepted advertisers. The application must
-serialize the corresponding decisions across workers.
+serialize the corresponding decisions across workers. For a restart,
+[rebuild the graph](10-recovery.md#rebuilding-an-ordinary-graph) and call `resume_paths` with fresh
+account and order observations before selecting another destination.
 
 Parse every [RFC 8288](https://www.rfc-editor.org/rfc/rfc8288#section-3) field as a list, respecting
 angle brackets, quoted strings, escaped characters and relation lists. As a local restriction,

@@ -265,10 +265,10 @@ serializer-specific opaque blob is required.
 ### Current issuance projections
 
 The [issuance codec](../../dev/certwright/src/resume/issuance.rs) implements the two order forms,
-authorization, challenge, certificate, list cursor and an ordinary primary-only collection. The
-`path` kind, alternate links in the collection, pending polls, replacement scheduling and MTC
-properties describe later work. Use the same checked limits and purpose-specific routing on save and
-restore. Unsupported data stops the restore. Keep the protected original intact.
+authorization, challenge, certificate, list cursor, ordinary path and collection. Replacement orders
+preserve their original comparison identifier. Scheduling remains with the application. Pending
+polls and MTC properties describe later work. Use the same checked limits and purpose-specific
+routing on save and restore. Unsupported data stops the restore. Keep the protected original intact.
 
 - Use `ProvisionalOrderRecord::new` only with the original creation attempt and validated Location.
   Authenticate the creation, intent and current lack of quarantine separately. A complete order
@@ -308,6 +308,37 @@ restore. Unsupported data stops the restore. Keep the protected original intact.
 The [packaged consumer](../../dev/scripts/provider_consumer/checkpoints.rs) demonstrates these joins
 in memory. Storage authentication, power-loss behavior and agreement among workers remain caller
 responsibilities.
+
+### Rebuilding an ordinary graph
+
+Preserve the complete resource observations from every completed response. The
+[head projection](../../dev/certwright/src/resume/issuance/collection/paths.rs) retains framing,
+time, checked media type, coding, the Link diagnostic and the number of values before merging. Save
+resolved resource links with every recognized relation and preserve the original order, including
+self-links, cycles and inert links. Reconstruct them locally with `Link::from_stored`. Human links,
+Location and scheduling advice are outside this projection. A recovered source supplies no usable
+Location or retry advice. Keep holds and decisions independently.
+
+Save a [PathRecord](../../dev/certwright/src/resume/issuance/path.rs) for each accepted outgoing
+edge from a successful result. Its source attempt fetched the advertising representation. Its own
+URL identifies the destination. The source receipt pins the edge revisions in original publication
+order. Compare that complete sequence with the graph reconstructed from the protected observations.
+A failed operation supplies no edges.
+
+Use `CollectionRecord::new_with_paths` and `decode_with_paths` with a `PathSnapshot`. Supply the
+original operation grants, exact selected edge and source digest on every dispatch of a visit,
+including its nonce requests. Keep one reverse receipt on the successful fetch for each committed
+artifact. Keep original publications and every intervening debit. Supply artifacts and paths in
+publication order and attempts and operations in their respective ID order. Opaque IDs convey no
+chronology. Recompute target digests in first occurrence order in the sorted dispatch table.
+
+After local verification, fence previous workers and reconcile outstanding work. Refresh the
+directory, account and order. Project the live order observation and certificate. Advance child
+revisions under stable IDs, including both ends of each artifact reference. Commit them together.
+Only then call [resume_paths](../../dev/certwright/src/resume/issuance/collection/rebind.rs) on the
+same client. Supply the fresh account snapshot, live certificate and revalidated collection. A
+decoded order has no live observation. A volatile observer cannot restore credits. Only the durable
+observer can serialize a later visit against all prior attempts.
 
 ### Completed downloads
 

@@ -234,6 +234,24 @@ authenticated `CollectionOperation` for each operation that reached dispatch, in
 only fetched a nonce. Sort by operation ID. The caller retains the original grants, endpoint history
 and any earlier order deadline outside the portable v1 record.
 
+### Resume alternative visits
+
+Use `PathRecord::from_reference` to preserve an accepted edge. Save each original publication with
+`PathReceipt::from_primary` or `PathReceipt::from_alternate`, its body, checked head and exact
+outgoing edge versions. Authenticate the latest store revision as well as the original grants,
+operation bindings, dispatches, debits and representation history.
+
+Use `CollectionRecord::new_with_paths` and `decode_with_paths` with the complete `PathSnapshot`. The
+resulting `paths()`, `primary()` and `alternates()` describe historical facts. They grant no
+requests. Reconcile interrupted visits and holds. Read the directory, account and order on the new
+client and commit revalidated parent and child revisions together. Keep the original receipts and
+byte charges.
+
+Call `client.resume_paths(&account_snapshot, certificate, &collection)` with those fresh
+observations and a durable observer. Select an unfinished edge from the returned list for an
+explicit `download_alternate` operation. A completed destination stays attached, including when
+another source also links to it.
+
 ### Run a supervised recovery
 
 Run `cargo run --features aws-lc-rs --example restart`. The

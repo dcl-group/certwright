@@ -59,7 +59,9 @@ opaque!(
     CertificateRecord,
     ListCursorRecord,
     CollectionRecord,
+    PathRecord,
     RecoveredPrimary,
+    RecoveredAlternate,
     OrderReference,
     OrderSnapshot,
     ListingBudget,
@@ -123,6 +125,14 @@ borrowed!(
     CollectionSnapshot,
     CollectionOperation,
     PrimaryArtifact,
+    PathRecordFields,
+    PathOperation,
+    PathSelection,
+    PathAttempt,
+    DownloadHead,
+    PathReceipt,
+    AlternateArtifact,
+    PathSnapshot,
 );
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1064,6 +1074,13 @@ pub trait Operations {
         formats: &Formats,
         budget: &CollectionBudget,
     ) -> impl Future<Output = Outcome<Primary>> + Send;
+    /// Local revalidation of the original collection against fresh account and order reads.
+    fn resume_paths(
+        &self,
+        account: &AccountSnapshot,
+        certificate: &CertificateRef,
+        collection: &CollectionRecord,
+    ) -> Result<Vec<PathRef>, FailureKind>;
     /// One explicitly selected ordinary alternate under the primary's grant.
     fn download_alternate(
         &self,
