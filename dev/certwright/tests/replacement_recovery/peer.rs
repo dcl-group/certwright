@@ -27,11 +27,14 @@ pub(super) enum Script {
     LostReply,
     LostOrdinaryReply,
     Located,
+    CompleteReplacement,
+    MissingReplacementEcho,
     Ordinary,
     OrdinaryRead,
     ChangedFinalize,
     ChangedAuthorization,
     ChangedReplacementFinalize,
+    ChangedReplacementAuthorization,
     ChangedEcho,
     MatchingEcho,
 }
@@ -202,15 +205,20 @@ impl Trial {
     fn order(&mut self, script: Script, used: &str) {
         use Script::{
             AlreadyReplaced, ChangedAuthorization, ChangedEcho, ChangedFinalize,
-            ChangedReplacementFinalize, Located, LostOrdinaryReply, LostReply, Malformed,
-            MatchingEcho, Ordinary, OrdinaryRead, Truncated,
+            ChangedReplacementAuthorization, ChangedReplacementFinalize, CompleteReplacement,
+            Located, LostOrdinaryReply, LostReply, Malformed, MatchingEcho, MissingReplacementEcho,
+            Ordinary, OrdinaryRead, Truncated,
         };
         let origin = self.server.origin();
         let identifiers = r#""identifiers":[{"type":"dns","value":"*.leaf.test"},{"type":"dns","value":"leaf.test"}]"#;
         let replaces = format!(r#","replaces":"{CERT_ID}""#);
         let echo = match script {
-            Ordinary | LostOrdinaryReply | OrdinaryRead | ChangedFinalize
-            | ChangedAuthorization => "",
+            Ordinary
+            | LostOrdinaryReply
+            | OrdinaryRead
+            | ChangedFinalize
+            | ChangedAuthorization
+            | MissingReplacementEcho => "",
             ChangedEcho => r#","replaces":"AQID.AIE""#,
             _ => &replaces,
         };
@@ -218,7 +226,10 @@ impl Trial {
             ChangedFinalize | ChangedReplacementFinalize => "second-finalize",
             _ => "finalize",
         };
-        let wild = if script == ChangedAuthorization {
+        let wild = if matches!(
+            script,
+            ChangedAuthorization | ChangedReplacementAuthorization
+        ) {
             "other"
         } else {
             "wild"
@@ -234,6 +245,7 @@ impl Trial {
                 | OrdinaryRead
                 | ChangedFinalize
                 | ChangedAuthorization
+                | ChangedReplacementAuthorization
                 | ChangedReplacementFinalize
         ) {
             let read = self.post(ORDER, "", 200, &order, used, &third);
@@ -266,7 +278,7 @@ impl Trial {
             Truncated => post
                 .disconnect_at(Barrier::AfterBody(body.len().checked_sub(1).unwrap()))
                 .unwrap(),
-            Ordinary => post.effect(),
+            Ordinary | CompleteReplacement | MissingReplacementEcho => post.effect(),
             _ => post,
         };
         self.queue(call, step);
@@ -320,6 +332,9 @@ impl Trial {
         }
         let result = result.unwrap();
         assert!(cut == Cut::Continue);
+        if matches!(result, Exit::Reported(super::CREATED | super::RECONCILED)) {
+            assert_eq!(self.count("snapshot"), 1);
+        }
         let last = self.server.wait_done(self.wire.len(), WAIT).unwrap();
         let view = self.server.journal();
         assert_eq!(
@@ -331,6 +346,9 @@ impl Trial {
                 assert_eq!((last.outcome, last.response_bytes), (Outcome::Abrupt, 0));
             }
             Script::Located => assert_eq!((last.outcome, last.body_bytes), (Outcome::Abrupt, 0)),
+            Script::CompleteReplacement | Script::MissingReplacementEcho => {
+                assert!(last.outcome == Outcome::Complete && last.body_bytes > 0);
+            }
             Script::Truncated => assert!(last.outcome == Outcome::Abrupt && last.body_bytes > 0),
             _ => {}
         }
@@ -359,6 +377,31 @@ impl Trial {
         }
     }
 
+    pub(super) fn check_replacement_location(&mut self, script: Script, cut: Cut) {
+        let settled = cut != Cut::Before("settle");
+        assert_eq!(self.count("settle"), if settled { 4 } else { 3 });
+        let log = self.store.records().unwrap();
+        let debit = log
+            .iter()
+            .find(|r| r["event"] == "dispatch" && r["call"] == "replace")
+            .unwrap();
+        assert!(debit["op"].eq(&json!(operation(1, 3).as_bytes())));
+        assert!(debit["replaces"].eq(CERT_ID));
+        self.check_location(&log, debit);
+        let done = find(&log, &debit["id"], "settle");
+        assert_eq!(done.is_some(), settled);
+        if let Some(row) = done {
+            assert!(row["rejected"] == false && row["lost_hold"] == false);
+            if script == Script::CompleteReplacement {
+                let record: Value =
+                    serde_json::from_str(row["order_v1"].as_str().unwrap()).unwrap();
+                self.check_binding(&record, debit);
+            } else {
+                assert!(row["order_v1"].is_null());
+            }
+        }
+    }
+
     pub(super) fn check_ordinary_location(&mut self) {
         let log = self.store.records().unwrap();
         let debit = log
@@ -366,15 +409,24 @@ impl Trial {
             .find(|r| r["event"] == "dispatch" && r["call"] == "ordinary")
             .unwrap();
         assert!(debit["op"].eq(&json!(operation(2, 3).as_bytes())));
-        let head = find(&log, &debit["id"], "headers").unwrap();
+        self.check_location(&log, debit);
+    }
+
+    fn check_location(&self, log: &[Value], debit: &Value) {
+        let head = find(log, &debit["id"], "headers").unwrap();
         let url = format!("{}{ORDER}", self.server.origin());
         assert!(head["status"] == 201 && head["location"] == url);
         let saved: Value = serde_json::from_str(head["provisional"].as_str().unwrap()).unwrap();
-        assert!(saved["url"] == url && saved.get("replaces").is_none());
-        Self::check_origin(&saved, debit);
+        self.check_binding(&saved, debit);
     }
 
-    fn check_origin(saved: &Value, debit: &Value) {
+    fn check_binding(&self, saved: &Value, debit: &Value) {
+        assert!(saved["url"].eq(&format!("{}{ORDER}", self.server.origin())));
+        if debit["call"] == "replace" {
+            assert!(saved["replaces"].eq(CERT_ID));
+        } else {
+            assert!(debit["call"] == "ordinary" && saved.get("replaces").is_none());
+        }
         for (field, key) in [("intent", "op"), ("creation_attempt", "id")] {
             let bytes: [u8; 16] = serde_json::from_value(debit[key].clone()).unwrap();
             let mut buffer = [0; 22];
@@ -416,7 +468,7 @@ impl Trial {
             let head = find(&log, &source["id"], "headers").unwrap();
             assert!(head["status"] == 201 && head["location"] == last["url"]);
             assert_eq!((snapshots, count("quarantine")), (0, 1));
-        } else if last["call"] == "ordinary" || last["call"] == "read" {
+        } else if find(&log, &last["id"], "settle").is_some_and(|s| s["order_v1"].is_string()) {
             assert_eq!(snapshots, 1);
             let saved = log.last().unwrap();
             assert!(saved["event"] == "snapshot" && saved["observed"] == last["id"]);
@@ -427,13 +479,7 @@ impl Trial {
             });
             let origin = created.next().unwrap();
             assert!(created.next().is_none());
-            Self::check_origin(&record, origin);
-            assert!(record["url"].eq(&format!("{}{ORDER}", self.server.origin())));
-            if origin["call"] == "replace" {
-                assert!(record["replaces"].eq(CERT_ID));
-            } else {
-                assert!(record.get("replaces").is_none());
-            }
+            self.check_binding(&record, origin);
         } else {
             assert_eq!(snapshots, 0);
         }

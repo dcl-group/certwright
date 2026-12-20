@@ -9,11 +9,11 @@ use std::{
 
 use certwright::{
     AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptId,
-    AttemptOrigin, Certainty, CloseRequest, Dispatch, DispatchRequest, Durability, FailureKind,
-    Issuance, JournalId, Method, Observation, ObservationId, ObservationKind, Observer,
-    OperationId, OrderIntent, OrderObservation, OrderRecord, OrderReference, Plan,
-    ProvisionalOrderRecord, Purpose, Receipt, RecordVersion, Rejection, Settlement, Stage, Target,
-    UnsentProof,
+    AttemptOrigin, BindingConflict, Certainty, CloseRequest, Dispatch, DispatchRequest, Durability,
+    FailureKind, Issuance, JournalId, Method, Observation, ObservationId, ObservationKind,
+    Observer, OperationId, OrderIntent, OrderObservation, OrderOrigin, OrderRecord, OrderReference,
+    Plan, ProvisionalOrderRecord, Purpose, Receipt, RecordVersion, Rejection, Settlement, Stage,
+    Target, UnsentProof,
 };
 use serde_json::{Value, json};
 
@@ -94,6 +94,56 @@ fn needs_floor(log: &[Value], id: &Value) -> bool {
 }
 
 impl Worker {
+    // Design §10.3. A 201 rules out a missing throttle on this exchange. Its
+    // Location alone cannot establish that the order matched the original intent.
+    fn check_creation(&self, call: &str, settlement: &Settlement<'_>) {
+        let row = settlement.attempt();
+        let id = json!(row.id.as_bytes());
+        let rejected = row.rejection.is_some_and(|r| r.acknowledged);
+        assert_eq!(rejected, refused(&self.history(), &id));
+        if rejected {
+            assert_eq!(call, "replace");
+            assert_eq!(
+                (row.effect, row.stage),
+                (Certainty::Rejected, Stage::BodyComplete)
+            );
+            assert!(row.body_bytes.is_some() && !settlement.may_have_lost_hold());
+            return;
+        }
+        assert!(row.rejection.is_none());
+        if row.status != Some(201) {
+            assert_eq!(row.effect, Certainty::Unknown);
+            assert!(row.issuance.order().is_none());
+            assert!(settlement.may_have_lost_hold() || known_hold(&self.history(), &id));
+            return;
+        }
+        assert!(!settlement.may_have_lost_hold());
+        if let Some(view) = row.issuance.order() {
+            assert_eq!(
+                (row.effect, row.stage),
+                (Certainty::Confirmed, Stage::Validated)
+            );
+            assert!(row.body_bytes.is_some());
+            assert_eq!(view.origin(), OrderOrigin::Created);
+            let prior = view.reference().intent().predecessor();
+            assert_eq!(prior.is_some(), call == "replace");
+            if let Some(prior) = prior {
+                self.check_prior(prior);
+            }
+        } else {
+            assert_eq!(row.effect, Certainty::Unknown);
+            if row.body_bytes.is_some() {
+                assert_eq!(row.stage, Stage::BodyComplete);
+                assert_eq!(
+                    row.issuance.binding_conflict(),
+                    Some(BindingConflict::Provisional)
+                );
+            } else {
+                assert_eq!(row.stage, Stage::Headers);
+            }
+        }
+    }
+
     fn history(&self) -> MutexGuard<'_, Vec<Value>> {
         self.log.lock().unwrap()
     }
@@ -502,25 +552,8 @@ impl Observer for Journal<'_> {
         let call = self.0.call(settlement.plan());
         assert!(row.dispatched() && row.handed_off() && row.retry_of.is_none());
         let rejected = row.rejection.is_some_and(|r| r.acknowledged);
-        if call == "replace" {
-            assert_eq!(
-                rejected,
-                refused(&self.0.history(), &json!(row.id.as_bytes()))
-            );
-            if rejected {
-                assert_eq!(
-                    (row.effect, row.stage),
-                    (Certainty::Rejected, Stage::BodyComplete)
-                );
-                assert!(row.body_bytes.is_some() && !settlement.may_have_lost_hold());
-            } else {
-                assert_eq!(row.effect, Certainty::Unknown);
-                assert!(row.rejection.is_none());
-                assert!(
-                    settlement.may_have_lost_hold()
-                        || known_hold(&self.0.history(), &json!(row.id.as_bytes()))
-                );
-            }
+        if matches!(call, "replace" | "ordinary") {
+            self.0.check_creation(call, &settlement);
         }
         let checked = row.issuance.order().map(|view| {
             assert_eq!(view.observed_by().attempt(), row.id);

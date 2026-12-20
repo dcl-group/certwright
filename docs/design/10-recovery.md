@@ -500,9 +500,11 @@ pending read alone never supplies this authority.
   ordinary 201 Location under that second intent and dispatch. Its reconciliation read requires
   separate permission and must reject any `replaces` echo. The
   [replacement fixture](../../dev/certwright/tests/replacement_recovery.rs) commits the checked
-  order at settlement of either a creation or a read. Publication of a snapshot is a separate step.
-  A worker that loses the settlement reply still leaves the original finalize URL and authorization
-  set available for comparison. An acknowledged quarantine also survives loss of its worker.
+  order at settlement of either a creation or a read. A replacement 201 with a lost body or missing
+  `replaces` echo preserves only the provisional binding. Neither response establishes the order
+  fields or requires a missing-hold delay. Publication of a snapshot is a separate step. A worker
+  that loses the settlement reply still leaves the original finalize URL and authorization set
+  available for comparison. An acknowledged quarantine also survives loss of its worker.
 - **Acknowledgment.** Serialize on account and challenge URL across orders. Recheck both challenge
   and authorization. For any explicitly approved new attempt require both still pending and
   matching, plus a propagation check made after the last possible dispatch and before approval.

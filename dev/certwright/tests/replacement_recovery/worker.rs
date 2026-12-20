@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 
 use super::{
     ACCOUNT, CERT_ID, CREATED, DENIED, HELD, NOW, PROVISIONAL, QUARANTINED, RECONCILED, REJECTED,
-    WAIT,
+    UNLOCATED, WAIT,
     journal::{Journal, find},
     service,
 };
@@ -244,6 +244,33 @@ impl Worker {
         }
     }
 
+    fn creation_result(&self, result: Outcome<OrderSnapshot>, fresh: OperationId) -> u8 {
+        match result {
+            Ok(order) => {
+                assert_eq!(order.value.reference().intent().operation(), fresh);
+                self.snapshot(&order.value, OrderOrigin::Created);
+                CREATED
+            }
+            Err(failure) if failure.effect == Certainty::Rejected => {
+                assert_eq!(failure.evidence.attempts.len(), 1);
+                assert_eq!(failure.kind, FailureKind::Acme);
+                assert_eq!(failure.creation_action(), CreationAction::Stop);
+                self.append(json!({"event": "returned", "call": "replace"}));
+                REJECTED
+            }
+            Err(failure) if failure.effect == Certainty::Unknown => match failure.creation_action()
+            {
+                CreationAction::ReconcileLocation => PROVISIONAL,
+                CreationAction::InvestigateMissingLocation => UNLOCATED,
+                _ => panic!("unexpected unresolved creation"),
+            },
+            Err(failure) => {
+                denied(&failure);
+                DENIED
+            }
+        }
+    }
+
     fn read_result(&self, result: Outcome<OrderSnapshot>, located: &OrderReference) -> u8 {
         match result {
             Err(failure)
@@ -284,9 +311,8 @@ impl Worker {
         self.check_account(intent.account());
         assert_eq!(intent.names(), self.prior.names());
         if let Some(prior) = intent.predecessor() {
-            assert_eq!(origin, OrderOrigin::Read);
             self.check_prior(prior);
-            assert!(prior.is_withdrawn());
+            assert_eq!(prior.is_withdrawn(), origin == OrderOrigin::Read);
         }
         if origin == OrderOrigin::Read {
             assert_ne!(intent.creation(), observation.observed_by());
@@ -398,22 +424,6 @@ pub(super) async fn run(start: service::Startup) -> u8 {
             .await;
         denied(&replay.unwrap_err());
     }
-    match client.new_order(&op(fresh, budget), &account, input).await {
-        Ok(order) => {
-            assert_eq!(order.value.reference().intent().operation(), fresh);
-            w.snapshot(&order.value, OrderOrigin::Created);
-            CREATED
-        }
-        Err(failure) if failure.effect == Certainty::Rejected => {
-            assert_eq!(failure.evidence.attempts.len(), 1);
-            assert_eq!(failure.kind, FailureKind::Acme);
-            assert_eq!(failure.creation_action(), CreationAction::Stop);
-            w.append(json!({"event": "returned", "call": "replace"}));
-            REJECTED
-        }
-        Err(failure) => {
-            denied(&failure);
-            DENIED
-        }
-    }
+    let result = client.new_order(&op(fresh, budget), &account, input).await;
+    w.creation_result(result, fresh)
 }

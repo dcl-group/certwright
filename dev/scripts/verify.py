@@ -1012,6 +1012,8 @@ def verify_pair(output, roots, package, cargo, locked):
             "a_saved_location_allows_only_a_bound_read_with_the_original_echo: test",
             "a_saved_ordinary_location_reconciles_only_the_second_creation: test",
             "ordinary_settlement_binds_the_first_known_order_fields: test",
+            "replacement_settlement_preserves_only_checked_order_fields: test",
+            "replacement_results_distinguish_checked_orders_from_unresolved_creations: test",
             "an_interrupted_read_retains_its_comparison_and_quarantine: test",
             "revocation::a_new_approval_can_follow_only_a_proven_unsent_revocation: test",
             "revocation::only_a_settled_terminal_refusal_closes_the_recovered_job: test",

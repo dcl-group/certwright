@@ -22,8 +22,9 @@ use peer::{
     Cut::{After, Before, Continue},
     Script::{
         AccountLimited, AccountUnavailable, AlreadyReplaced, ChangedAuthorization, ChangedEcho,
-        ChangedFinalize, ChangedReplacementFinalize, Located, LostOrdinaryReply, LostReply,
-        Malformed, MatchingEcho, NoIo, Ordinary, OrdinaryRead, Refresh, Truncated,
+        ChangedFinalize, ChangedReplacementAuthorization, ChangedReplacementFinalize,
+        CompleteReplacement, Located, LostOrdinaryReply, LostReply, Malformed, MatchingEcho,
+        MissingReplacementEcho, NoIo, Ordinary, OrdinaryRead, Refresh, Truncated,
     },
     Trial,
 };
@@ -39,6 +40,7 @@ const PROVISIONAL: u8 = 4;
 const RECONCILED: u8 = 5;
 const REJECTED: u8 = 6;
 const QUARANTINED: u8 = 7;
+const UNLOCATED: u8 = 8;
 
 // RFC 8555 §§6.4 and 7.4 and RFC 9773 §§4.1 and 5. Retain the serial's DER sign byte.
 const ACCOUNT: &str = "/accounts/1";
@@ -187,6 +189,95 @@ fn a_saved_location_allows_only_a_bound_read_with_the_original_echo() {
         assert_eq!(s.count("snapshot"), 0);
         assert_eq!(s.run("read", MatchingEcho, Continue), Reported(RECONCILED));
         s.finish(5, 18, 4, &[4]);
+    }
+}
+
+// RFC 8555 §7.4 and RFC 9773 §5. A 201 alone leaves a provisional Location.
+// Only a checked representation can bind the finalize URL and authorization set.
+#[test]
+fn replacement_settlement_preserves_only_checked_order_fields() {
+    for tls in [Tls12, Tls13] {
+        for (creation, cut, read, expected) in [
+            (
+                CompleteReplacement,
+                Before("settle"),
+                ChangedReplacementFinalize,
+                RECONCILED,
+            ),
+            (
+                CompleteReplacement,
+                After("settle"),
+                MatchingEcho,
+                RECONCILED,
+            ),
+            (
+                CompleteReplacement,
+                After("settle"),
+                ChangedReplacementFinalize,
+                QUARANTINED,
+            ),
+            (
+                CompleteReplacement,
+                After("settle"),
+                ChangedReplacementAuthorization,
+                QUARANTINED,
+            ),
+            (
+                Located,
+                After("settle"),
+                ChangedReplacementFinalize,
+                RECONCILED,
+            ),
+            (
+                MissingReplacementEcho,
+                After("settle"),
+                ChangedReplacementAuthorization,
+                RECONCILED,
+            ),
+        ] {
+            let mut s = Trial::new(tls);
+            assert_eq!(s.run("replace", creation, cut), Lost);
+            s.check_replacement_location(creation, cut);
+            assert_eq!(s.count("snapshot"), 0);
+            assert_eq!(s.run("read", read, Continue), Reported(expected));
+            assert_eq!(s.count("floor"), 0);
+            if expected == QUARANTINED {
+                assert_eq!(s.run("read", NoIo, Continue), Reported(QUARANTINED));
+                s.finish(3, 8, 0, &[4]);
+            } else {
+                s.finish(2, 8, 0, &[4]);
+            }
+        }
+    }
+}
+
+#[test]
+fn replacement_results_distinguish_checked_orders_from_unresolved_creations() {
+    for tls in [Tls12, Tls13] {
+        let mut s = Trial::new(tls);
+        assert_eq!(
+            s.run("replace", CompleteReplacement, Continue),
+            Reported(CREATED)
+        );
+        s.check_replacement_location(CompleteReplacement, Continue);
+        s.finish(1, 4, 0, &[4]);
+
+        for creation in [Located, MissingReplacementEcho] {
+            let mut s = Trial::new(tls);
+            assert_eq!(s.run("replace", creation, Continue), Reported(PROVISIONAL));
+            s.check_replacement_location(creation, Continue);
+            assert_eq!(s.count("snapshot"), 0);
+            assert_eq!(s.run("read", MatchingEcho, Continue), Reported(RECONCILED));
+            s.finish(2, 8, 0, &[4]);
+        }
+
+        for (creation, effects) in [(LostReply, &[4][..]), (Truncated, &[])] {
+            let mut s = Trial::new(tls);
+            assert_eq!(s.run("replace", creation, Continue), Reported(UNLOCATED));
+            assert_eq!(s.run("review", NoIo, Continue), Reported(HELD));
+            assert_eq!(s.count("floor"), 1);
+            s.finish(2, 4, 0, effects);
+        }
     }
 }
 
