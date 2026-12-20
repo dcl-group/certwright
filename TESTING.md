@@ -214,8 +214,9 @@ cargo test --locked -p certwright --features https --test restart --test replace
 - [Interrupt a replacement](dev/certwright/tests/replacement_recovery.rs) before and after the
   rejection record commits. A separate ordinary order needs an explicit new budget and a definitive
   rejection. An unanswered creation or incomplete refusal blocks both request forms even after the
-  60-second recovery floor. Reconcile a saved Location with an independent order read. Compare the
-  original echo after local withdrawal.
+  60-second recovery floor. Lose the ordinary reply on either side of settlement and require silence
+  through second 59. Check that a later 90-second account hold still controls reads. Reconcile a
+  saved Location with an independent order read. Compare the original echo after local withdrawal.
 - Exercise [revocation](dev/certwright/tests/revocation.rs) with both an active and a locally
   retired issuing account. Verify the original DER and reason, distinct account refresh, withdrawal
   of approval, lost acknowledgments and refusal classifications.

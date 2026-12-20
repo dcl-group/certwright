@@ -466,6 +466,12 @@ uncertainty, without guaranteeing recovery of unseen advice. Before an automatic
 require the observer to commit the definitive rejection of the previous attempt. On failure expose
 uncertainty and stop. A fresh permit cannot erase an unrecorded attempt.
 
+Check every dispatch in the affected scope. In the
+[replacement recovery tests](../../dev/certwright/tests/replacement_recovery.rs), a confirmed
+refusal precedes a separately approved ordinary order. Losing that second response defers even
+discovery. Once the delay expires, independent reads still respect any later account hold. Elapsed
+time alone cannot settle either creation.
+
 The volatile observer records dispatch, headers, rejection and settlement in order for one isolated
 process. It cannot authorize automatic badNonce retries or supply restart evidence. Even a persisted
 intent paired with volatile observations remains uncertain on exit. A durable observer acknowledges

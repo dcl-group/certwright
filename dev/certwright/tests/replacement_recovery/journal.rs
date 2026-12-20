@@ -1,7 +1,11 @@
 //! One lease, one account, one issuance. Recheck the surviving facts at admission and
 //! dispatch. Allocation and closing an unsent attempt never spend a grant (design §§4.1, 10).
 
-use std::{future::ready, sync::MutexGuard};
+use std::{
+    future::ready,
+    sync::MutexGuard,
+    time::{Duration, UNIX_EPOCH},
+};
 
 use certwright::{
     AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptId,
@@ -46,6 +50,25 @@ fn refused(log: &[Value], id: &Value) -> bool {
         )
 }
 
+fn known_hold(log: &[Value], id: &Value) -> bool {
+    find(log, id, "headers").is_some_and(|head| head.get("until").is_some())
+        || find(log, id, "body_limit").is_some()
+}
+
+// Design §10.2. A lost settlement can hide a missing head or a body-only
+// throttle. A complete refusal or a successful head rules out the latter.
+fn needs_floor(log: &[Value], id: &Value) -> bool {
+    if find(log, id, "floor").is_some() {
+        return false;
+    }
+    if let Some(done) = find(log, id, "settle") {
+        return done["lost_hold"].as_bool().unwrap();
+    }
+    find(log, id, "headers").is_none_or(|head| {
+        head["problem_body"] == true && !known_hold(log, id) && !refused(log, id)
+    })
+}
+
 impl Worker {
     fn history(&self) -> MutexGuard<'_, Vec<Value>> {
         self.log.lock().unwrap()
@@ -56,8 +79,8 @@ impl Worker {
         self.history().push(row);
     }
 
-    // Design §10.2. Loss of a potential hold blocks even discovery. A 201 with a
-    // validated Location cannot conceal a body-only throttle.
+    // All dispatches share this scope. Even discovery must respect every known
+    // deadline and any missing hold, including one on a later ordinary order.
     pub(super) fn held(&self, at: u64) -> bool {
         let log = self.history();
         let Some(row) = replacement(&log) else {
@@ -70,23 +93,23 @@ impl Worker {
         assert!(row["replaces"].eq(CERT_ID));
         assert!(row["digest"].eq(&json!(self.prior.digest().as_bytes())));
         assert!(row["issuance"].eq(&json!(self.prior.issuance().as_bytes())));
-        let id = &row["id"];
-        if let Some(floor) = find(&log, id, "floor") {
-            return at < floor["until"].as_u64().unwrap();
+
+        let held = log
+            .iter()
+            .filter_map(|r| r.get("until"))
+            .any(|until| at < until.as_u64().unwrap());
+        let missing: Vec<_> = log
+            .iter()
+            .filter(|r| r["event"] == "dispatch" && needs_floor(&log, &r["id"]))
+            .map(|r| r["id"].clone())
+            .collect();
+        drop(log);
+        for id in &missing {
+            self.append(
+                json!({"event": "floor", "id": id, "until": at.checked_add(HOLD).unwrap()}),
+            );
         }
-        let missing = match find(&log, id, "settle") {
-            Some(done) => done["lost_hold"] == true,
-            None => {
-                !refused(&log, id)
-                    && find(&log, id, "headers").is_none_or(|head| head["status"] != 201)
-            }
-        };
-        if missing {
-            let floor = json!({"event": "floor", "id": id, "until": at.checked_add(HOLD).unwrap()});
-            drop(log);
-            self.append(floor);
-        }
-        missing
+        held || !missing.is_empty()
     }
 
     fn reference(&self, debit: &Value, location: &str) -> OrderReference {
@@ -311,14 +334,32 @@ impl Observer for Journal<'_> {
     fn observe(&self, event: Observation<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
         let call = self.0.call(event.plan());
         let id = json!(event.plan().attempt().as_bytes());
-        let Receipt::Headers(head) = event.receipt() else {
-            panic!("expected accepted head")
-        };
-        assert_eq!(head.target(), event.plan().target());
-        let status = head.status();
+        let receipt = event.receipt();
+        let status = receipt.status();
         let mut row = json!({"event": "headers", "id": id, "call": call, "status": status});
-        match event.kind() {
-            ObservationKind::Headers => {
+        if let Receipt::Headers(head) = receipt {
+            assert_eq!(head.target(), event.plan().target());
+        }
+        // Design §4.4, RFC 6585 §4, RFC 9110 §15.6.4 and RFC 8555 §6.6.
+        // On this whole-second clock, persist advice or the caller's positive fallback.
+        if matches!(status, 429 | 503) || event.kind() == ObservationKind::BodyLimit {
+            let until = receipt.advice().earliest().unwrap_or_else(|| {
+                receipt
+                    .observed_at()
+                    .checked_add(Duration::from_secs(HOLD))
+                    .unwrap()
+            });
+            let elapsed = until.duration_since(UNIX_EPOCH).unwrap();
+            assert_eq!(elapsed.subsec_nanos(), 0);
+            row["until"] = json!(elapsed.as_secs());
+        }
+        match (event.kind(), receipt) {
+            (ObservationKind::Headers, Receipt::Headers(head)) => {
+                row["problem_body"] = json!(
+                    event.plan().method() != Method::Head
+                        && (400..=599).contains(&status)
+                        && head.info().accepts_problem()
+                );
                 if call == "replace" && status == 201 {
                     let location = head.info().location().unwrap();
                     let reference = self
@@ -338,7 +379,9 @@ impl Observer for Journal<'_> {
                         json!(str::from_utf8(record.encode().unwrap().as_bytes()).unwrap());
                 }
             }
-            ObservationKind::Rejected(reason) => {
+            (ObservationKind::FramingRefused, Receipt::FramingRefused(_)) => {}
+            (ObservationKind::BodyLimit, Receipt::Headers(_)) => row["event"] = json!("body_limit"),
+            (ObservationKind::Rejected(reason), Receipt::Headers(_)) => {
                 // RFC 9773 §5 and RFC 8555 §6.7. No reflected problem text enters the journal.
                 assert_eq!(call, "replace");
                 row["event"] = json!("rejected");
@@ -372,7 +415,11 @@ impl Observer for Journal<'_> {
                 assert!(row.body_bytes.is_some() && !settlement.may_have_lost_hold());
             } else {
                 assert_eq!(row.effect, Certainty::Unknown);
-                assert!(row.rejection.is_none() && settlement.may_have_lost_hold());
+                assert!(row.rejection.is_none());
+                assert!(
+                    settlement.may_have_lost_hold()
+                        || known_hold(&self.0.history(), &json!(row.id.as_bytes()))
+                );
             }
         }
         self.0.append(json!({

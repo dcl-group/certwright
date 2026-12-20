@@ -19,10 +19,13 @@ use super::{
 pub(super) enum Script {
     NoIo,
     Refresh,
+    AccountUnavailable,
+    AccountLimited,
     AlreadyReplaced,
     Malformed,
     Truncated,
     LostReply,
+    LostOrdinaryReply,
     Located,
     Ordinary,
     ChangedEcho,
@@ -91,6 +94,11 @@ impl Trial {
         let mut head = format!(
             "HTTP/1.1 {status} Response\r\nContent-Type: {media}\r\nCache-Control: no-store\r\n"
         );
+        // RFC 9110 §§10.2.3 and 15.6.4 and RFC 8555 §6.6. The account
+        // scripts carry advice longer than the missing-hold recovery floor.
+        if matches!(status, 503 | 403) {
+            head.push_str("Retry-After: 90\r\n");
+        }
         if status == 201 {
             write!(head, "Location: {}{ORDER}\r\n", self.server.origin()).unwrap();
         }
@@ -151,8 +159,9 @@ impl Trial {
     // of the client's identifier encoder, request serializer and restoration code.
     fn script(&mut self, script: Script) {
         use Script::{
-            AlreadyReplaced, ChangedEcho, Located, LostReply, Malformed, MatchingEcho, NoIo,
-            Ordinary, Refresh, Truncated,
+            AccountLimited, AccountUnavailable, AlreadyReplaced, ChangedEcho, Located,
+            LostOrdinaryReply, LostReply, Malformed, MatchingEcho, NoIo, Ordinary, Refresh,
+            Truncated,
         };
         if script == NoIo {
             return;
@@ -175,16 +184,24 @@ impl Trial {
                 .unwrap(),
         );
         let second = self.fresh();
-        let account = self.post(ACCOUNT, "", 200, r#"{"status":"valid"}"#, &first, &second);
+        let (status, body) = match script {
+            AccountUnavailable => (
+                503,
+                r#"{"type":"urn:ietf:params:acme:error:serverInternal"}"#,
+            ),
+            AccountLimited => (403, r#"{"type":"urn:ietf:params:acme:error:rateLimited"}"#),
+            _ => (200, r#"{"status":"valid"}"#),
+        };
+        let account = self.post(ACCOUNT, "", status, body, &first, &second);
         self.queue("account", account);
-        if script == Refresh {
+        if matches!(script, Refresh | AccountUnavailable | AccountLimited) {
             return;
         }
 
         let identifiers = r#""identifiers":[{"type":"dns","value":"*.leaf.test"},{"type":"dns","value":"leaf.test"}]"#;
         let replaces = format!(r#","replaces":"{CERT_ID}""#);
         let echo = match script {
-            Ordinary => "",
+            Ordinary | LostOrdinaryReply => "",
             ChangedEcho => r#","replaces":"AQID.AIE""#,
             _ => &replaces,
         };
@@ -208,7 +225,7 @@ impl Trial {
             ),
             _ => (201, order.as_str()),
         };
-        let (call, hint) = if script == Ordinary {
+        let (call, hint) = if matches!(script, Ordinary | LostOrdinaryReply) {
             ("ordinary", "")
         } else {
             ("replace", replaces.as_str())
@@ -216,7 +233,9 @@ impl Trial {
         let payload = format!("{{{identifiers}{hint}}}");
         let post = self.post(NEW_ORDER, &payload, status, body, &second, &third);
         let step = match script {
-            LostReply => post.effect().disconnect_at(Barrier::AfterEffect).unwrap(),
+            LostReply | LostOrdinaryReply => {
+                post.effect().disconnect_at(Barrier::AfterEffect).unwrap()
+            }
             Located => post.effect().disconnect_at(Barrier::AfterHead).unwrap(),
             Truncated => post
                 .disconnect_at(Barrier::AfterBody(body.len().checked_sub(1).unwrap()))
@@ -247,24 +266,33 @@ impl Trial {
             "--nocapture",
             "--test-threads=1",
         ]);
-        let result = self
-            .store
-            .run(&mut child, &job, |row| {
-                let (Cut::Before(event) | Cut::After(event)) = cut else {
-                    return Decision::CONTINUE;
-                };
-                if row["event"] != event || row["call"] != "replace" {
-                    return Decision::CONTINUE;
-                }
-                let commit = matches!(cut, Cut::After(_));
-                cut = Cut::Continue;
-                Decision {
-                    commit,
-                    kill: true,
-                    cancel: false,
-                }
-            })
-            .unwrap();
+        // Stop only on the final scripted exchange, never on a prerequisite.
+        let last_call = self.wire.last().copied().unwrap();
+        let signatures = self.store.signatures;
+        let result = self.store.run(&mut child, &job, |row| {
+            let (Cut::Before(event) | Cut::After(event)) = cut else {
+                return Decision::CONTINUE;
+            };
+            if row["event"] != event || row["call"] != last_call {
+                return Decision::CONTINUE;
+            }
+            let commit = matches!(cut, Cut::After(_));
+            cut = Cut::Continue;
+            Decision {
+                commit,
+                kill: true,
+                cancel: false,
+            }
+        });
+        if script == Script::NoIo {
+            assert_eq!(self.store.signatures, signatures);
+            assert_eq!(
+                self.count("dispatch"),
+                self.wire.len(),
+                "held worker dispatched an exchange"
+            );
+        }
+        let result = result.unwrap();
         assert!(cut == Cut::Continue);
         let last = self.server.wait_done(self.wire.len(), WAIT).unwrap();
         let view = self.server.journal();
@@ -273,7 +301,7 @@ impl Trial {
             (self.wire.len(), self.wire.len(), 0)
         );
         match script {
-            Script::LostReply => {
+            Script::LostReply | Script::LostOrdinaryReply => {
                 assert_eq!((last.outcome, last.response_bytes), (Outcome::Abrupt, 0));
             }
             Script::Located => assert_eq!((last.outcome, last.body_bytes), (Outcome::Abrupt, 0)),
@@ -281,6 +309,28 @@ impl Trial {
             _ => {}
         }
         result
+    }
+
+    pub(super) fn check_ordinary_hold(&mut self, settled: bool, until: u64) {
+        let log = self.store.records().unwrap();
+        let mut orders = log.iter().filter(|r| {
+            r["event"] == "dispatch" && matches!(r["call"].as_str(), Some("replace" | "ordinary"))
+        });
+        let first = orders.next().unwrap();
+        let debit = orders.next().unwrap();
+        assert!(orders.next().is_none());
+        assert!(first["call"] == "replace" && first["replaces"] == CERT_ID);
+        let refusal = find(&log, &first["id"], "settle").unwrap();
+        assert!(refusal["rejected"] == true && refusal["lost_hold"] == false);
+        assert!(debit["call"] == "ordinary" && debit["replaces"].is_null());
+        assert_eq!(find(&log, &debit["id"], "floor").unwrap()["until"], until);
+        assert!(debit["op"].eq(&json!(operation(2, 3).as_bytes())));
+        assert!(find(&log, &debit["id"], "headers").is_none());
+        let done = find(&log, &debit["id"], "settle");
+        assert_eq!(done.is_some(), settled);
+        if let Some(row) = done {
+            assert!(row["lost_hold"] == true && row["rejected"] == false);
+        }
     }
 
     pub(super) fn count(&mut self, event: &str) -> usize {

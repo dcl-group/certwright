@@ -21,8 +21,8 @@ use certwright_mock::TlsVersion::{Tls12, Tls13};
 use peer::{
     Cut::{After, Before, Continue},
     Script::{
-        AlreadyReplaced, ChangedEcho, Located, LostReply, Malformed, MatchingEcho, NoIo, Ordinary,
-        Refresh, Truncated,
+        AccountLimited, AccountUnavailable, AlreadyReplaced, ChangedEcho, Located,
+        LostOrdinaryReply, LostReply, Malformed, MatchingEcho, NoIo, Ordinary, Refresh, Truncated,
     },
     Trial,
 };
@@ -103,6 +103,71 @@ fn lost_acceptance_or_incomplete_refusal_blocks_orders_even_after_the_hold() {
             assert_eq!(s.run("replace", Refresh, Continue), Reported(DENIED));
             assert_eq!(s.run("ordinary", Refresh, Continue), Reported(DENIED));
             s.finish(4, 10, 4, effects);
+        }
+    }
+}
+
+#[test]
+fn an_unanswered_ordinary_order_after_refusal_defers_reads_and_blocks_both_creations() {
+    for tls in [Tls12, Tls13] {
+        for cut in [After("settle"), Before("settle")] {
+            let mut s = Trial::new(tls);
+            assert_eq!(
+                s.run("replace", AlreadyReplaced, Continue),
+                Reported(REJECTED)
+            );
+            assert_eq!(s.count("rejected"), 1);
+            assert_eq!(s.run("ordinary", LostOrdinaryReply, cut), Lost);
+
+            // Start the floor from recovery, well after both original dispatches.
+            let recovery = NOW + 100;
+            for at in [recovery, recovery + 59] {
+                s.at = at;
+                assert_eq!(s.run("review", NoIo, Continue), Reported(HELD));
+                assert_eq!(s.count("floor"), 1);
+                assert_eq!(s.count("allocate"), 9);
+            }
+            s.check_ordinary_hold(cut == After("settle"), recovery + 60);
+            // The supervisor authorizes discovery and account refresh only. Even
+            // fresh creation grants cannot erase the ordinary order's possible effect.
+            s.at = recovery + 60;
+            assert_eq!(s.run("review", Refresh, Continue), Reported(DENIED));
+            assert_eq!(s.run("replace", Refresh, Continue), Reported(DENIED));
+            assert_eq!(s.run("ordinary", Refresh, Continue), Reported(DENIED));
+            assert_eq!(
+                s.count("settle"),
+                if cut == After("settle") { 17 } else { 16 }
+            );
+            s.finish(7, 17, 7, &[8]);
+        }
+    }
+}
+
+#[test]
+fn an_expired_recovery_floor_does_not_clear_a_later_account_hold() {
+    for tls in [Tls12, Tls13] {
+        for (script, cut) in [
+            (AccountUnavailable, Before("settle")),
+            (AccountLimited, After("settle")),
+        ] {
+            let mut s = Trial::new(tls);
+            assert_eq!(s.run("replace", LostReply, After("settle")), Lost);
+            s.at = NOW + 100;
+            assert_eq!(s.run("review", NoIo, Continue), Reported(HELD));
+            s.at += HOLD;
+            assert_eq!(s.run("review", script, cut), Lost);
+            assert_eq!(s.count("body_limit"), usize::from(script == AccountLimited));
+            // The receipt fixes the deadline. Restart neither shortens nor renews it.
+            s.at += 89;
+            assert_eq!(s.run("review", NoIo, Continue), Reported(HELD));
+            assert_eq!(s.count("floor"), 1);
+            s.at += 1;
+            assert_eq!(s.run("review", Refresh, Continue), Reported(DENIED));
+            assert_eq!(
+                s.count("settle"),
+                if cut == After("settle") { 10 } else { 9 }
+            );
+            s.finish(5, 10, 2, &[4]);
         }
     }
 }

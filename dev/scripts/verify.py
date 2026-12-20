@@ -1004,6 +1004,8 @@ def verify_pair(output, roots, package, cargo, locked):
             "restrictions::settled_order_fields_remain_binding_before_certificate_publication: test",
             "restrictions::terminal_account_status_survives_loss_of_the_settlement_reply: test",
             "replacement_worker: test",
+            "an_unanswered_ordinary_order_after_refusal_defers_reads_and_blocks_both_creations: test",
+            "an_expired_recovery_floor_does_not_clear_a_later_account_hold: test",
             "only_a_saved_refusal_and_a_fresh_grant_allow_an_ordinary_order: test",
             "lost_acceptance_or_incomplete_refusal_blocks_orders_even_after_the_hold: test",
             "a_saved_location_allows_only_a_bound_read_with_the_original_echo: test",
