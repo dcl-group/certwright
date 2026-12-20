@@ -992,6 +992,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "holds::a_revocation_without_a_response_stays_uncertain_after_a_new_lease: test",
             "holds::a_saved_hold_survives_worker_loss_and_expires_at_its_original_deadline: test",
             "independent_decisions_check_original_leaf_and_trust_configuration_before_io: test",
+            "local_restoration_and_discovery_keep_separate_intents_across_worker_loss: test",
             "lost_dispatch_reply_requires_a_positive_recovery_floor_and_forfeits_the_grant: test",
             "only_a_committed_primary_satisfies_a_new_worker: test",
             "providers_at_one_url_keep_confirmations_keys_and_nonces_separate: test",

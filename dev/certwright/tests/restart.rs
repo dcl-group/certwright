@@ -43,6 +43,30 @@ fn restart_worker() {
     }
 }
 
+// A local resume has an operation ID and no HTTP attempt. Losing the acknowledgment
+// of that intent still excludes its ID from discovery and every later call.
+#[test]
+fn local_restoration_and_discovery_keep_separate_intents_across_worker_loss() {
+    for version in VERSIONS {
+        let mut s = Trial::new(version);
+        assert_eq!(s.run(Collect, 0, Some(("intent", "", After))), Lost);
+        assert_eq!(s.matching("intent", "").len(), 1);
+        assert_eq!(s.matching("allocate", "").len(), 0);
+        assert_eq!(s.run(Collect, 5, None), Reported(COLLECTED));
+        let ids = s.matching("intent", "");
+        assert_eq!(ids.len(), 6);
+        let exchanges = s.matching("dispatch", "");
+        assert_eq!(exchanges.len(), 5);
+        assert_eq!(exchanges[0]["op"], ids[2]["op"]);
+        assert_eq!(exchanges[1]["op"], ids[3]["op"]);
+        assert_eq!(exchanges[2]["op"], ids[3]["op"]);
+        assert_eq!(exchanges[3]["op"], ids[4]["op"]);
+        assert_eq!(exchanges[4]["op"], ids[5]["op"]);
+        s.approve();
+        s.finish(&[], 0, 3);
+    }
+}
+
 #[test]
 fn only_a_committed_primary_satisfies_a_new_worker() {
     for version in VERSIONS {

@@ -403,7 +403,23 @@ fn receipt<'a>(rows: &'a [Value], id: u64, event: &str) -> Option<&'a Value> {
 fn check_journal(rows: &[Value], debits: &[Value], withheld: &[usize]) {
     // Every debit has exactly one allocation and matching admission in the same journal.
     let mut next = 2u64;
-    for row in rows {
+    let mut intent = None;
+    for (index, row) in rows.iter().enumerate() {
+        if row["event"] == "intent" {
+            let op = row["op"].as_u64().unwrap();
+            assert_eq!(op, u64::try_from(index).unwrap().checked_add(1).unwrap());
+            intent = Some(op);
+        }
+        if row["event"] == "allocate" {
+            let op = intent.unwrap();
+            assert_eq!(row["op"], op);
+            if let Some(parent) = row["parent"].as_u64() {
+                let root = receipt(&rows[..index], parent, "admit").unwrap();
+                assert_eq!(root["op"], op);
+            } else {
+                assert_eq!(rows[..index].last().unwrap()["event"], "intent");
+            }
+        }
         if row["event"] == "allocate" || row["event"] == "acceptance" {
             assert_eq!(row["id"], next);
             next = next.checked_add(1).unwrap();

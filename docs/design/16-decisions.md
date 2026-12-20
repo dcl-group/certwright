@@ -575,6 +575,12 @@ authenticated public binding and protected history over inherited pipes. Reap th
 starting the next one. This makes loss of an acknowledgment observable without relying on a final
 callback from the interrupted process.
 
+The supervisor commits each [operation ID](../../dev/certwright/examples/restart/session.rs) before
+use, even for local restoration. Deriving it from the next HTTP attempt would assign the same ID to
+a local call and a subsequent discovery. The extra write leaves a record of unused intents after
+interruption. It spends no exchange credit. A nonce child retains the signed operation's ID and
+names the actual parent attempt separately.
+
 Use one private temporary file per run, a fresh ephemeral key and
 [authenticated records](../../dev/certwright/examples/restart/service/vault.rs) bound to their
 ordinals. Sync a write before advancing the supervisor's boundary. A shorter file, an unresolved

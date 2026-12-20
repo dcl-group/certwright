@@ -204,6 +204,10 @@ struct Application {
 impl Application {
     fn append(&self, event: Value) -> AdapterResult<()> {
         let mut history = self.log.lock().map_err(|_| Failed)?;
+        self.commit(&mut history, event)
+    }
+
+    fn commit(&self, history: &mut Vec<Value>, event: Value) -> AdapterResult<()> {
         let stop = service::commit(&event)?;
         history.push(event);
         if stop {
@@ -216,7 +220,18 @@ impl Application {
         &'a self,
         client: &'a Host<'_, T, C>,
     ) -> Result<OperationContext<'a>> {
-        let next = self.next()?;
+        // The supervisor leases this append-only journal to one worker. Reserve an
+        // intent even for local restoration and operations refused before allocation.
+        // The seed owns operation 1. An interrupted append cannot expose a reusable ID.
+        let next = {
+            let mut rows = self.log.lock().map_err(|_| Failed)?;
+            let number = u64::try_from(rows.len())?.checked_add(1).ok_or(Failed)?;
+            self.commit(
+                &mut rows,
+                json!({"event":"intent","op":number,"at":self.at}),
+            )?;
+            number
+        };
         Ok(OperationContext {
             scope: client.scope(),
             operation: operation(next)?,
@@ -348,11 +363,14 @@ impl Application {
         if let Some(result) = self.local_decision(&saved)? {
             return Ok(result);
         }
-        let restored = client
-            .resume_account(&self.op(client)?, self, saved.account.reference())?
-            .value;
+        let local = client.resume_account(&self.op(client)?, self, saved.account.reference())?;
+        let discovery = self.op(client)?;
+        if local.evidence.operation == discovery.operation || !local.evidence.attempts.is_empty() {
+            return Err(Failed.into());
+        }
+        let restored = local.value;
         let directory = client
-            .directory(&self.op(client)?, client.scope().directory())
+            .directory(&discovery, client.scope().directory())
             .await?
             .value;
         let identity = AccountIdentity::new(&directory, self, self, b.account.claim());

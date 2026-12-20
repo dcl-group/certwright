@@ -413,10 +413,28 @@ impl Journal<'_> {
             return Err(PolicyDenied);
         }
         let op = sequence(req.operation().as_bytes())?;
-        let parent = match req.origin() {
-            AttemptOrigin::Initial if op == id => None,
-            AttemptOrigin::NonceFor(parent) if sequence(parent.as_bytes())? == op => Some(op),
-            _ => return Err(PolicyDenied),
+        let parent = {
+            let log = self.0.log.lock().map_err(|_| Failed)?;
+            let intent = log
+                .iter()
+                .rev()
+                .find(|row| row["event"] == "intent")
+                .ok_or(Failed)?;
+            if number(intent, "op")? != op {
+                return Err(PolicyDenied);
+            }
+            match req.origin() {
+                AttemptOrigin::Initial if log.last() == Some(intent) => None,
+                AttemptOrigin::NonceFor(parent) => {
+                    let parent = sequence(parent.as_bytes())?;
+                    let row = find(&log, parent, "allocate").ok_or(Failed)?;
+                    if number(row, "op")? != op || !row["parent"].is_null() {
+                        return Err(PolicyDenied);
+                    }
+                    Some(parent)
+                }
+                _ => return Err(PolicyDenied),
+            }
         };
         let row = req.allocated(attempt(id).map_err(|_| Failed)?);
         self.0
@@ -438,12 +456,18 @@ impl Journal<'_> {
         {
             let log = self.0.log.lock().map_err(|_| Failed)?;
             let allocation = find(&log, id, "allocate").ok_or(Failed)?;
-            if number(allocation, "op")? != op
-                || find(&log, id, "admit").is_some()
-                || (call == "nonce"
-                    && (find(&log, op, "admit").is_none() || find(&log, op, "dispatch").is_some()))
-            {
+            if number(allocation, "op")? != op || find(&log, id, "admit").is_some() {
                 return Err(Failed);
+            }
+            if call == "nonce" {
+                let parent = number(allocation, "parent")?;
+                let signed = find(&log, parent, "admit").ok_or(Failed)?;
+                if number(signed, "op")? != op
+                    || find(&log, parent, "dispatch").is_some()
+                    || find(&log, parent, "close").is_some()
+                {
+                    return Err(PolicyDenied);
+                }
             }
         }
         self.0.append(
