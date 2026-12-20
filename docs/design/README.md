@@ -9,13 +9,16 @@ exercises explicit registration, original-key lookup and refresh after a local r
 account eligibility with the [independent peer](../../dev/mock/README.md).
 [Order tests](../../dev/certwright/tests/orders.rs) exercise DNS-01, finalization, listing and
 ordinary primary download. The [isolated Pebble fixture](../../dev/scripts/pebble/README.md) checks
-issuance locally. Separate tests exercise
+local issuance, renewal, replacement and revocation. Separate tests exercise
 [ARI and replacement](../../dev/certwright/tests/orders/renewal.rs) and
 [issuing-account revocation](../../dev/certwright/tests/revocation.rs).
 [Ordinary alternate tests](../../dev/certwright/tests/orders/alternates.rs) exercise individual
-visits under a shared grant. MTC remains a design contract. Names and signatures may change before
-the consumer gates pass. Consult the [verification records](../verification/README.md) for tested
-scope.
+visits under a shared grant. The [restart example](../../dev/certwright/examples/restart/main.rs)
+keeps primary and alternate representations across worker exits. The
+[replacement recovery tests](../../dev/certwright/tests/replacement_recovery.rs) check which actions
+a new worker may take after an interrupted order. MTC remains a design contract. Names and
+signatures may change before API stabilization. Consult the
+[verification records](../verification/README.md) for tested scope.
 
 ## 1. Scope and ownership
 

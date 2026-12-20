@@ -5,9 +5,10 @@
 The Rust 2024 workspace uses resolver 3 and tests Rust 1.99.0 and stable. Both manifests have empty
 default features. The client implements `aws-lc-rs` independently of the bundled connector. Enable
 `https` for both that provider and an opt-in transport for
-[discovery](06-directory-accounts.md#61-discovery), account operations, orders, DNS-01 and ordinary
-primary download. TLS selects AWS-LC explicitly. The table includes planned operations and two
-future features, `mtc` and `tracing`.
+[discovery](06-directory-accounts.md#61-discovery), account operations, orders, DNS-01,
+[ordinary certificate paths](08-certificates.md),
+[renewal information, replacement and issuing-account revocation](09-renewal-revocation.md). TLS
+selects AWS-LC explicitly. The table includes two future features, `mtc` and `tracing`.
 
 | Selection   | Intended capability                                                                                                                                                                      |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -18,12 +19,16 @@ future features, `mtc` and `tracing`.
 | `tracing`   | Redacted events without a subscriber or global installation                                                                                                                              |
 | `https,mtc` | Bundled connector plus explicit opt-in to negotiation per order                                                                                                                          |
 
-The minimal consumer explicitly opts into memory-only state. It cannot safely reopen a lost key
-inventory or recover dispatches across exits. A durable consumer supplies both its observer and
-registry. Use the same [adapter contracts](02-public-api.md#24-adapter-shape) for the bundled and
-custom paths. No ambient proxy, credentials, platform roots, global crypto installation, external
-executables at runtime, database or DNS SDK. Keep parsing libraries private. Runtime and build
-dependencies are separate concerns.
+The [minimal example](../../dev/certwright/examples/minimal/main.rs) explicitly opts into
+memory-only state. It cannot safely reopen a lost key inventory or recover dispatches across exits.
+A durable consumer supplies both its observer and registry. The
+[restart example](../../dev/certwright/examples/restart/main.rs) uses the provider without the
+connector. A surviving supervisor runs separate workers. The
+[integration tests](../../dev/certwright/tests/restart.rs) use the same worker with bundled HTTPS
+and explicit roots. Both paths use the same [adapter contracts](02-public-api.md#24-adapter-shape).
+The library uses no ambient proxy, credentials, platform roots, global crypto installation, external
+executables, database or DNS SDK. Keep parsing libraries private. Runtime and build dependencies are
+separate concerns.
 
 ## 13.2 Candidates for the first implementation
 
