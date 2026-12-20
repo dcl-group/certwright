@@ -125,6 +125,7 @@ has a unique `certwright.fixture` label. The driver checks removal after normal 
 handled failures. A timed-out create can still finish inside the daemon. The driver waits up to 60
 additional seconds for that label and preserves the original timeout. It never repeats creation.
 Removal requires one full container ID. Multiple matches stop cleanup before any removal. If lookup,
-removal or final confirmation fails, the diagnostic identifies the step and the original label.
-Check that label before any manual cleanup. A daemon or machine failure can interrupt this process.
+removal or final confirmation fails, the diagnostic identifies the step and the original label. When
+several cleanups fail, the driver lists each unconfirmed fixture as it closes the peers and host.
+Check each label before any manual cleanup. A daemon or machine failure can interrupt this process.
 No test root, DNS record or key should be installed on the host.

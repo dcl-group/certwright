@@ -3,11 +3,14 @@
 import json
 import runpy
 import subprocess
+import tempfile
+import traceback
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-Engine = runpy.run_path(str(Path(__file__).with_name("run.py")))["Engine"]
+driver = runpy.run_path(str(Path(__file__).with_name("run.py")))
+Engine = driver["Engine"]
 CID = "a" * 64
 
 
@@ -85,9 +88,7 @@ class FixtureCleanup(unittest.TestCase):
 
     def test_unconfirmed_cleanup_is_bounded_and_reported(self):
         self.visible_at = 61
-        with self.assertRaisesRegex(RuntimeError, "cleanup remains unconfirmed"):
-            with self.engine.container("none", "fixture", start=False):
-                self.fail("Unconfirmed container reached the caller")
+        self.check_unconfirmed("lookup")
         self.assertEqual(self.now, 60)
         self.assertNotIn("rm", self.operations)
 
@@ -132,14 +133,14 @@ class FixtureCleanup(unittest.TestCase):
 
     def test_an_invalid_cleanup_id_cannot_be_removed(self):
         self.listed_id = CID[:12]
-        with self.assertRaisesRegex(ValueError, "Unknown cleanup ID"):
+        with self.assertRaisesRegex(driver["FixtureError"], "Unknown cleanup ID"):
             with self.engine.container("none", "fixture", start=False):
                 self.fail("Unconfirmed container reached the caller")
         self.assertNotIn("rm", self.operations)
 
     def test_multiple_matches_stop_before_removal(self):
         self.listed_id = CID + "\n" + "b" * 64
-        with self.assertRaisesRegex(ValueError, "Unknown cleanup ID"):
+        with self.assertRaisesRegex(driver["FixtureError"], "Unknown cleanup ID"):
             with self.engine.container("none", "fixture", start=False):
                 self.fail("Unconfirmed container reached the caller")
         self.assertNotIn("rm", self.operations)
@@ -164,6 +165,81 @@ class FixtureCleanup(unittest.TestCase):
                 raise RuntimeError("fixture interrupted")
         self.assertEqual(self.now, 0)
         self.assertEqual(self.operations, ["create", "inspect", "ps", "rm", "ps"])
+
+    def check_stack(self, stages):
+        # Fail the last create. Unwind the real peer stack and then its host.
+        ids = [str(n) * 64 for n in range(len(stages))]
+        labels = []
+        attempted = []
+        budget = 4
+
+        def call(verb, *args, **_):
+            if verb == "create":
+                labels.append(args[args.index("--label") + 1])
+                if len(labels) == len(stages):
+                    raise driver["DockerTimeout"]("Local Docker create timed out")
+                return ids[len(labels) - 1].encode()
+            if verb == "start":
+                return b""
+            if verb == "inspect":
+                (cid,) = args
+                network = "none" if cid == ids[0] else "container:" + ids[0]
+                state = {
+                    "Id": cid,
+                    "HostConfig": {"NetworkMode": network},
+                    "State": {"Running": True},
+                }
+                return json.dumps([state]).encode()
+            if verb == "ps":
+                index = labels.index(args[-1].removeprefix("label="))
+                cid = ids[index]
+                if cid == ids[-1] and self.now < budget:
+                    return b""
+                stage = "confirmation" if cid in attempted else "lookup"
+                result = b"" if cid in attempted else cid.encode()
+            else:
+                self.assertEqual(verb, "rm")
+                flag, cid = args
+                self.assertEqual(flag, "--force")
+                attempted.append(cid)
+                index = ids.index(cid)
+                stage = "removal"
+                result = b""
+            if stages[index] == stage:
+                raise OSError("private process output")
+            return result
+
+        with tempfile.TemporaryDirectory() as work:
+            with patch.object(self.engine, "call", side_effect=call):
+                with self.assertRaises(RuntimeError) as error:
+                    with self.engine.container("none", "host") as host:
+                        with driver["peers"](self.engine, host, Path(work)):
+                            self.fail("Unconfirmed peer reached the caller")
+        self.assertEqual(len(labels), len(stages))
+        self.assertEqual(len(set(labels)), len(stages))
+        self.assertEqual(self.now, budget)
+        expected = [cid for cid, stage in zip(ids, stages) if stage != "lookup"]
+        self.assertEqual(attempted, expected[::-1])
+        message = str(error.exception)
+        self.assertEqual(message.count("create timed out"), 1)
+        for label, stage in zip(labels, stages):
+            if stage is None:
+                self.assertNotIn(label, message)
+            else:
+                self.assertEqual(message.count(f"{label} during {stage}"), 1)
+        display = "".join(traceback.format_exception(error.exception))
+        self.assertNotIn("private process output", display)
+        for cid in ids:
+            self.assertNotIn(cid, display)
+
+    def test_host_lookup_retains_late_peer_removal_failure(self):
+        self.check_stack(["lookup", "removal"])
+
+    def test_host_lookup_retains_late_peer_confirmation_failure(self):
+        self.check_stack(["lookup", "confirmation"])
+
+    def test_clean_peers_preserve_other_cleanup_failures(self):
+        self.check_stack(["confirmation", None, "lookup", None, "removal"])
 
 
 if __name__ == "__main__":

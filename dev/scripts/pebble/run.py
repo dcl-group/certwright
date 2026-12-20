@@ -68,7 +68,11 @@ def pinned(value):
     return value
 
 
-class DockerTimeout(RuntimeError):
+class FixtureError(RuntimeError):
+    """Local fixture diagnostic without command arguments or process output."""
+
+
+class DockerTimeout(FixtureError):
     """The local CLI stopped waiting before the daemon returned a result."""
 
 
@@ -130,16 +134,16 @@ class Engine:
             )
         print(f"Client Linux/amd64 {actual}, Pebble v2.10.3 at {VERSION}", flush=True)
 
-    def cleanup(self, label, *, pending):
+    def cleanup(self, label, *, pending, earlier):
         prefix = "Local Docker create timed out and " if pending else "Local Docker "
-        problem = f"{prefix}cleanup remains unconfirmed for {label}"
+        problem = f"{earlier}{prefix}cleanup remains unconfirmed for {label}"
 
         def checked(stage, *args, **kwargs):
             # Keep the original label even if a later command also fails.
             try:
                 return self.call(*args, **kwargs)
             except (DockerTimeout, OSError, ValueError):
-                raise RuntimeError(f"{problem} during {stage}") from None
+                raise FixtureError(f"{problem} during {stage}") from None
 
         selector = ("ps", "--no-trunc", "-aq", "--filter", "label=" + label)
         if pending:
@@ -153,24 +157,25 @@ class Engine:
                 if (remaining := deadline - time.monotonic()) > 0:
                     time.sleep(min(2, remaining))
             else:
-                raise RuntimeError(f"{problem} during lookup")
+                raise FixtureError(f"{problem} during lookup") from None
         else:
             listing = checked("lookup", *selector)
         ids = listing.splitlines()
         if ids:
             # One create can identify at most one disposable container.
-            require(
-                len(ids) == 1 and re.fullmatch(rb"[a-f0-9]{64}", ids[0]),
-                f"Unknown cleanup ID. {problem} during lookup",
-            )
+            if len(ids) != 1 or not re.fullmatch(rb"[a-f0-9]{64}", ids[0]):
+                raise FixtureError(
+                    f"{problem} during lookup. Unknown cleanup ID"
+                ) from None
             checked("removal", "rm", "--force", ids[0].decode("ascii"))
         if checked("confirmation", *selector).strip():
-            raise RuntimeError(f"{problem} during confirmation")
+            raise FixtureError(f"{problem} during confirmation") from None
 
     @contextlib.contextmanager
     def container(self, network, *args, start=True):
         label = "certwright.fixture=" + uuid.uuid4().hex
         pending = False
+        earlier = ""
         try:
             try:
                 created = self.call(
@@ -192,9 +197,15 @@ class Engine:
                 and state["State"]["Running"] == start,
                 "Unexpected fixture state or network",
             )
-            yield cid
+            try:
+                yield cid
+            except FixtureError as error:
+                # Another peer may already have failed while unwinding this stack.
+                # Keep only our own diagnostics if this cleanup also fails.
+                earlier = f"{error}\n"
+                raise
         finally:
-            self.cleanup(label, pending=pending)
+            self.cleanup(label, pending=pending, earlier=earlier)
 
 
 def fixture_root(engine, stage):
