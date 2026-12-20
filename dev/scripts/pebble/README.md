@@ -123,7 +123,8 @@ and still requires a usable nonce. The fixture never caches HTTP responses.
 The driver prints aggregate counters and keeps generated keys out of Git. Each disposable container
 has a unique `certwright.fixture` label. The driver checks removal after normal completion and on
 handled failures. A timed-out create can still finish inside the daemon. The driver waits up to 60
-additional seconds for that label, removes a late container by its full ID and preserves the
-original timeout. It never repeats creation. If confirmation times out, check the exact label in the
-diagnostic before any manual cleanup. A daemon or machine failure can interrupt this process. No
-test root, DNS record or key should be installed on the host.
+additional seconds for that label and preserves the original timeout. It never repeats creation.
+Removal requires one full container ID. Multiple matches stop cleanup before any removal. If lookup,
+removal or final confirmation fails, the diagnostic identifies the step and the original label.
+Check that label before any manual cleanup. A daemon or machine failure can interrupt this process.
+No test root, DNS record or key should be installed on the host.

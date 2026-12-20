@@ -130,22 +130,42 @@ class Engine:
             )
         print(f"Client Linux/amd64 {actual}, Pebble v2.10.3 at {VERSION}", flush=True)
 
-    def wait_for_creation(self, selector, label):
-        # A timed-out create can become visible after several empty listings.
-        # Query only this operation's unique label. Never repeat the create.
-        deadline = time.monotonic() + 60
-        while (remaining := deadline - time.monotonic()) > 0:
+    def cleanup(self, label, *, pending):
+        prefix = "Local Docker create timed out and " if pending else "Local Docker "
+        problem = f"{prefix}cleanup remains unconfirmed for {label}"
+
+        def checked(stage, *args, **kwargs):
+            # Keep the original label even if a later command also fails.
             try:
-                listing = self.call(*selector, timeout=remaining)
-            except DockerTimeout:
-                break
-            if listing.strip():
-                return listing
-            if (remaining := deadline - time.monotonic()) > 0:
-                time.sleep(min(2, remaining))
-        raise RuntimeError(
-            f"Local Docker create timed out and cleanup remains unconfirmed for {label}"
-        )
+                return self.call(*args, **kwargs)
+            except (DockerTimeout, OSError, ValueError):
+                raise RuntimeError(f"{problem} during {stage}") from None
+
+        selector = ("ps", "--no-trunc", "-aq", "--filter", "label=" + label)
+        if pending:
+            # A timed-out create can become visible after several empty listings.
+            # Query only this operation's unique label. Never repeat the create.
+            deadline = time.monotonic() + 60
+            while (remaining := deadline - time.monotonic()) > 0:
+                listing = checked("lookup", *selector, timeout=remaining)
+                if listing.strip():
+                    break
+                if (remaining := deadline - time.monotonic()) > 0:
+                    time.sleep(min(2, remaining))
+            else:
+                raise RuntimeError(f"{problem} during lookup")
+        else:
+            listing = checked("lookup", *selector)
+        ids = listing.splitlines()
+        if ids:
+            # One create can identify at most one disposable container.
+            require(
+                len(ids) == 1 and re.fullmatch(rb"[a-f0-9]{64}", ids[0]),
+                f"Unknown cleanup ID. {problem} during lookup",
+            )
+            checked("removal", "rm", "--force", ids[0].decode("ascii"))
+        if checked("confirmation", *selector).strip():
+            raise RuntimeError(f"{problem} during confirmation")
 
     @contextlib.contextmanager
     def container(self, network, *args, start=True):
@@ -174,16 +194,7 @@ class Engine:
             )
             yield cid
         finally:
-            selector = ("ps", "--no-trunc", "-aq", "--filter", "label=" + label)
-            listing = (
-                self.wait_for_creation(selector, label)
-                if pending
-                else self.call(*selector)
-            )
-            for value in listing.decode().splitlines():
-                require(re.fullmatch(r"[a-f0-9]{64}", value), "Unknown cleanup ID")
-                self.call("rm", "--force", value)
-            require(not self.call(*selector).strip(), "Disposable container remains")
+            self.cleanup(label, pending=pending)
 
 
 def fixture_root(engine, stage):
