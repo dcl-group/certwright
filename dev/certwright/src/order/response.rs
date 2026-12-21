@@ -65,7 +65,9 @@ impl IssuanceEvidence {
 
     /// Token-free authorization facts on a checked read. Check [the signed
     /// action](crate::Plan::issuance) and the enclosing attempt before using them.
-    /// An inspection or superseded read cannot confer eligibility.
+    /// Retain the identity and restrictive expiry even if a pending member has no
+    /// unique DNS-01 choice. An inspection, refused or superseded read cannot grant
+    /// permission to answer a challenge.
     #[must_use]
     pub fn authorization(&self) -> Option<&crate::AuthorizationObservation> {
         self.authorization.as_deref()

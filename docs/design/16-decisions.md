@@ -665,6 +665,12 @@ would permanently disable a shared member even if the client could never have se
 Ignoring ambiguity would leave outstanding approvals usable. Suspend instead and require an
 independent active refresh. Preserve a proven terminal failure across all reads.
 
+An active read with no usable choice still identifies a member once name, URL and representation
+checks pass. Discarding that information could allow a later inspection to switch an apex to its
+wildcard or a later omission to remove an earlier deadline. Retain these facts before returning the
+selection error. Observers that previously examined only successful reads must also check the failed
+attempt. Only an independent, resolved active observation can extend the deadline.
+
 ## 16.28 Transport composition
 
 Generic functions already accept different clients. Applications that select an adapter from

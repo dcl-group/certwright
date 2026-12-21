@@ -227,21 +227,23 @@ impl ValidationBook {
         *journal = Some(Arc::clone(facts));
         row.name = Some(facts.name().clone());
         let inspection = reference.order().details().status() == &OrderStatus::Invalid;
+        // An unresolved observation may tighten a window but cannot extend it.
+        let suspended = facts.suspends_issuance();
         let expiry = facts
             .expires()
-            .map(|end| row.expiry.observe(live && !inspection, end));
+            .map(|end| row.expiry.observe(live && !inspection && !suspended, end));
         if let Some(end) = expiry {
             row.restrict(end);
         }
         if !live {
             // A superseded response can restrict other operations, but
             // cannot publish a handle or restore permission (design §7.2).
-            if facts.suspends_issuance() {
+            if suspended {
                 row.suspend();
             }
             return Err(FailureKind::BindingMismatch);
         }
-        if facts.suspends_issuance() {
+        if suspended {
             row.suspend();
         } else if !inspection && facts.status() == &AuthorizationStatus::Valid {
             row.state = State::Valid(expiry.ok_or(FailureKind::InvalidResponse)?);

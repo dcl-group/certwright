@@ -356,3 +356,5 @@
   contacted during address resolution.
 - Suspend shared issuance on an ambiguous DNS-01 observation until a fresh active read. Keep
   terminal authorizations and unambiguous failed challenges binding across reads.
+- Retain the checked identifier and any shorter expiry when a pending authorization has no unique
+  DNS-01 choice. The failed read still supplies no permission to answer a challenge.

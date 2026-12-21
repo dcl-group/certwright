@@ -64,14 +64,14 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   script starts with a fresh, explicitly confirmed synthetic account. Compare accepted fields with a
   separate Serde value tree, including exact URL spellings, the apex and wildcard set, status,
   challenge order and eligibility for local DNS-01 material. Compare the token-free facts retained
-  when routing denies a selected challenge. On an invalid order check the signed empty payload,
-  exact member after reordering, reported problem categories and absence of any DNS digest input.
-  Direct byte tests cover escaped duplicate names that the tree cannot distinguish. A generated
-  sequence varies the order status, profile and URL echoes, challenge status and position, wildcard
-  flag, expiry and literal token. Check original creation and later observation IDs, quarantine,
-  ready and certificate handles and the exact digest input for
-  [literal tokens](../../docs/vectors/tokens.json). Distinct sentinel digests distinguish the public
-  JWK from the SPKI. The script never publishes DNS or acknowledges a challenge.
+  when the choice is missing or ambiguous or routing denies a selected challenge. On an invalid
+  order check the signed empty payload, exact member after reordering, reported problem categories
+  and absence of any DNS digest input. Direct byte tests cover escaped duplicate names that the tree
+  cannot distinguish. A generated sequence varies the order status, profile and URL echoes,
+  challenge status and position, wildcard flag, expiry and literal token. Check original creation
+  and later observation IDs, quarantine, ready and certificate handles and the exact digest input
+  for [literal tokens](../../docs/vectors/tokens.json). Distinct sentinel digests distinguish the
+  public JWK from the SPKI. The script never publishes DNS or acknowledges a challenge.
 - [`replacement`](src/issuance/replacement.rs) supplies the input as a replacement order creation
   response and as each [v1 order record](src/issuance/replacement/records.rs). The caller supplies
   the synthetic issuer account, prior leaf, original attempt, Location and record versions

@@ -156,6 +156,12 @@ choices or a DNS-01 URL shared with a different challenge type are ambiguous. A 
 choice cannot trigger HTTP-01 or TLS-ALPN-01. Require HTTP 200 for successful order and
 authorization reads.
 
+For a complete, matching authorization, bind the name and wildcard bit to the member URL before
+reporting a choice error. Keep those token-free facts in the failed attempt. Suspend issuance and
+apply any shorter expiry. A missing or ambiguous choice cannot extend an existing deadline. A
+subsequent pending read without an expiry cannot erase it. Reject a different name at the same URL.
+Malformed representations and identity mismatches provide no checked authorization.
+
 ### Diagnosing an invalid order
 
 The order can become invalid between polls. Its embedded problem may be absent, refer to CAA or give

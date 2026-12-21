@@ -116,6 +116,14 @@ pub(super) fn inspect(
                 e.kind,
                 FailureKind::InvalidResponse | FailureKind::BindingMismatch
             ));
+            assert!(
+                e.evidence
+                    .decisive_attempt()
+                    .unwrap()
+                    .issuance
+                    .authorization()
+                    .is_none()
+            );
             e.kind
         })?
         .value;
@@ -147,16 +155,19 @@ pub(super) fn read(
                     | FailureKind::PolicyDenied
                     | FailureKind::BindingMismatch
             ));
-            if e.kind == FailureKind::PolicyDenied {
-                let post = e.evidence.decisive_attempt().unwrap();
-                let facts = post.issuance.authorization().unwrap();
+            let post = e.evidence.decisive_attempt().unwrap();
+            if let Some(facts) = post.issuance.authorization() {
                 assert_eq!(facts.observed_by(), id);
                 assert_eq!(facts.creation(), parent.reference().intent().creation());
                 assert!(facts.url().as_str().eq(AUTH));
                 let source: Value = from_slice(response.body).unwrap();
                 compare_facts(facts, &source);
                 assert_eq!(facts.status(), &certwright::AuthorizationStatus::Pending);
-                assert!(selected(&source).is_some());
+                match selected(&source) {
+                    Ok(Some(_)) => assert_eq!(e.kind, FailureKind::PolicyDenied),
+                    Err(kind) => assert_eq!(e.kind, kind),
+                    Ok(None) => panic!("a pending authorization requires a choice"),
+                }
             }
             s.check_digest(None);
             e.kind
@@ -245,24 +256,27 @@ fn compare_facts(facts: &AuthorizationObservation, source: &Value) {
     }
 }
 
-fn selected(source: &Value) -> Option<&Value> {
+fn selected(source: &Value) -> Result<Option<&Value>, FailureKind> {
     if source["status"] != "pending" {
-        return None;
+        return Ok(None);
     }
     let all = source["challenges"].as_array().unwrap();
-    assert_eq!(all.iter().filter(|c| c["type"] == "dns-01").count(), 1);
+    match all.iter().filter(|c| c["type"] == "dns-01").count() {
+        0 => return Err(FailureKind::Unsupported),
+        1 => {}
+        _ => return Err(FailureKind::InvalidResponse),
+    }
     let selected = all.iter().find(|c| c["type"] == "dns-01").unwrap();
-    assert_eq!(
-        all.iter().filter(|c| c["url"] == selected["url"]).count(),
-        1
-    );
-    Some(selected)
+    if all.iter().filter(|c| c["url"] == selected["url"]).count() != 1 {
+        return Err(FailureKind::InvalidResponse);
+    }
+    Ok(Some(selected))
 }
 
 fn compare<'a>(auth: &AuthorizationSnapshot, source: &'a Value) -> Option<&'a Value> {
     let facts = auth.observation();
     compare_facts(facts, source);
-    let expected = selected(source);
+    let expected = selected(source).unwrap();
     assert_eq!(auth.challenge().is_some(), expected.is_some());
     let choice = auth.challenge()?;
     assert_eq!(

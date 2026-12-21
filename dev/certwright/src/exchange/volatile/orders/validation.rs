@@ -195,7 +195,9 @@ impl Validation {
             row.terminal |= facts.stops_issuance();
             // Inspection can narrow a shared member's eligibility. Only an ordinary
             // refresh can publish a selection, lift a suspension or extend the window.
-            let current = row.read == Some(facts.observed_by())
+            let suspended = facts.suspends_issuance();
+            let current = !suspended
+                && row.read == Some(facts.observed_by())
                 && matches!(
                     settlement.plan().issuance(),
                     Some(Issuance::ReadAuthorization(_))
@@ -203,7 +205,7 @@ impl Validation {
             if let Some(end) = facts.expires() {
                 row.expiry.observe(current, end);
             }
-            if facts.suspends_issuance() {
+            if suspended {
                 row.suspend();
             } else if current {
                 row.valid = facts.status() == &AuthorizationStatus::Valid;

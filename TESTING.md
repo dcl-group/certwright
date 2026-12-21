@@ -249,6 +249,8 @@ cargo test --locked -p certwright --features https --test restart --test replace
   a missing choice, two DNS-01 choices and a challenge URL shared with another type. Check that a
   later active read can resolve ambiguity but cannot reverse a proven failure. Deliver a delayed
   inspection after a valid active read and check the restriction before and after settlement.
+  [Refuse selection](dev/certwright/tests/orders/dns/selection.rs) on the active path. Reject a
+  later wildcard change and verify the deadline for both siblings after an omitted expiry.
   [Replace the parent observation](dev/certwright/tests/order_concurrency/authorization.rs) before
   and after the debit, on both the nonce child and the signed inspection. Preserve any committed
   debit, withhold the stale request and confirm a fresh inspection still works.

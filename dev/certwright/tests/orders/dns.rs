@@ -426,7 +426,14 @@ fn an_unusable_or_out_of_scope_authorization_never_triggers_a_challenge() {
                 Certainty::NotApplicable,
             );
             assert_eq!((failed.kind, failed.stage), (kind, Stage::BodyComplete));
-            assert!(row.issuance.authorization().is_none());
+            if from == "LEAF.TEST" {
+                assert!(row.issuance.authorization().is_none());
+            } else {
+                let facts = row.issuance.authorization().unwrap();
+                assert_eq!(facts.status(), &AuthorizationStatus::Pending);
+                assert_eq!(facts.url(), member.url());
+                assert!(facts.expires().is_some() && !facts.name().is_wildcard());
+            }
         });
     }
 }
@@ -858,3 +865,5 @@ mod diagnostics;
 mod eligibility;
 #[path = "dns/inspection.rs"]
 mod inspection;
+#[path = "dns/selection.rs"]
+mod selection;

@@ -29,10 +29,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// # Errors
     ///
     /// Rejects stale or foreign parents, a different identifier, non-200 or malformed data,
-    /// and pending authorizations without a unique usable DNS-01 choice. If routing denies
-    /// a selected challenge, the attempt still carries its checked authorization. A terminal
-    /// failure blocks triggers for the entire order. Reconcile unknown or malformed
-    /// observations with an independent authorization read.
+    /// and pending authorizations without a unique usable DNS-01 choice. The attempt retains
+    /// the checked authorization even if selection fails or routing denies the challenge.
+    /// A terminal failure blocks triggers for the entire order. Reconcile ambiguous, unknown
+    /// or malformed observations with an independent authorization read.
     pub async fn read_authorization<S: Signer, G: Registry>(
         &self,
         op: &OperationContext<'_>,
@@ -136,17 +136,15 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         // Use the same evidence rule for active and diagnostic reads. Inspection
         // retains even an ambiguous list and never extracts a challenge token.
         let pending = (document.status == "pending").then(|| wire::dns_index(&document));
-        let choice = if matches!(plan.action, Issuance::ReadAuthorization(_))
-            && let Some(index) = pending.transpose()?
-        {
-            let token = document
-                .challenges
-                .get_mut(index)
-                .and_then(|c| c.token.take())
-                .ok_or(FailureKind::InvalidResponse)?;
-            Some((index, Arc::new(token)))
-        } else {
-            None
+        let choice = match (&plan.action, pending) {
+            (Issuance::ReadAuthorization(_), Some(index)) => Some(index.and_then(|at| {
+                document
+                    .challenges
+                    .get_mut(at)
+                    .and_then(|c| c.token.take())
+                    .ok_or(FailureKind::InvalidResponse)
+            })),
+            _ => None,
         };
         let observed = Arc::new(AuthorizationObservation {
             creation: intent.creation(),
@@ -163,38 +161,31 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 .map(ChallengeDetails::observed)
                 .collect(),
         });
-        let selected = choice
-            .map(|(at, token)| {
-                observed
-                    .challenges()
-                    .get(at)
-                    .cloned()
-                    .map(|details| (details, token))
-                    .ok_or(FailureKind::InvalidResponse)
-            })
-            .transpose()?;
+        // Compare and retain the member identity and deadline before reporting
+        // a selection or route error. Neither error can erase those facts.
         let (authorization_epoch, challenge_epoch) = self.validations.publish(
             plan.guard.as_ref().ok_or(FailureKind::BindingMismatch)?,
             reference,
             &observed,
             &mut reply.facts.authorization,
         )?;
-        // A direct route is a separate permission. Retain the checked
-        // authorization and enforce a terminal failure even on route denial.
-        if let Some((details, _)) = &selected {
+        let selected = if let Some(token) = choice.transpose()? {
+            let details = observed.pending_dns().ok_or(FailureKind::InvalidResponse)?;
             self.routing
                 .authorize(Purpose::ReadChallenge, details.url(), &self.limits)
                 .map_err(|_| FailureKind::PolicyDenied)?;
-        }
-        let selected = selected.map(|(details, token)| ChallengeRef {
-            parent: reference.clone(),
-            facts: Arc::clone(&observed),
-            observed_at: observed.observed_at(),
-            details,
-            token,
-            authorization_epoch,
-            challenge_epoch,
-        });
+            Some(ChallengeRef {
+                parent: reference.clone(),
+                facts: Arc::clone(&observed),
+                observed_at: observed.observed_at(),
+                details: details.clone(),
+                token: Arc::new(token),
+                authorization_epoch,
+                challenge_epoch,
+            })
+        } else {
+            None
+        };
         Ok(Decoded::confirmed(AuthorizationSnapshot {
             parent: reference.clone(),
             facts: observed,

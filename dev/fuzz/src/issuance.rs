@@ -1,7 +1,7 @@
 //! Scripted responses for the public issuance APIs. No input chooses a request destination.
 
 use certwright::{
-    AdapterResult, Certainty, Dispatched, DnsNames, Method, ObservationId, OrderInput,
+    AdapterResult, Certainty, Dispatched, DnsNames, FailureKind, Method, ObservationId, OrderInput,
     OrderSnapshot, Outcome, Purpose, Received, Stage,
 };
 use serde_json::{Value, from_slice, json};
@@ -207,13 +207,21 @@ impl<'a> Reply<'a> {
             );
             assert!(post.issuance.order().is_none() && post.issuance.primary().is_none());
             assert!(post.issuance.alternate().is_none());
-            // A well-formed authorization can still deny a direct challenge route.
-            // Design §7.2 requires the facts even on that policy refusal.
-            let denied = self.purpose == Purpose::ReadAuthorization
-                && outcome
-                    .as_ref()
-                    .is_err_and(|e| e.kind == certwright::FailureKind::PolicyDenied);
-            assert_eq!(post.issuance.authorization().is_some(), denied);
+            // Design §7.2. A checked member survives a selection or route refusal.
+            // The authorization comparison distinguishes ambiguity from malformed input.
+            let kind = outcome.as_ref().err().unwrap().kind;
+            let facts = post.issuance.authorization();
+            if self.purpose == Purpose::ReadAuthorization && delivered {
+                match kind {
+                    FailureKind::Unsupported | FailureKind::PolicyDenied => {
+                        assert!(facts.is_some());
+                    }
+                    FailureKind::InvalidResponse => {}
+                    _ => assert!(facts.is_none()),
+                }
+            } else {
+                assert!(facts.is_none());
+            }
         }
         id
     }
