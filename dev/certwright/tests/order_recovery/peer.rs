@@ -85,13 +85,8 @@ fn authorization(origin: &str, processing: bool) -> String {
 fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
     let origin = server.origin();
     let kid = format!("{origin}{ACCOUNT}");
-    let status = if run.pending_order() {
-        "pending"
-    } else if run.primary() {
-        "valid"
-    } else {
-        "ready"
-    };
+    let order_status = run.status();
+    let status = order_status.as_str();
     // RFC 8555 §§6.3, 7.1.2 and 7.4. Account contacts change independently of order
     // permissions. Neither the order read nor the account refresh may carry JSON.
     let (path, payload, body, slot) = match x.1 {
@@ -130,6 +125,15 @@ fn post(server: &MockServer, point: &[u8], run: Run, x: Exchange) -> Step {
             AUTHORIZATION,
             String::new(),
             authorization(&origin, false),
+            3,
+        ),
+        // RFC 8555 §§6.7, 7.1.4–6 and 8.4. The peer rejected the original validation.
+        Call::Inspect => (
+            AUTHORIZATION,
+            String::new(),
+            format!(
+                r#"{{"identifier":{{"type":"dns","value":"restart.test"}},"status":"invalid","challenges":[{{"type":"dns-01","url":"{origin}{CHALLENGE}","status":"invalid","token":"{TOKEN}","error":{{"type":"urn:ietf:params:acme:error:incorrectResponse"}}}}]}}"#
+            ),
             3,
         ),
         Call::Challenge => (

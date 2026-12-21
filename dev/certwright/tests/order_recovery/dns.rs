@@ -49,6 +49,72 @@ pub(super) fn check_authorization(
     check_details(store, challenge, processing);
 }
 
+fn check_failure<'a>(
+    store: &Inventory,
+    auth: &'a AuthorizationObservation,
+    x: Exchange,
+) -> &'a str {
+    assert_eq!(auth.creation(), CREATION.observation());
+    assert_eq!(auth.observed_by(), x.observation());
+    assert_eq!(auth.observed_at(), store.at);
+    assert_eq!(auth.url(), &store.bindings.target(peer::AUTHORIZATION));
+    assert!(store.bindings.names.contains(auth.name()) && !auth.name().is_wildcard());
+    assert_eq!(auth.status(), &AuthorizationStatus::Invalid);
+    let [challenge] = auth.challenges() else {
+        panic!("unexpected challenge list")
+    };
+    assert_eq!(challenge.url(), &store.bindings.target(peer::CHALLENGE));
+    assert!(challenge.challenge_type().eq("dns-01"));
+    assert_eq!(challenge.status(), &ChallengeStatus::Invalid);
+    let problem = challenge.error().unwrap();
+    assert_eq!(
+        problem.validation_kind(),
+        certwright::ValidationProblemKind::IncorrectResponse
+    );
+    problem.problem_type()
+}
+
+pub(super) fn settle_inspection(
+    store: &Inventory,
+    auth: &AuthorizationObservation,
+    x: Exchange,
+    fact: Fact,
+) {
+    let problem = check_failure(store, auth, x);
+    assert!(pipe::ask(
+        fact,
+        &[
+            auth.creation().journal().as_bytes(),
+            auth.creation().attempt().as_bytes(),
+            auth.url().as_str().as_bytes(),
+            auth.name().as_str().as_bytes(),
+            auth.status().as_str().as_bytes(),
+            problem.as_bytes(),
+        ]
+    ));
+}
+
+pub(super) async fn inspect(
+    store: &Inventory,
+    client: &Host<'_>,
+    account: &Active<'_>,
+    order: &OrderSnapshot,
+) {
+    let [member] = order.authorizations() else {
+        panic!("unexpected authorization list")
+    };
+    assert!(order.ready().is_none() && order.certificate().is_none());
+    let x = Exchange(store.worker, Call::Inspect);
+    let response = client
+        .inspect_authorization(&store.op(client, x), account, member)
+        .await
+        .unwrap();
+    assert_eq!(store.run, Run::Inspect);
+    let row = completed(&response.evidence, x, Certainty::NotApplicable);
+    assert_eq!(row.stage, Stage::Validated);
+    check_failure(store, &response.value, x);
+}
+
 async fn read_authorization(
     store: &Inventory,
     client: &Host<'_>,

@@ -8,7 +8,8 @@ use std::{
 };
 
 use certwright::{
-    Digest, KeyFingerprint, ObservationId, OrderReference, OrderStatus, PinId, ReleaseKind, Target,
+    Digest, DnsName, KeyFingerprint, ObservationId, OrderReference, OrderStatus, PinId,
+    ReleaseKind, Target,
 };
 use zeroize::Zeroizing;
 
@@ -67,6 +68,7 @@ pub(super) struct Ledger {
     pub latest: Option<OrderRow>,
     pub validation: Validation,
     pub collection: Option<Collection>,
+    pub failed_names: BTreeSet<(ObservationId, DnsName)>,
     approved: BTreeSet<Exchange>,
     reserved: BTreeMap<Exchange, Pin>,
     owner: Option<Owner>,
@@ -85,6 +87,7 @@ impl Ledger {
             latest: None,
             validation: Validation::default(),
             collection: None,
+            failed_names: BTreeSet::new(),
             approved: BTreeSet::new(),
             reserved: BTreeMap::new(),
             owner: None,
@@ -123,7 +126,11 @@ impl Ledger {
     pub fn approve_read(&mut self, x: Exchange) {
         assert!(matches!(
             x.1,
-            Call::Read | Call::Authorization | Call::Challenge | Call::RecheckAuthorization
+            Call::Read
+                | Call::Authorization
+                | Call::Challenge
+                | Call::RecheckAuthorization
+                | Call::Inspect
         ));
         assert!(self.approved_location().is_some() && self.settled(Exchange(x.0, Call::Refresh)));
         assert!(x.1 == Call::Read || self.current().is_some());
@@ -286,6 +293,17 @@ impl Ledger {
                     allowed && (x.1 != Call::Challenge || self.approved.contains(&x))
                 }
             }
+            Call::Inspect => {
+                let order = self.current().unwrap();
+                assert_eq!(order.status, OrderStatus::Invalid);
+                assert_eq!(order.source, Exchange(x.0, Call::Read).observation());
+                assert_eq!(&order.order, self.approved_location().unwrap().url());
+                channel.check_observation(order.source);
+                channel.check(&order.revision.to_be_bytes());
+                channel.check(order.order.as_str().as_bytes());
+                channel.check(order.authorization.as_str().as_bytes());
+                self.approved.contains(&x)
+            }
             Call::Download => {
                 let order = self.current().unwrap();
                 assert_eq!(order.status, OrderStatus::Valid);
@@ -421,6 +439,23 @@ impl Ledger {
         self.quarantine = Some(creation);
         self.facts.push(fact);
         // The supervisor can now cut the worker before acknowledging this commit.
+    }
+
+    // In this fixture, one creation and DNS name count once even across a lost commit reply.
+    pub fn inspect(&mut self, channel: &mut Channel, fact: Fact) {
+        channel.expect(fact);
+        let view = self.current().unwrap();
+        assert_eq!(view.status, OrderStatus::Invalid);
+        let creation = self.approved_location().unwrap().intent().creation();
+        let name = self.bindings.names.iter().next().unwrap();
+        channel.check_observation(creation);
+        channel.check(view.authorization.as_str().as_bytes());
+        channel.check(name.as_str().as_bytes());
+        channel.check(b"invalid");
+        // RFC 8555 §6.7. Only the exact checked challenge failure supplies a charge.
+        channel.check(b"urn:ietf:params:acme:error:incorrectResponse");
+        self.failed_names.insert((creation, name.clone()));
+        self.facts.push(fact);
     }
 
     pub fn save(&mut self, channel: &mut Channel, x: Exchange, status: OrderStatus) {

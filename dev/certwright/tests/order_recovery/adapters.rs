@@ -105,6 +105,7 @@ impl Inventory {
             Call::Acknowledge,
             Call::UnapprovedAck,
             Call::Download,
+            Call::Inspect,
         ]
         .into_iter()
         .map(|call| Exchange(worker, call))

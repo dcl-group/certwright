@@ -100,6 +100,11 @@ impl Journal<'_> {
                 b.check_order(reference.order(), source, self.0.at, &OrderStatus::Pending);
                 assert_eq!(reference.url(), plan.target());
             }
+            (Call::Inspect, Some(Issuance::InspectAuthorization(reference))) => {
+                let source = Exchange(x.0, Call::Read);
+                b.check_order(reference.order(), source, self.0.at, &OrderStatus::Invalid);
+                assert_eq!(reference.url(), plan.target());
+            }
             (Call::Challenge, Some(Issuance::ReadChallenge(reference))) => {
                 self.check_challenge(x, reference);
             }
@@ -187,6 +192,20 @@ impl Journal<'_> {
                         view.reference().url().as_str().as_bytes(),
                         view.details().finalize().as_str().as_bytes(),
                         csr.der(),
+                    ],
+                )
+            }
+            Some(Issuance::InspectAuthorization(reference)) => {
+                let view = reference.order();
+                let source = view.observed_by();
+                pipe::ask(
+                    fact,
+                    &[
+                        source.journal().as_bytes(),
+                        source.attempt().as_bytes(),
+                        &view.revision().to_be_bytes(),
+                        view.reference().url().as_str().as_bytes(),
+                        reference.url().as_str().as_bytes(),
                     ],
                 )
             }
@@ -495,7 +514,10 @@ impl Observer for Journal<'_> {
         }
         assert_eq!(
             row.issuance.authorization().is_some(),
-            matches!(x.1, Call::Authorization | Call::RecheckAuthorization)
+            matches!(
+                x.1,
+                Call::Authorization | Call::RecheckAuthorization | Call::Inspect
+            )
         );
         assert_eq!(row.issuance.challenge().is_some(), x.1 == Call::Challenge);
         if row.issuance.binding_conflict().is_some() {
@@ -513,7 +535,10 @@ impl Observer for Journal<'_> {
             settlement.failure(),
             settlement.finalize_retry(),
         );
-        if x.1 == Call::Download {
+        if x.1 == Call::Inspect {
+            assert_eq!(row.stage, Stage::Validated);
+            dns::settle_inspection(self.0, row.issuance.authorization().unwrap(), x, fact);
+        } else if x.1 == Call::Download {
             let primary = row.issuance.primary().unwrap();
             assert_eq!(row.stage, Stage::Validated);
             assert_eq!(primary.observed_by(), x.observation());

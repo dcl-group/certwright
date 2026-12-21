@@ -89,6 +89,9 @@ pub(super) fn start() -> Startup {
         Run::PrimaryDecoded,
         Run::PrimarySettled,
         Run::PrimaryResume,
+        Run::InspectionHead,
+        Run::InspectionSettled,
+        Run::Inspect,
     ]
     .into_iter()
     .chain(Run::UNSENT_RETRY_CUTS)

@@ -785,6 +785,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "a_miss_before_acceptance_cannot_authorize_another_registration: test",
             "an_unconfirmed_update_is_reconciled_by_one_explicit_authenticated_read: test",
             "an_accepted_dns01_trigger_survives_fresh_reads_and_new_propagation_evidence: test",
+            "inspection_after_worker_loss_preserves_each_debit_and_one_failed_name: test",
             "a_live_finalization_retries_bad_nonce_only_with_durable_acknowledgment: test",
             "worker_loss_after_bad_nonce_requires_cleanup_and_a_new_finalization_decision: test",
             "a_dispatched_bad_nonce_successor_keeps_its_own_fence_after_worker_loss: test",

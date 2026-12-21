@@ -75,6 +75,7 @@ enum Call {
     Retry,
     Approved,
     Download,
+    Inspect,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -124,7 +125,7 @@ impl Exchange {
             Call::Submit | Call::OtherLeaf | Call::Retry | Call::Approved => {
                 (Method::Post, Purpose::Finalize, peer::FINALIZE)
             }
-            Call::Authorization | Call::RecheckAuthorization => (
+            Call::Authorization | Call::RecheckAuthorization | Call::Inspect => (
                 Method::Post,
                 Purpose::ReadAuthorization,
                 peer::AUTHORIZATION,
@@ -202,6 +203,9 @@ enum Run {
     PrimaryDecoded,
     PrimarySettled,
     PrimaryResume,
+    InspectionHead,
+    InspectionSettled,
+    Inspect,
 }
 
 impl Run {
@@ -257,6 +261,11 @@ impl Run {
     fn status(self) -> OrderStatus {
         if self.pending_order() {
             OrderStatus::Pending
+        } else if matches!(
+            self,
+            Self::InspectionHead | Self::InspectionSettled | Self::Inspect
+        ) {
+            OrderStatus::Invalid
         } else if self.primary() {
             OrderStatus::Valid
         } else {
@@ -269,6 +278,7 @@ impl Run {
             Self::LocatedHead | Self::MissingHead => Some((Call::Create, Barrier::AfterHead)),
             Self::ReadLocationCut => Some((Call::Read, Barrier::AfterHead)),
             Self::PrimaryHead => Some((Call::Download, Barrier::AfterHead)),
+            Self::InspectionHead => Some((Call::Inspect, Barrier::AfterHead)),
             Self::Submit => Some((Call::Submit, Barrier::AfterEffect)),
             Self::RetryEffect => Some((Call::Retry, Barrier::AfterEffect)),
             Self::RetryHeadCut => Some((Call::Retry, Barrier::AfterHead)),
@@ -307,6 +317,7 @@ impl Run {
                     | Self::Conflict
                     | Self::PrimaryDecoded
                     | Self::PrimarySettled
+                    | Self::InspectionSettled
             )
     }
 }
@@ -686,5 +697,41 @@ fn an_accepted_dns01_trigger_survives_fresh_reads_and_new_propagation_evidence()
                 unsettled: &[Call::Acknowledge],
             });
         }
+    }
+}
+
+// Each worker restores the original creation and confirms its account before a new read.
+// The supervisor retains the HTTP costs and one failure for this creation and name.
+#[test]
+fn inspection_after_worker_loss_preserves_each_debit_and_one_failed_name() {
+    for version in VERSIONS {
+        let mut host = Supervisor::new(version);
+        host.run(Run::AcknowledgeHead);
+        host.assert_trigger(0);
+        host.run(Run::InspectionHead);
+        host.assert_inspections(0);
+        host.run(Run::InspectionSettled);
+        host.assert_inspections(1);
+        host.run(Run::Inspect);
+        host.assert_inspections(2);
+        host.finish(Expected {
+            workers: 4,
+            hard_stops: 3,
+            order_calls: &[
+                Call::Create,
+                Call::Authorization,
+                Call::Acknowledge,
+                Call::Read,
+                Call::Inspect,
+                Call::Read,
+                Call::Inspect,
+                Call::Read,
+                Call::Inspect,
+            ],
+            requests: 21,
+            effects: 2,
+            refused: 4,
+            unsettled: &[Call::Acknowledge, Call::Inspect],
+        });
     }
 }

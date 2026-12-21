@@ -511,7 +511,10 @@ pending read alone never supplies this authority.
   reconcile the exact settlement and deduplicate the failure under the caller's accounting policy.
   Keep the HTTP debit for each inspection. Neither a missing resource nor an order-level error
   establishes failure of every name. A superseded response can restrict other work without
-  establishing a current per-name result.
+  establishing a current per-name result. The
+  [worker test](../../dev/certwright/tests/order_recovery.rs) loses one header acknowledgment and
+  one settlement acknowledgment. A surviving supervisor counts one failure for the same creation and
+  name across the last two completed inspections.
 - **Acknowledgment.** Serialize on account and challenge URL across orders. Recheck both challenge
   and authorization. For any explicitly approved new attempt require both still pending and
   matching, plus a propagation check made after the last possible dispatch and before approval.

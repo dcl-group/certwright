@@ -171,6 +171,10 @@ impl Supervisor {
         }
         if run.pending_order() {
             self.validate(channel, run, worker);
+        } else if run.status() == OrderStatus::Invalid {
+            let inspect = here(Call::Inspect);
+            self.ledger.approve_read(inspect);
+            self.send(channel, run, inspect);
         }
         if matches!(run, Run::Reread | Run::Reapprove) {
             assert!(!self.ledger.allocate(channel, SUBMISSION));
@@ -272,7 +276,7 @@ impl Supervisor {
         // Older AfterHead cases still wait for the worker to enter the body adapter.
         let lose_reply = pause.is_some()
             && (matches!(head, Head::OrderConflict | Head::ParentConflict)
-                || run == Run::RetryHeadCut);
+                || matches!(run, Run::RetryHeadCut | Run::InspectionHead));
         if pause != Some((x.1, Barrier::AfterEffect)) {
             let status = match x {
                 CREATION => 201,
@@ -332,7 +336,12 @@ impl Supervisor {
         };
         let bytes = (!(x == CREATION && run == Run::Truncated)).then_some(event.body_bytes);
         let fact = Fact::Settle(x, effect, bytes, failure, FinalizeRetry::NoReservation);
-        if x.1 == Call::Download {
+        if x.1 == Call::Inspect {
+            self.ledger.inspect(channel, fact);
+            if run != Run::InspectionSettled {
+                channel.reply(true);
+            }
+        } else if x.1 == Call::Download {
             // Both cuts reach a complete, validated candidate. Only one acknowledges cost.
             channel.expect(fact);
             primary::check_digest(channel, &self.peer);
@@ -455,6 +464,24 @@ impl Supervisor {
         );
         assert!(validation.selected_by().is_none());
         self.assert_current(CREATION);
+    }
+
+    pub fn assert_inspections(&self, completed: usize) {
+        self.assert_current(Exchange(self.workers, Call::Read));
+        self.ledger.validation.assert_trigger(&self.ledger.bindings);
+        assert_eq!(self.ledger.failed_names.len(), usize::from(completed > 0));
+        let initial = Exchange(2, Call::Inspect);
+        assert_eq!(self.status(initial), Some(200));
+        assert!(!self.ledger.settled(initial));
+        assert_eq!(
+            self.count(|f| matches!(f, Fact::Settle(Exchange(_, Call::Inspect), ..))),
+            completed
+        );
+        assert_eq!(
+            self.count(|f| matches!(f, Fact::Debit(Exchange(_, Call::Inspect), _))),
+            completed.checked_add(1).unwrap()
+        );
+        assert_eq!(self.count(|f| matches!(f, Fact::Pin(_))), 0);
     }
 
     pub fn assert_trigger(&self, rounds: usize) {

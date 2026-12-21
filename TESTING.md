@@ -304,6 +304,10 @@ cargo test --locked -p certwright --features https --test restart --test replace
   acknowledgment for a conflicting Location or challenge parent. An older approval cannot restore
   the withdrawn reference. Check starts and hard stops for each schedule, including workers that run
   while another process waits for admission.
+- Start four [workers](dev/certwright/tests/order_recovery.rs) per TLS version on an order whose
+  trigger was accepted. Stop one after the trigger head, one after the diagnostic head and one after
+  committing the failure. Require 21 HTTP debits, two remote effects, three diagnostic reads and a
+  single failed name in the surviving supervisor. Leave both incomplete exchanges open.
 - For a definitive HTTP 400 badNonce during finalization, compare a live retry against the volatile
   stop. [Interrupt the worker](dev/certwright/tests/order_recovery/retry.rs) around rejection,
   settlement, release, closure, allocation, pinning and admission. Repeat the predecessor's release

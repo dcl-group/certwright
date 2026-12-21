@@ -348,6 +348,9 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
         | Run::Reapprove
         | Run::ReconcilePending
         | Run::ReconcileProcessing
+        | Run::InspectionHead
+        | Run::InspectionSettled
+        | Run::Inspect
         | Run::PrimaryHead
         | Run::PrimaryDecoded
         | Run::PrimarySettled
@@ -369,6 +372,8 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
                 }
             } else if run.pending_order() {
                 dns::reconcile(store, client, account, &reply.value).await;
+            } else if run.status() == OrderStatus::Invalid {
+                dns::inspect(store, client, account, &reply.value).await;
             } else if run.primary() {
                 primary::fetch(store, client, account, &reply.value).await;
             }
