@@ -60,6 +60,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// The observation contains no token or permission to answer a challenge. If another
     /// order shares the member, refresh it under that order before relying on its validity.
     /// A terminal failure still blocks further issuance using this authorization.
+    /// For a pending member, a missing or ambiguous DNS-01 choice suspends issuance until
+    /// an independent active refresh. Only a uniquely identified DNS-01 can establish
+    /// a terminal challenge failure while the authorization is pending.
     ///
     /// # Cancellation
     ///
@@ -130,16 +133,12 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Err(FailureKind::BindingMismatch);
         }
-        let choice = if document.status == "pending"
-            && matches!(plan.action, Issuance::ReadAuthorization(_))
+        // Use the same evidence rule for active and diagnostic reads. Inspection
+        // retains even an ambiguous list and never extracts a challenge token.
+        let pending = (document.status == "pending").then(|| wire::dns_index(&document));
+        let choice = if matches!(plan.action, Issuance::ReadAuthorization(_))
+            && let Some(index) = pending.transpose()?
         {
-            let selected = wire::select(&document)?;
-            let url = selected.url.clone();
-            let index = document
-                .challenges
-                .iter()
-                .position(|c| c.url == url)
-                .ok_or(FailureKind::InvalidResponse)?;
             let token = document
                 .challenges
                 .get_mut(index)
@@ -157,6 +156,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             name: document.name,
             status: AuthorizationStatus::observed(document.status),
             expires: document.expires,
+            pending_dns: pending.and_then(Result::ok),
             challenges: document
                 .challenges
                 .into_iter()

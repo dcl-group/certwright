@@ -211,11 +211,8 @@ impl Validation {
             }
             if current && !row.suspended && facts.status() == &AuthorizationStatus::Pending {
                 row.pending = facts
-                    .challenges()
-                    .iter()
-                    .find(|c| {
-                        c.challenge_type() == "dns-01" && c.status() != &ChallengeStatus::Invalid
-                    })
+                    .pending_dns()
+                    .filter(|c| c.status() != &ChallengeStatus::Invalid)
                     .map(|c| c.url().clone());
             }
         } else if let Some(

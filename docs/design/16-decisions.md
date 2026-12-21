@@ -658,6 +658,13 @@ and dispatch, and persist the attempt independently of any per-name decision. A 
 require a new active refresh before a different order can progress. Each explicit inspection and any
 nonce acquisition spend HTTP credit. Saved v1 records need no new fields.
 
+[RFC 8555 §7.1.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.6) describes a failed
+validation as a transition to an invalid authorization. While the member still says pending, use the
+same local DNS-01 uniqueness test for both kinds of read. Treating every failed entry as conclusive
+would permanently disable a shared member even if the client could never have selected that entry.
+Ignoring ambiguity would leave outstanding approvals usable. Suspend instead and require an
+independent active refresh. Preserve a proven terminal failure across all reads.
+
 ## 16.28 Transport composition
 
 Generic functions already accept different clients. Applications that select an adapter from

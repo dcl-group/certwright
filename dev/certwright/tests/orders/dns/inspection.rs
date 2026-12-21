@@ -360,11 +360,56 @@ fn an_interrupted_inspection_preserves_the_debit_without_reading_the_body() {
 // A diagnostic success cannot authorize submission on that order (design §7.2).
 #[test]
 fn inspecting_a_shared_valid_member_cannot_authorize_finalization() {
+    shared_member("valid", |p| ORDINARY.challenge_body(p, "valid"), false);
+}
+
+fn ambiguous(p: &Peer) -> String {
+    let first = ORDINARY.challenge_body(p, "processing");
+    let second = ORDINARY
+        .challenge_body(p, "invalid")
+        .replace("/dns/", "/other/");
+    format!("{first},{second}")
+}
+
+// RFC 8555 §§7.1.6 and 8.2, erratum 5732. A processing problem does not prove
+// failure. Neither does an invalid challenge that cannot be uniquely identified.
+#[test]
+fn a_fresh_active_read_can_resolve_an_ambiguous_inspection() {
+    shared_member(
+        "pending",
+        |p| ORDINARY.challenge_body(p, "processing"),
+        false,
+    );
+    shared_member("pending", ambiguous, false);
+    shared_member(
+        "pending",
+        |p| {
+            ORDINARY
+                .challenge_body(p, "invalid")
+                .replace(ORDINARY.challenge, "/unused")
+        },
+        false,
+    );
+}
+
+#[test]
+fn a_fresh_active_read_cannot_erase_a_proven_failure() {
+    shared_member("pending", |p| ORDINARY.challenge_body(p, "invalid"), true);
+    shared_member("invalid", ambiguous, true);
+}
+
+fn shared_member(status: &str, challenges: impl Fn(&Peer) -> String, terminal: bool) {
     const SUBMIT: &str = "/issue/next";
-    both(9, &[3, 5, 7, 9], |p, account| {
+    let (requests, effects, denial): (_, &[usize], _) = if terminal {
+        (8, &[3, 5, 7], FailureKind::BindingMismatch)
+    } else {
+        (9, &[3, 5, 7, 9], FailureKind::PolicyDenied)
+    };
+    both(requests, effects, |p, account| {
         let prior = p.profiled_order(account, "invalid");
-        let valid = ORDINARY.authorization_body(p, "valid", &ORDINARY.challenge_body(p, "valid"));
-        let facts = inspect(p, account, &prior, ORDINARY, &valid, ("BA", "BQ"));
+        let body = ORDINARY.authorization_body(p, status, &challenges(p));
+        let facts = inspect(p, account, &prior, ORDINARY, &body, ("BA", "BQ"));
+        assert_eq!(facts.status().as_str(), status);
         let next_order = |status| {
             p.order(status, "")
                 .replace(WILDCARD, "/authz/next")
@@ -384,10 +429,18 @@ fn inspecting_a_shared_valid_member_cannot_authorize_finalization() {
         let denied = p
             .run(p.client.finalize_csr(&p.op(), account, &ready, &der))
             .unwrap_err();
-        local(&denied, FailureKind::PolicyDenied, Certainty::Unsent);
+        local(&denied, denial, Certainty::Unsent);
         let live = ORDINARY.observe(p, account, &active, "valid", ("Bg", "Bw"));
         assert_ne!(live.observation().creation(), facts.creation());
         assert_eq!(live.observation().url(), facts.url());
+        assert_eq!(prior.status(), &OrderStatus::Invalid);
+        if terminal {
+            let denied = p
+                .run(p.client.finalize_csr(&p.op(), account, &ready, &der))
+                .unwrap_err();
+            local(&denied, denial, Certainty::Unsent);
+            return;
+        }
         let processing = next_order("processing");
         let reply = Reply::json(200, &processing);
         p.queue(p.kid(SUBMIT, "Bw", &payload(&der), &reply).effect());
@@ -395,7 +448,6 @@ fn inspecting_a_shared_valid_member_cannot_authorize_finalization() {
             .run(p.client.finalize_csr(&p.op(), account, &ready, &der))
             .unwrap();
         assert_eq!(accepted.value.status(), &OrderStatus::Processing);
-        assert_eq!(prior.status(), &OrderStatus::Invalid);
     });
 }
 

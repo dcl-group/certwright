@@ -60,10 +60,14 @@ pub(crate) fn challenge(bytes: &[u8], limits: &Limits) -> Result<Challenge, Fail
 
 /// Identify one DNS-01 observation, including a failed one. Never choose by status or
 /// substitute another challenge. A shared URL would also leave the response target ambiguous.
-pub(crate) fn select(authorization: &Authorization) -> Result<&Challenge, FailureKind> {
+pub(super) fn dns_index(authorization: &Authorization) -> Result<usize, FailureKind> {
     // RFC 8555 §§7.5.1 and 8.4. The single-choice policy is local (design §7.2).
-    let mut choices = authorization.challenges.iter().filter(|c| c.kind == DNS_01);
-    let selected = choices.next().ok_or(FailureKind::Unsupported)?;
+    let mut choices = authorization
+        .challenges
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.kind == DNS_01);
+    let (index, selected) = choices.next().ok_or(FailureKind::Unsupported)?;
     if choices.next().is_some()
         || authorization
             .challenges
@@ -72,7 +76,7 @@ pub(crate) fn select(authorization: &Authorization) -> Result<&Challenge, Failur
     {
         return Err(FailureKind::InvalidResponse);
     }
-    Ok(selected)
+    Ok(index)
 }
 
 fn text<'de, M: MapAccess<'de>>(map: &mut M) -> Result<String, M::Error> {

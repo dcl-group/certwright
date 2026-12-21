@@ -152,8 +152,9 @@ issuer's actual fields in the attempt even when the effective window is shorter.
 | unknown or missing status | Stop.                                                                                                               |
 
 For active pending authorizations without a DNS-01 choice return Unsupported. Multiple DNS-01
-choices are ambiguous. A missing or unusable choice cannot trigger HTTP-01 or TLS-ALPN-01. Require
-HTTP 200 for successful order and authorization reads.
+choices or a DNS-01 URL shared with a different challenge type are ambiguous. A missing or unusable
+choice cannot trigger HTTP-01 or TLS-ALPN-01. Require HTTP 200 for successful order and
+authorization reads.
 
 ### Diagnosing an invalid order
 
@@ -177,7 +178,14 @@ Return an `AuthorizationObservation` with the observed name, status, expiry and 
 Never select a challenge, require a challenge route, return a token or enable validation. Do not
 reopen an invalid order. As with other reads, invalidate old permissions on the same account and
 member. Keep terminal failures, shorter deadlines and suspensions across orders sharing that member.
-Only an independent active refresh can restore eligibility where permitted. See the
+
+Apply the same uniqueness rule to pending observations in the client and the journal. Keep the
+entire list for diagnosis. An invalid, uniquely identifiable DNS-01 challenge stops issuance even
+while the authorization is pending. A missing or ambiguous choice suspends issuance until a
+successful active refresh started after the observation. This includes late replies that arrive
+after another read has completed. An individual failure in an ambiguous list cannot establish which
+challenge failed for this client. A terminal authorization status still applies regardless of the
+list, and a later read cannot erase an established terminal failure. See the
 [integration decision](16-decisions.md#1627-diagnostic-authorization-reads).
 
 ## 7.3 Present, observe, acknowledge

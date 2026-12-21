@@ -87,7 +87,8 @@ order. The fixtures distinguish a failed wildcard from a valid sibling, a CAA re
 unavailable member. A diagnostic read cannot authorize a trigger or finalization. An independent
 read on another live order can establish eligibility for a shared valid member.
 [Overlapping reads](dev/certwright/tests/parallel_orders/authorization.rs) preserve a late terminal
-failure on that member. The application decides which proven failures count against its quota.
+failure on that member. A late ambiguous or missing DNS-01 choice suspends use until another active
+refresh. The application decides which proven failures count against its quota.
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.

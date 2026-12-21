@@ -354,3 +354,5 @@
   with `TlsCertificate` on both `AdapterError` and `FailureKind`.
 - Keep a resolver's own certificate failure in the transport category. No ACME peer has been
   contacted during address resolution.
+- Suspend shared issuance on an ambiguous DNS-01 observation until a fresh active read. Keep
+  terminal authorizations and unambiguous failed challenges binding across reads.

@@ -285,8 +285,10 @@ policy, even when you repeat the read.
 The observer sees `Issuance::InspectAuthorization` under `Purpose::ReadAuthorization`. Charge each
 exchange and check the same account, creation, current order revision and membership at admission
 and dispatch. The returned `AuthorizationObservation` contains no challenge token or approval.
-Refresh a shared member under a live order before using it again. A learned terminal failure
-continues to block that member.
+Refresh a shared member under a live order before using it again. A pending member with no DNS-01,
+several DNS-01 entries or a DNS-01 URL shared with another type requires a fresh read started after
+that observation. Keep those results unresolved. An invalid authorization or a single unambiguous
+failed DNS-01 on a pending authorization continues to block that member.
 
 ### Select an alternate chain
 

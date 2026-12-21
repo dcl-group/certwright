@@ -7,7 +7,7 @@ use zeroize::ZeroizeOnDrop;
 
 use crate::{FailureKind, Limits};
 
-use super::{authorization, challenge, select};
+use super::{authorization, challenge, dns_index};
 
 mod bounds;
 
@@ -147,7 +147,7 @@ fn valid_resources_require_their_own_time_even_when_no_dns_work_remains() {
     let valid = authorization(&bytes(&document), &limits()).unwrap();
     assert_eq!(valid.expires, Some(UNIX_EPOCH));
     assert!(valid.challenges.is_empty());
-    assert_eq!(select(&valid).err(), Some(FailureKind::Unsupported));
+    assert_eq!(dns_index(&valid).err(), Some(FailureKind::Unsupported));
 
     let mut entry = dns();
     entry["status"] = json!("valid");
@@ -206,7 +206,7 @@ fn retain_blocked_authorizations_and_nested_diagnostics_without_substitution() {
             document["status"] = json!(state);
             let observed = authorization(&bytes(&document), &limits()).unwrap();
             assert!(observed.status.eq(state));
-            let selected = select(&observed).unwrap();
+            let selected = &observed.challenges[dns_index(&observed).unwrap()];
             assert!(selected.status.eq(status));
             let problem = selected.error.as_ref().unwrap();
             assert!(
@@ -248,13 +248,16 @@ fn select_only_one_exact_dns_binding_even_across_states_and_other_types() {
     other["type"] = json!("DNS-01");
     other["url"] = json!("https://ca.example/unrelated");
     let unsupported = authorization(&bytes(&offered(&[other.clone()])), &limits()).unwrap();
-    assert_eq!(select(&unsupported).err(), Some(FailureKind::Unsupported));
+    assert_eq!(
+        dns_index(&unsupported).err(),
+        Some(FailureKind::Unsupported)
+    );
 
     let mut entry = dns();
     entry["status"] = json!("Future State ");
     let doc = offered(&[other.clone(), entry.clone()]);
     let observed = authorization(&bytes(&doc), &limits()).unwrap();
-    let selected = select(&observed).unwrap();
+    let selected = &observed.challenges[dns_index(&observed).unwrap()];
     assert!(selected.url.as_str().eq(URL));
     assert!(selected.status.eq("Future State "));
     assert!(observed.challenges[0].token.is_none());
@@ -267,7 +270,10 @@ fn select_only_one_exact_dns_binding_even_across_states_and_other_types() {
     for peer in [other, second, dns()] {
         let doc = offered(&[dns(), peer]);
         let observed = authorization(&bytes(&doc), &limits()).unwrap();
-        assert_eq!(select(&observed).err(), Some(FailureKind::InvalidResponse));
+        assert_eq!(
+            dns_index(&observed).err(),
+            Some(FailureKind::InvalidResponse)
+        );
     }
 }
 

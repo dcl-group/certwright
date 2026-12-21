@@ -244,7 +244,10 @@ cargo test --locked -p certwright --features https --test restart --test replace
 - [Inspect an invalid order](dev/certwright/tests/orders/dns/inspection.rs) using only current
   members under the issuing account. Compare the signed target and the observation in settlement.
   Distinguish a failed wildcard from its valid base, expiry and CAA. Repeat a read, lose a header
-  acknowledgment and withhold a member. No inspection can authorize another challenge or CSR.
+  acknowledgment and withhold a member. No inspection can authorize another challenge or CSR. Supply
+  a missing choice, two DNS-01 choices and a challenge URL shared with another type. Check that a
+  later active read can resolve ambiguity but cannot reverse a proven failure. Deliver a delayed
+  inspection after a valid active read and check the restriction before and after settlement.
   [Replace the parent observation](dev/certwright/tests/order_concurrency/authorization.rs) before
   and after the debit, on both the nonce child and the signed inspection. Preserve any committed
   debit, withhold the stale request and confirm a fresh inspection still works.

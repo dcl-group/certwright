@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::FailureKind;
 
-use super::{authorization, bytes, challenge, dns, limits, offered, reject_challenge, select};
+use super::{authorization, bytes, challenge, dns, dns_index, limits, offered, reject_challenge};
 
 #[test]
 fn literal_token_boundaries_are_independent_of_encoded_nonces() {
@@ -63,7 +63,7 @@ fn authorization_count_includes_inert_choices_before_and_after_dns() {
             assert_eq!(result.is_ok(), count <= cap);
             if let Ok(observation) = result {
                 assert_eq!(observation.challenges.len(), count);
-                assert!(select(&observation).is_ok());
+                assert!(dns_index(&observation).is_ok());
             }
         }
     }

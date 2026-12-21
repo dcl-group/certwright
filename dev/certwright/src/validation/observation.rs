@@ -140,11 +140,18 @@ pub struct AuthorizationObservation {
     pub(super) status: AuthorizationStatus,
     pub(super) expires: Option<SystemTime>,
     pub(super) challenges: Vec<ChallengeDetails>,
+    // Position of the only unambiguous DNS-01 on a pending authorization.
+    // Wire order is immutable. This index carries no permission or token.
+    pub(super) pending_dns: Option<usize>,
 }
 
 redacted!(AuthorizationObservation);
 
 impl AuthorizationObservation {
+    pub(crate) fn pending_dns(&self) -> Option<&ChallengeDetails> {
+        self.challenges.get(self.pending_dns?)
+    }
+
     // RFC 8555 §7.1.6 and design §7.2. An invalid selected challenge is terminal
     // even if the issuer has not yet updated the authorization's status.
     pub(crate) fn stops_issuance(&self) -> bool {
@@ -154,21 +161,19 @@ impl AuthorizationObservation {
                 | AuthorizationStatus::Expired
                 | AuthorizationStatus::Deactivated
                 | AuthorizationStatus::Revoked
-        ) || (self.status == AuthorizationStatus::Pending
-            && self.challenges.iter().any(|challenge| {
-                challenge.challenge_type() == "dns-01"
-                    && challenge.status() == &ChallengeStatus::Invalid
-            }))
+        ) || self
+            .pending_dns()
+            .is_some_and(|c| c.status() == &ChallengeStatus::Invalid)
     }
 
-    // Unknown resource states require a fresh authorization (design §§3.2 and 7.2).
+    // Unknown states and ambiguous or absent choices require a fresh authorization
+    // (design §§3.2 and 7.2). An unselected challenge cannot prove failure.
     pub(crate) fn suspends_issuance(&self) -> bool {
         matches!(self.status, AuthorizationStatus::Unknown(_))
             || (self.status == AuthorizationStatus::Pending
-                && self.challenges.iter().any(|challenge| {
-                    challenge.challenge_type() == "dns-01"
-                        && matches!(challenge.status(), ChallengeStatus::Unknown(_))
-                }))
+                && self
+                    .pending_dns()
+                    .is_none_or(|c| matches!(c.status(), ChallengeStatus::Unknown(_))))
     }
 
     /// Original order creation, distinct from the current authorization read.

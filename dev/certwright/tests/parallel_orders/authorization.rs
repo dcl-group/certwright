@@ -4,8 +4,8 @@
 use std::{pin::pin, time::SystemTime};
 
 use certwright::{
-    AttemptId, AuthorizationRef, AuthorizationSnapshot, Certainty, FailureKind, ObservationId,
-    OrderOrigin, OrderStatus, Outcome, Purpose, Stage,
+    AttemptId, AuthorizationRef, AuthorizationSnapshot, AuthorizationStatus, Certainty,
+    FailureKind, ObservationId, OrderOrigin, OrderStatus, Outcome, Purpose, Stage,
 };
 
 use super::{
@@ -339,7 +339,39 @@ fn a_terminal_private_member_leaves_the_other_submission_live() {
 // remains ready. A late diagnostic failure must still stop their shared member.
 #[test]
 fn a_delayed_inspection_restricts_a_shared_member_without_restoring_its_parent() {
-    both(11, &[3, 5, 7], |p, account, wrong| {
+    delayed_inspection(&AuthorizationStatus::Revoked, |_| Reply::Terminal.body());
+}
+
+// An earlier read can finish after a valid refresh. Missing or ambiguous DNS-01
+// evidence suspends the winner until a read started after that observation.
+#[test]
+fn a_delayed_ambiguous_inspection_requires_an_independent_refresh() {
+    for missing in [true, false] {
+        delayed_inspection(&AuthorizationStatus::Pending, |p| {
+            let challenges = if missing {
+                String::new()
+            } else {
+                format!(
+                    r#"{{"type":"dns-01","url":"{}","status":"invalid","token":"synthetic-pending-token_1"}},{{"type":"dns-01","url":"{}","status":"pending","token":"synthetic-pending-token_2"}}"#,
+                    p.url("/challenge/1"),
+                    p.url("/challenge/2")
+                )
+            };
+            format!(
+                r#"{{"identifier":{{"type":"dns","value":"leaf.test"}},"status":"pending","challenges":[{challenges}]}}"#
+            )
+        });
+    }
+}
+
+fn delayed_inspection(status: &AuthorizationStatus, body: impl Fn(&Peer) -> String) {
+    let terminal = status == &AuthorizationStatus::Revoked;
+    let (requests, effects, denial): (_, &[usize], _) = if terminal {
+        (11, &[3, 5, 7], FailureKind::BindingMismatch)
+    } else {
+        (14, &[3, 5, 7, 14], FailureKind::PolicyDenied)
+    };
+    both(requests, effects, |p, account, wrong| {
         let [first, second] = create_pair(p, account, &SECOND);
         p.enqueue(p.post(
             FIRST.order,
@@ -370,7 +402,7 @@ fn a_delayed_inspection_restricts_a_shared_member_without_restoring_its_parent()
         );
         assert!(denied.evidence.attempts.is_empty());
 
-        p.enqueue(p.post(SHARED, "Bg", "", &Reply::Terminal.body(), None, None));
+        p.enqueue(p.post(SHARED, "Bg", "", &body(p), None, None));
         let prior = p.op(1);
         let mut inspection = pin!(p.client.inspect_authorization(&prior, account, stopped));
         p.park(&p.gates.headers, inspection.as_mut());
@@ -381,7 +413,7 @@ fn a_delayed_inspection_restricts_a_shared_member_without_restoring_its_parent()
         Reply::Valid.check(live, &refreshed, true);
         let der = signed(&leaf(), SECOND.names);
         p.park(&p.gates.settlement, inspection.as_mut());
-        blocked(p, account, &second, &der, FailureKind::BindingMismatch);
+        blocked(p, account, &second, &der, denial);
         let late = p.run(&prior, inspection).unwrap_err();
         assert_eq!(
             (late.kind, late.stage, late.effect),
@@ -394,10 +426,28 @@ fn a_delayed_inspection_restricts_a_shared_member_without_restoring_its_parent()
         let row = late.evidence.decisive_attempt().unwrap();
         let facts = row.issuance.authorization().unwrap();
         assert_eq!(facts.creation(), first.reference().intent().creation());
-        assert_eq!(facts.status(), &certwright::AuthorizationStatus::Revoked);
+        assert_eq!(facts.status(), status);
         assert!(row.headers_recorded && row.settled);
         assert!(first.ready().is_none() && invalid.value.ready().is_none());
-        blocked(p, account, &second, &der, FailureKind::BindingMismatch);
+        blocked(p, account, &second, &der, denial);
         p.log().totals(11, 1, 0, 0);
+        if !terminal {
+            p.nonce("CA");
+            p.enqueue(p.post(SHARED, "CA", "", &Reply::Fresh.body(), Some("CQ"), None));
+            let op = p.op(2);
+            let fresh = p.run(&op, p.client.read_authorization(&op, account, live));
+            Reply::Fresh.check(live, &fresh, true);
+            p.enqueue(SECOND.submission(p, "CQ", &der, "processing", None));
+            let submit = p.op(1);
+            let ready = second.ready().unwrap();
+            let result = p
+                .run(
+                    &submit,
+                    p.client.finalize_csr(&submit, account, &ready, &der),
+                )
+                .unwrap();
+            SECOND.check(p, &result, OrderOrigin::Finalized, &OrderStatus::Processing);
+            p.log().totals(requests, 2, 0, 0);
+        }
     });
 }
