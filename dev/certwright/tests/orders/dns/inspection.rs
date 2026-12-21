@@ -451,11 +451,11 @@ fn shared_member(status: &str, challenges: impl Fn(&Peer) -> String, terminal: b
     });
 }
 
-// RFC 8555 §§7.1.4 and 7.5. A pending sibling without any DNS-01 choice is
-// still observable on an invalid order. Its challenge origin has no approved route.
+// RFC 8555 §§7.1.4 and 7.5. Inspection needs no approved challenge route,
+// even if an active read would have to check that exact DNS-01 target.
 #[test]
 fn inspection_never_selects_a_pending_challenge_or_follows_its_target() {
-    both(6, &[3, 5], |p, account| {
+    both(7, &[3, 5], |p, account| {
         let order = p.profiled_order(account, "invalid");
         let body = STAR.authorization_body(
             p,
@@ -469,6 +469,16 @@ fn inspection_never_selects_a_pending_challenge_or_follows_its_target() {
         };
         assert_eq!(challenge.status(), &ChallengeStatus::Pending);
         assert!(challenge.error().is_none());
-        assert_eq!(p.debits.get(), 6);
+        let dns = STAR
+            .challenge_body(p, "pending")
+            .replace(&p.url(STAR.challenge), "https://other.invalid/dns");
+        let body = STAR.authorization_body(p, "pending", &dns);
+        let observed = inspect(p, account, &order, STAR, &body, ("BQ", "Bg"));
+        let [challenge] = observed.challenges() else {
+            panic!("expected one DNS-01 challenge")
+        };
+        assert_eq!(challenge.challenge_type(), "dns-01");
+        assert_eq!(challenge.status(), &ChallengeStatus::Pending);
+        assert_eq!(p.debits.get(), 7);
     });
 }

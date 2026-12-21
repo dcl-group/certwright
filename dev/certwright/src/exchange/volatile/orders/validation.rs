@@ -193,10 +193,11 @@ impl Validation {
             && let Some(row) = self.observed.iter_mut().find(|row| &row.url == facts.url())
         {
             row.terminal |= facts.stops_issuance();
-            // Inspection can narrow a shared member's eligibility. Only an ordinary
-            // refresh can publish a selection, lift a suspension or extend the window.
+            // Inspection and a refused challenge route can only narrow eligibility.
+            // A checked body alone does not establish a successful active refresh.
             let suspended = facts.suspends_issuance();
             let current = !suspended
+                && attempt.stage == crate::Stage::Validated
                 && row.read == Some(facts.observed_by())
                 && matches!(
                     settlement.plan().issuance(),

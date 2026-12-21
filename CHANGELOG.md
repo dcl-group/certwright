@@ -358,3 +358,5 @@
   terminal authorizations and unambiguous failed challenges binding across reads.
 - Retain the checked identifier and any shorter expiry when a pending authorization has no unique
   DNS-01 choice. The failed read still supplies no permission to answer a challenge.
+- Preserve suspensions and earlier deadlines when an active authorization read fails its challenge
+  route check. Diagnosis of an invalid order still needs no challenge route.

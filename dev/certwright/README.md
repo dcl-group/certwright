@@ -242,9 +242,10 @@ signature. Recheck the remaining grant and all outstanding reservations atomical
    before acting on an unexpected early processing or valid status. If the order arrives `Ready`, go
    to step 4. The issuer may already have the required authorizations.
 2. On `Pending`, call `read_authorization` for the listed references. Reuse an unexpired valid
-   authorization. When a DNS-01 choice is missing or ambiguous, the operation fails. Keep any
-   checked member in the attempt's `issuance.authorization()`, including its name and deadline. Wait
-   for an independent read before continuing. For a pending selection call
+   authorization. When a DNS-01 choice is missing, ambiguous or denied by routing policy, the
+   operation fails. Keep the checked name and any shorter deadline in the attempt's
+   `issuance.authorization()`. Only a current, resolved active read at `Stage::Validated` can lift
+   an earlier suspension or establish a later explicit deadline. For a pending selection call
    `client.dns01(&op, key, &order, &auth)` with the public account key from `Signer::public`. This
    local calculation returns an observed `Dns01Material`. Publish its TXT value and verify
    propagation independently.

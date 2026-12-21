@@ -31,6 +31,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// Rejects stale or foreign parents, a different identifier, non-200 or malformed data,
     /// and pending authorizations without a unique usable DNS-01 choice. The attempt retains
     /// the checked authorization even if selection fails or routing denies the challenge.
+    /// Neither refusal can lift a suspension or extend a known deadline.
     /// A terminal failure blocks triggers for the entire order. Reconcile ambiguous, unknown
     /// or malformed observations with an independent authorization read.
     pub async fn read_authorization<S: Signer, G: Registry>(
@@ -138,14 +139,18 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let pending = (document.status == "pending").then(|| wire::dns_index(&document));
         let choice = match (&plan.action, pending) {
             (Issuance::ReadAuthorization(_), Some(index)) => Some(index.and_then(|at| {
-                document
+                let challenge = document
                     .challenges
                     .get_mut(at)
-                    .and_then(|c| c.token.take())
-                    .ok_or(FailureKind::InvalidResponse)
+                    .ok_or(FailureKind::InvalidResponse)?;
+                self.routing
+                    .authorize(Purpose::ReadChallenge, &challenge.url, &self.limits)
+                    .map_err(|_| FailureKind::PolicyDenied)?;
+                challenge.token.take().ok_or(FailureKind::InvalidResponse)
             })),
             _ => None,
-        };
+        }
+        .transpose();
         let observed = Arc::new(AuthorizationObservation {
             creation: intent.creation(),
             url: reference.url().clone(),
@@ -167,13 +172,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             plan.guard.as_ref().ok_or(FailureKind::BindingMismatch)?,
             reference,
             &observed,
+            choice.is_ok(),
             &mut reply.facts.authorization,
         )?;
-        let selected = if let Some(token) = choice.transpose()? {
+        let selected = if let Some(token) = choice? {
             let details = observed.pending_dns().ok_or(FailureKind::InvalidResponse)?;
-            self.routing
-                .authorize(Purpose::ReadChallenge, details.url(), &self.limits)
-                .map_err(|_| FailureKind::PolicyDenied)?;
             Some(ChallengeRef {
                 parent: reference.clone(),
                 facts: Arc::clone(&observed),

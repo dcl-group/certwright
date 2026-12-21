@@ -90,7 +90,9 @@ read on another live order can establish eligibility for a shared valid member.
 failure on that member. A late ambiguous or missing DNS-01 choice suspends use until another active
 refresh. The application decides which proven failures count against its quota.
 [Selection checks](dev/certwright/tests/orders/dns/selection.rs) bind a member's name and retain the
-earlier deadline even when the initial active read cannot select a challenge.
+earlier deadline even when the initial active read cannot select a challenge. A denied challenge
+route cannot lift a suspension. [Sibling checks](dev/certwright/tests/orders/dns/eligibility.rs)
+verify the tighter deadline at admission and dispatch for a separately eligible sibling.
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.

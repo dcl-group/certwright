@@ -68,8 +68,10 @@ clear another attempt's ownership.
 
 At settlement, check for [authorization evidence](07-orders-dns01.md#72-state-transitions) even on a
 failed read. A missing or ambiguous DNS-01 choice can leave a checked name, wildcard bit and expiry.
-Retain the identity and any shorter deadline across restart. Keep the suspension until a new active
-read resolves it. Never manufacture a live selection from the attempt.
+Retain the identity and any shorter deadline across restart. This includes a denied challenge route.
+Require a current `Issuance::ReadAuthorization` at `Stage::Validated` with a resolved status before
+lifting a suspension or accepting a later explicit expiry. A complete body alone cannot establish
+that the route check passed. Never manufacture a live selection from the attempt.
 
 | Last fact                                                       | Next permitted transition                                                                                                                                                  |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

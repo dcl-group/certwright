@@ -193,6 +193,62 @@ fn a_denied_challenge_route_still_preserves_a_terminal_sibling() {
     });
 }
 
+// A local route refusal alone establishes no ambiguity or terminal failure.
+// An earlier sibling deadline still retracts the previous approval (design §7.2).
+#[test]
+fn a_denied_pending_route_tightens_the_window_for_an_independent_sibling() {
+    const END: u64 = NOW + 10;
+    both(9, &[3, 5, 9], |p, account| {
+        let order = p.profiled_order(account, "pending");
+        let wildcard = STAR.observe(p, account, &order, "pending", ("BA", "BQ"));
+        let original = STAR.material(p, &order, &wildcard);
+        let txt = original.value().to_owned();
+        let approval = original.approve(OWNER, &txt).unwrap();
+        let denied = ORDINARY
+            .challenge_body(p, "pending")
+            .replace(&p.url(ORDINARY.challenge), "https://other.invalid/dns");
+        let body = ORDINARY
+            .authorization_body(p, "pending", &denied)
+            .replace("2030-01-03T00:00:00Z", "2030-01-01T00:00:10Z");
+        p.queue(p.kid(APEX, "BQ", "", &Reply::json(200, &body)));
+        let member = ORDINARY.member(p, &order);
+        let refusal = p
+            .run(p.client.read_authorization(&p.op(), account, member))
+            .unwrap_err();
+        assert_eq!(refusal.kind, FailureKind::PolicyDenied);
+        let before = (p.signatures(), p.debits.get());
+        let stopped = p
+            .run(p.client.acknowledge(&p.op(), account, approval))
+            .unwrap_err();
+        local(&stopped, FailureKind::BindingMismatch, Certainty::Unsent);
+        assert_eq!(before, (p.signatures(), p.debits.get()));
+
+        p.utc.store(END - 1, Relaxed);
+        let fresh = STAR
+            .material(p, &order, &wildcard)
+            .approve(OWNER, &txt)
+            .unwrap();
+        p.expect_sibling_expiry(UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap());
+        p.nonce("Bg");
+        let body = STAR.challenge_body(p, "valid");
+        p.queue(
+            p.kid(STAR.challenge, "Bg", "{}", &STAR.response(&body, "Bw"))
+                .effect(),
+        );
+        let accepted = p
+            .run(p.client.acknowledge(&p.op(), account, fresh))
+            .unwrap();
+        cold(&accepted.evidence);
+        post(
+            &accepted.evidence,
+            Purpose::Acknowledge,
+            200,
+            Certainty::Confirmed,
+        );
+        assert_eq!(accepted.value.status(), &ChallengeStatus::Valid);
+    });
+}
+
 // RFC 8555 §§7.1.4–6 and local policy in §§3.2 and 7.2. A temporary stop
 // differs from terminal failure. Recovery cannot reactivate the old approval.
 #[test]

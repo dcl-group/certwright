@@ -671,6 +671,13 @@ wildcard or a later omission to remove an earlier deadline. Retain these facts b
 selection error. Observers that previously examined only successful reads must also check the failed
 attempt. Only an independent, resolved active observation can extend the deadline.
 
+A unique DNS-01 challenge can still fail local routing policy. Treating that read as successful
+would lift an earlier suspension despite returning an error. Applying the same routing test to
+inspection would hide evidence that requires no challenge request. Check the route only on active
+selection and require the validated stage for a positive journal transition. Keep prior restrictions
+and apply any shorter bound. Unaffected siblings can proceed within their existing permissions. A
+previously suspended worker needs another active read. The stored v1 format stays unchanged.
+
 ## 16.28 Transport composition
 
 Generic functions already accept different clients. Applications that select an adapter from

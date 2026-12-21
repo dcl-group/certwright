@@ -210,6 +210,7 @@ impl ValidationBook {
         guard: &Guard,
         reference: &AuthorizationRef,
         facts: &Arc<AuthorizationObservation>,
+        selection_ok: bool,
         journal: &mut Option<Arc<AuthorizationObservation>>,
     ) -> Result<(Weak<()>, Weak<()>), FailureKind> {
         let mut rows = self.entries()?;
@@ -226,12 +227,15 @@ impl ValidationBook {
         // Keep matching adverse observations even if another read overtook this one.
         *journal = Some(Arc::clone(facts));
         row.name = Some(facts.name().clone());
-        let inspection = reference.order().details().status() == &OrderStatus::Invalid;
-        // An unresolved observation may tighten a window but cannot extend it.
+        // A refused selection or route can restrict an existing window. Only
+        // a resolved active read may replace it or clear a previous suspension.
         let suspended = facts.suspends_issuance();
+        let refresh = selection_ok
+            && !suspended
+            && reference.order().details().status() != &OrderStatus::Invalid;
         let expiry = facts
             .expires()
-            .map(|end| row.expiry.observe(live && !inspection && !suspended, end));
+            .map(|end| row.expiry.observe(live && refresh, end));
         if let Some(end) = expiry {
             row.restrict(end);
         }
@@ -245,12 +249,12 @@ impl ValidationBook {
         }
         if suspended {
             row.suspend();
-        } else if !inspection && facts.status() == &AuthorizationStatus::Valid {
+        } else if refresh && facts.status() == &AuthorizationStatus::Valid {
             row.state = State::Valid(expiry.ok_or(FailureKind::InvalidResponse)?);
-        } else if !inspection {
+        } else if refresh {
             row.state = State::Ineligible;
         }
-        if inspection || row.eligible.is_none() {
+        if !refresh || row.eligible.is_none() {
             // Only a regular refresh on a live order may supply new permissions.
             return Ok((Weak::new(), Weak::new()));
         }

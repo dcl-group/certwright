@@ -250,7 +250,9 @@ cargo test --locked -p certwright --features https --test restart --test replace
   later active read can resolve ambiguity but cannot reverse a proven failure. Deliver a delayed
   inspection after a valid active read and check the restriction before and after settlement.
   [Refuse selection](dev/certwright/tests/orders/dns/selection.rs) on the active path. Reject a
-  later wildcard change and verify the deadline for both siblings after an omitted expiry.
+  later wildcard change and verify the deadline for both siblings after an omitted expiry. Deny the
+  challenge route with no expiry and with a later one. Keep the previous suspension and deadline.
+  Check an independently eligible sibling against a shorter deadline on the denied read.
   [Replace the parent observation](dev/certwright/tests/order_concurrency/authorization.rs) before
   and after the debit, on both the nonce child and the signed inspection. Preserve any committed
   debit, withhold the stale request and confirm a fresh inspection still works.

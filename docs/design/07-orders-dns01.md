@@ -162,6 +162,12 @@ apply any shorter expiry. A missing or ambiguous choice cannot extend an existin
 subsequent pending read without an expiry cannot erase it. Reject a different name at the same URL.
 Malformed representations and identity mismatches provide no checked authorization.
 
+On an active read, check the selected challenge route before lifting any suspension or extending the
+window. A refusal at `Stage::BodyComplete` preserves those restrictions even when the response names
+a unique DNS-01 challenge and a later expiry. Retain the identity, terminal failures and tighter
+bounds. Route denial alone says nothing about a sibling's status. An independently eligible sibling
+can still proceed within the shorter window after a new propagation decision.
+
 ### Diagnosing an invalid order
 
 The order can become invalid between polls. Its embedded problem may be absent, refer to CAA or give

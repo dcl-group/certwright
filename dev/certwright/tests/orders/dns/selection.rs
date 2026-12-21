@@ -6,10 +6,11 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use certwright::{AuthorizationStatus, Certainty, FailureKind, Purpose, Stage};
+use certwright::{AuthorizationRef, AuthorizationStatus, Certainty, FailureKind, Purpose, Stage};
 
 use super::{
-    APEX, Choice, ECHO, FINALIZE, ORDER, ORDINARY, OWNER, Peer, Reply, STAR, both, local, post,
+    APEX, Bound, Choice, ECHO, FINALIZE, ORDER, ORDINARY, OWNER, Peer, Reply, STAR, both, local,
+    post,
 };
 use crate::{CREATE, NEW_ORDER, peer::NOW};
 
@@ -18,9 +19,10 @@ enum Offer {
     Missing,
     Multiple,
     SharedUrl,
+    Denied,
 }
 
-const OFFERS: [Offer; 3] = [Offer::Missing, Offer::Multiple, Offer::SharedUrl];
+const UNRESOLVED: [Offer; 3] = [Offer::Missing, Offer::Multiple, Offer::SharedUrl];
 
 impl Offer {
     fn body(self, p: &Peer, member: Choice) -> String {
@@ -35,6 +37,7 @@ impl Offer {
                 format!("{dns},{failed}")
             }
             Self::SharedUrl => format!("{other},{dns}"),
+            Self::Denied => dns.replace(&p.url(member.challenge), "https://other.invalid/dns"),
         };
         member.authorization_body(p, "pending", &choices)
     }
@@ -43,6 +46,7 @@ impl Offer {
         match self {
             Self::Missing => FailureKind::Unsupported,
             Self::Multiple | Self::SharedUrl => FailureKind::InvalidResponse,
+            Self::Denied => FailureKind::PolicyDenied,
         }
     }
 }
@@ -50,7 +54,7 @@ impl Offer {
 #[test]
 fn an_unusable_choice_still_binds_the_member_before_diagnosis() {
     for choice in [STAR, ORDINARY] {
-        for offer in OFFERS {
+        for offer in UNRESOLVED.into_iter().chain([Offer::Denied]) {
             both(9, &[3, 5], |p, account| {
                 let order = p.profiled_order(account, "pending");
                 let member = choice.member(p, &order);
@@ -119,15 +123,48 @@ fn an_unusable_choice_still_binds_the_member_before_diagnosis() {
 #[test]
 fn an_unusable_choice_preserves_the_shared_deadline_after_a_refresh_without_expiry() {
     for inspection in [false, true] {
-        for offer in OFFERS {
-            shared_deadline(inspection, offer);
+        for offer in UNRESOLVED {
+            shared_deadline(inspection, offer, false);
         }
     }
 }
 
-fn shared_deadline(inspection: bool, offer: Offer) {
+// A usable challenge type with an unapproved target does not resolve a
+// suspension, including one learned on a different, now invalid order.
+#[test]
+fn a_denied_challenge_route_cannot_lift_a_suspension_or_extend_its_deadline() {
+    for inspection in [false, true] {
+        for offer in UNRESOLVED {
+            shared_deadline(inspection, offer, true);
+        }
+    }
+}
+
+fn denied_refresh(
+    p: &Peer,
+    account: &Bound<'_>,
+    member: &AuthorizationRef,
+    nonce: &'static str,
+    body: &str,
+) -> Option<std::time::SystemTime> {
+    p.nonce(nonce);
+    p.queue(p.kid(APEX, nonce, "", &Reply::json(200, body)));
+    let refused = p
+        .run(p.client.read_authorization(&p.op(), account, member))
+        .unwrap_err();
+    assert_eq!(
+        (refused.kind, refused.stage),
+        (FailureKind::PolicyDenied, Stage::BodyComplete)
+    );
+    let row = refused.evidence.decisive_attempt().unwrap();
+    let facts = row.issuance.authorization().unwrap();
+    assert!(row.settled && row.issuance.challenge().is_none());
+    facts.expires()
+}
+
+fn shared_deadline(inspection: bool, offer: Offer, denied: bool) {
     const END: u64 = NOW + 10;
-    both(10, &[3, 5, 6], |p, account| {
+    both(if denied { 14 } else { 10 }, &[3, 5, 6], |p, account| {
         let prior = p.profiled_order(account, "invalid");
         let pending = p.order("pending", "").replace(FINALIZE, "/submit/other");
         let next = Reply::json(201, &pending)
@@ -163,15 +200,28 @@ fn shared_deadline(inspection: bool, offer: Offer) {
             stale.approve(OWNER, &txt).unwrap_err(),
             FailureKind::BindingMismatch
         );
-        let blocked = p
-            .client
-            .dns01(&p.op(), p.account_key(), &live, &wildcard)
-            .unwrap_err();
-        local(
-            &blocked,
-            FailureKind::BindingMismatch,
-            Certainty::NotApplicable,
-        );
+        let check_suspension = || {
+            let blocked = p
+                .client
+                .dns01(&p.op(), p.account_key(), &live, &wildcard)
+                .unwrap_err();
+            local(
+                &blocked,
+                FailureKind::BindingMismatch,
+                Certainty::NotApplicable,
+            );
+        };
+        check_suspension();
+        if denied {
+            let body = Offer::Denied.body(p, ORDINARY);
+            let omitted = body.replace(r#""expires":"2030-01-03T00:00:00Z","#, "");
+            assert!(denied_refresh(p, account, member, "CQ", &omitted).is_none());
+            check_suspension();
+            let later = denied_refresh(p, account, member, "Cg", &body).unwrap();
+            let cutoff = UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap();
+            assert!(later > cutoff);
+            check_suspension();
+        }
 
         p.nonce("Bw");
         let later = ORDINARY
@@ -216,7 +266,7 @@ fn shared_deadline(inspection: bool, offer: Offer) {
 #[test]
 fn an_unresolved_choice_cannot_extend_a_previously_known_deadline() {
     const END: u64 = NOW + 10;
-    for offer in OFFERS {
+    for offer in UNRESOLVED.into_iter().chain([Offer::Denied]) {
         both(10, &[3, 5], |p, account| {
             let order = p.profiled_order(account, "pending");
             let member = ORDINARY.member(p, &order);
