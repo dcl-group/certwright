@@ -239,10 +239,15 @@ signal inside a critical section could instead reenter the journal. Both locks c
 synchronous checks and the ledger update. No storage guard survives a wakeup or a return to the
 executor. The original commit timeout still applies.
 
-At handoff, check the deadline and the nonce against one new tick. The last directory check follows
-the host callbacks. Once the capability transfers, the transport repeats the binding check at its
-own boundaries. This preserves the distinction between an acknowledged stop before transfer and an
-uncertain send after it.
+At handoff, compare the resource expiry with UTC before checking the deadline and nonce against one
+new monotonic tick. Keep the original monotonic cap. A forward UTC adjustment after the debit can
+otherwise leave an expired member usable. Rebuilding the cap after a backward adjustment could
+extend a grant. The last directory check follows the host callbacks.
+
+Store one optional timestamp in the private request binding. Each transport check can then enforce
+the same expiry without retaining the issuance plan or changing the adapter interface. A clock
+sample cannot guarantee that time stands still through a write. Preserve the distinction between an
+acknowledged stop before transfer and an uncertain send after it.
 
 Check closed and changed attempt bindings before role conflicts. A caller then has an unambiguous
 signal to reconcile the old attempt, even if the role has changed. A fresh incompatible claim

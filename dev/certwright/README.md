@@ -304,6 +304,11 @@ and propagation approvals whenever a required member is suspended or its deadlin
 decision window. Even after a successful refresh, derive new material and check propagation again
 before approving the challenge.
 
+The client checks any UTC expiry on the plan again before handing a request to the transport,
+including on a nonce request. The original monotonic deadline still applies. In a custom transport,
+call `Dispatched::check` after resolution, after TLS and before writing. A stop after handoff can
+leave a mutation unresolved.
+
 ### Select an alternate chain
 
 For `Formats::PemChain`, inspect `primary.paths()` and choose a `PathRef`. Each `download_alternate`

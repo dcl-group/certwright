@@ -117,6 +117,19 @@ impl Resolver for Loopback {
     }
 }
 
+// Only the primary peer can script a clock adjustment after transfer and before TCP.
+pub(super) struct PeerResolver(Arc<Mutex<Log>>);
+
+impl Resolver for PeerResolver {
+    async fn resolve(&self, name: &str, limits: &Limits) -> AdapterResult<ResolvedAddresses> {
+        let action = self.0.lock().unwrap().during_resolution.take();
+        if let Some(adjust) = action {
+            adjust();
+        }
+        Loopback.resolve(name, limits).await
+    }
+}
+
 pub(super) struct AccountSigner {
     inner: AwsLcSigner,
     identities: AtomicUsize,
@@ -140,7 +153,7 @@ impl Signer for AccountSigner {
 }
 
 pub(super) type Bound<'a> = Account<'a, AccountSigner, IsolatedRegistry>;
-type Host = Client<HttpsTransport<Loopback>, Journal, TestClock, AwsLcCrypto>;
+type Host = Client<HttpsTransport<PeerResolver>, Journal, TestClock, AwsLcCrypto>;
 
 pub(super) struct Peer {
     pub(super) server: MockServer,
@@ -342,8 +355,13 @@ impl Peer {
         ] {
             routes = routes.with_address(purpose, url.target(), IP).unwrap();
         }
-        let connector =
-            HttpsTransport::new(routes.clone(), Loopback, &[server.root_der()]).unwrap();
+        let log = Arc::default();
+        let connector = HttpsTransport::new(
+            routes.clone(),
+            PeerResolver(Arc::clone(&log)),
+            &[server.root_der()],
+        )
+        .unwrap();
         let point = key.public_key().as_ref().to_vec();
         let inner = AwsLcSigner::new(key).unwrap();
         let claim = AccountClaim::new(
@@ -361,7 +379,6 @@ impl Peer {
             )
             .unwrap(),
         );
-        let log = Arc::default();
         let observer = Journal {
             inner: VolatileObserver::for_account(Arc::clone(&inventory)).unwrap(),
             log: Arc::clone(&log),
@@ -460,6 +477,11 @@ impl Peer {
         self.log.lock().unwrap().before_dispatch = Some((purpose, Box::new(action)));
     }
 
+    pub(super) fn expect_no_request(&self) {
+        self.withheld
+            .set(self.withheld.get().checked_add(1).unwrap());
+    }
+
     pub(super) fn after_dispatch(&self, purpose: Purpose, action: impl FnOnce() + Send + 'static) {
         let mut log = self.log.lock().unwrap();
         assert!(
@@ -467,8 +489,6 @@ impl Peer {
                 .replace((purpose, Box::new(action)))
                 .is_none()
         );
-        self.withheld
-            .set(self.withheld.get().checked_add(1).unwrap());
     }
 
     pub(super) fn after_head(

@@ -63,6 +63,7 @@ pub(super) struct Log {
     pub(super) budget: Option<AdapterResult<certwright::BudgetStatus>>,
     pub(super) before_dispatch: Option<DispatchAction>,
     pub(super) after_dispatch: Option<DispatchAction>,
+    pub(super) during_resolution: Option<Box<dyn FnOnce() + Send>>,
     pub(super) after_head: Option<(Method, HeadAction)>,
 }
 
@@ -85,6 +86,7 @@ impl Log {
     // These scripts use no durable retries or concurrent operations.
     pub(super) fn check(&self, evidence: &Evidence) {
         assert!(self.before_dispatch.is_none() && self.after_dispatch.is_none());
+        assert!(self.during_resolution.is_none());
         assert!(self.stop_at_order_commit.is_none() && self.pause_budget.is_none());
         assert!(self.after_head.is_none() && self.budget.is_none() && self.conflict.is_none());
         let mut expected = Vec::new();

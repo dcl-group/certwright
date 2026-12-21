@@ -350,6 +350,7 @@ fn both_nonce_and_replacement_receipts_expire_before_handoff() {
                 if purpose == Purpose::NewOrder {
                     p.nonce("Aw");
                 }
+                p.expect_no_request();
                 p.after_dispatch(purpose, move || {
                     if expire {
                         utc.store(END, Ordering::SeqCst);

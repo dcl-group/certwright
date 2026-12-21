@@ -609,15 +609,9 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         decode: impl FnOnce(Response<'_>) -> Result<Decoded<R>, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
         let client = self.client;
-        let spec = RequestSpec {
-            purpose: self.plan.purpose(),
-            method: self.plan.method(),
-            target: self.plan.target(),
-            payload,
-            body_limit: receipt.body_limit(),
-        };
         receipt.check_endpoints()?;
-        let (request, key) = transport::prepare(client, self.op, deadline, &spec, receipt);
+        let (request, key) =
+            transport::prepare(client, self.op, deadline, &self.plan, payload, receipt);
         let received = client
             .time
             .wait(deadline, self.op.cancellation, async {
@@ -625,13 +619,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 if client.observer.namespace() != self.plan.journal() {
                     return Err(FailureKind::Observer);
                 }
-                // Use one tick for both limits. No host callback may follow the final
-                // directory check before handing over the capability.
-                let now = client.time.checked_now(deadline, self.op.cancellation)?;
-                if let Some(validity) = attempt.input_nonce {
-                    validity.check(now)?;
-                }
-                request.check_endpoints()?;
+                // No host callback may follow the final guard check before transfer.
+                request.check_limits(attempt.input_nonce)?;
                 attempt.summary.stage = Stage::PossibleWrite;
                 client
                     .transport

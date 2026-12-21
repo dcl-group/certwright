@@ -446,6 +446,7 @@ fn a_delayed_dispatch_receipt_keeps_the_debit_without_handing_over_the_get() {
             let prior = approved(p);
             let utc = p.utc.clone();
             let other = prior.certificate().clone();
+            p.expect_no_request();
             p.after_dispatch(Purpose::RenewalInfo, move || {
                 if expire {
                     utc.store(END, Ordering::SeqCst);

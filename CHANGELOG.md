@@ -371,3 +371,6 @@
 - Retire caller-held DNS approvals on a late journal restriction. A subsequent refresh can permit a
   new propagation decision. Withhold an outstanding member read or nonce when its generation is
   cleared, retaining any recorded debit.
+- Recheck the plan's UTC expiry at transport handoff and during adapter checks. A forward clock
+  adjustment after the debit can stop the signed request or its nonce even when the original
+  monotonic deadline has time left.

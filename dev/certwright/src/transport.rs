@@ -1,11 +1,16 @@
 //! Adapter boundary for a single delivery, its head and a separately authorized body.
 
-use std::{fmt, future::Future, sync::Arc, time::SystemTime};
+use std::{
+    fmt,
+    future::Future,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use crate::{
     AdapterError, AdapterResult, CancelSignal, Client, Clock, Deadline, DispatchReceipt,
     FailureKind, FramingPolicy, Limits, Method, Observer, OperationContext, Purpose, RoutingPolicy,
-    Target, protocol,
+    Target, nonce::Freshness, protocol,
 };
 
 use self::fields::{Framing, Refusal};
@@ -86,8 +91,16 @@ pub trait Transport: Send + Sync {
 
 trait ExchangeCheck: Sync {
     fn utc(&self) -> SystemTime;
-    fn check(&self, deadline: &Deadline, cancel: &dyn CancelSignal) -> Result<(), FailureKind>;
-    fn check_policy(&self) -> AdapterResult<()>;
+    fn checked_now(
+        &self,
+        deadline: &Deadline,
+        cancel: &dyn CancelSignal,
+    ) -> Result<Duration, FailureKind>;
+    fn preflight(&self) -> Result<(), FailureKind>;
+
+    fn check_policy(&self) -> AdapterResult<()> {
+        self.preflight().map_err(|_| AdapterError::PolicyDenied)
+    }
 }
 
 impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> ExchangeCheck for Client<T, O, C, K> {
@@ -95,14 +108,16 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> ExchangeCheck for Clie
         self.time.clock().utc()
     }
 
-    fn check(&self, deadline: &Deadline, cancel: &dyn CancelSignal) -> Result<(), FailureKind> {
-        self.check_transport()?;
-        self.time.check(deadline, cancel)
+    fn checked_now(
+        &self,
+        deadline: &Deadline,
+        cancel: &dyn CancelSignal,
+    ) -> Result<Duration, FailureKind> {
+        self.time.checked_now(deadline, cancel)
     }
 
-    fn check_policy(&self) -> AdapterResult<()> {
+    fn preflight(&self) -> Result<(), FailureKind> {
         self.check_transport()
-            .map_err(|_| AdapterError::PolicyDenied)
     }
 }
 
@@ -138,6 +153,7 @@ struct Binding {
     purpose: Purpose,
     method: Method,
     body_limit: usize,
+    expires: Option<SystemTime>,
 }
 
 impl fmt::Debug for Dispatched<'_> {
@@ -213,8 +229,9 @@ impl Dispatched<'_> {
     ///
     /// # Errors
     ///
-    /// Stop immediately on cancellation, deadline expiry, a mismatched clock domain or a
-    /// superseded directory binding. Registration, profiled or replacement order creation,
+    /// Stop immediately on cancellation, a mismatched clock domain or a superseded
+    /// directory binding. Enforce both the monotonic deadline and any UTC resource expiry.
+    /// Registration, profiled or replacement order creation,
     /// [local Pebble downloads](crate::Formats::LocalPebble) and their nonce children
     /// require the original published observation, including metadata. An identical
     /// endpoint map in a new publication still withdraws that authority. Other operations
@@ -225,18 +242,28 @@ impl Dispatched<'_> {
             FailureKind::Deadline => AdapterError::Deadline,
             _ => AdapterError::PolicyDenied,
         };
-        self.check_endpoints().map_err(refusal)?;
-        self.client
-            .check(self.deadline, self.cancel)
-            .map_err(refusal)?;
-        // A preflight, clock or cancellation callback can overlap a directory refresh.
-        self.check_endpoints().map_err(refusal)
+        self.receipt.check_endpoints().map_err(refusal)?;
+        self.client.preflight().map_err(refusal)?;
+        self.check_limits(None).map_err(refusal)
     }
 
-    pub(crate) fn check_endpoints(&self) -> Result<(), FailureKind> {
-        // RFC 9773 §4.3. A delayed dispatch receipt cannot extend the approved lifetime.
-        if let Some(approval) = self.receipt.predecessor() {
-            approval.check(self.client.utc())?;
+    pub(crate) fn check_limits(&self, input_nonce: Option<Freshness>) -> Result<(), FailureKind> {
+        // Design §4.1. UTC can jump independently of the original monotonic cap.
+        if let Some(end) = self.binding.expires {
+            let utc = self.client.utc();
+            // RFC 9773 §4.3. An approved predecessor can also be withdrawn.
+            if let Some(approval) = self.receipt.predecessor() {
+                approval.check(utc)?;
+            }
+            if utc >= end {
+                return Err(FailureKind::Deadline);
+            }
+        }
+        // Share the last tick with nonce freshness at handoff. A preflight, clock
+        // or cancellation callback can also overlap a directory refresh.
+        let now = self.client.checked_now(self.deadline, self.cancel)?;
+        if let Some(validity) = input_nonce {
+            validity.check(now)?;
         }
         self.receipt.check_endpoints()
     }
@@ -466,19 +493,21 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
     client: &'a Client<T, O, C, K>,
     op: &'a OperationContext<'_>,
     deadline: &'a Deadline,
-    spec: &RequestSpec<'a>,
+    plan: &crate::Plan,
+    payload: &'a [u8],
     receipt: DispatchReceipt,
 ) -> (Dispatched<'a>, ResponseKey) {
     let binding = Arc::new(Binding {
-        target: spec.target.clone(),
+        target: plan.target().clone(),
         policy: client.framing,
-        purpose: spec.purpose,
-        method: spec.method,
-        body_limit: spec.body_limit,
+        purpose: plan.purpose(),
+        method: plan.method(),
+        body_limit: receipt.body_limit(),
+        expires: plan.expires_at(),
     });
     let request = Dispatched {
         binding: Arc::clone(&binding),
-        payload: spec.payload,
+        payload,
         user_agent: client.identity.user_agent(),
         limits: &client.limits,
         routing: &client.routing,
