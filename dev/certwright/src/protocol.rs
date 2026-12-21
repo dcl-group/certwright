@@ -31,7 +31,7 @@ pub(crate) use timestamp::timestamp;
 pub use directory::{DirectoryData, Profile};
 pub use fields::{ContentCoding, LocationStatus, MediaType, ResponseInfo};
 pub use link::{IndexStatus, Link, LinkStatus, Relation};
-pub use problem::{Problem, ProblemIdentifier, Subproblem};
+pub use problem::{Problem, ProblemIdentifier, Subproblem, ValidationProblemKind};
 pub use retry::{DateStatus, RetryAdvice, RetrySource, RetryStatus};
 
 pub(crate) use directory::{directory, valid_profile_name};

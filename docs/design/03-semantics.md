@@ -203,6 +203,13 @@ remains mandatory. Reject explicit nulls for typed optional members, a top-level
 a local complexity limit, nested subproblems. Redact even unknown types and expose only a sanitized
 error source.
 
+`Problem::validation_kind` and `Subproblem::validation_kind` classify a small set of exact
+[validation problem types](https://www.rfc-editor.org/rfc/rfc8555#section-6.7) for diagnostics.
+Unknown types and unrelated problems map to `Other`. Keep the original in protected evidence.
+Neither a problem type nor its text establishes a terminal authorization or identifies a failed
+member. In particular a processing challenge can include an error from an earlier attempt under
+[section 8.2](https://www.rfc-editor.org/rfc/rfc8555#section-8.2).
+
 ## 3.3 Capability order
 
 Validate build support, input, scope and cached directory capabilities before side effects. When a

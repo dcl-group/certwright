@@ -13,6 +13,47 @@ use super::{
 // RFC 8555 §6.6. Compare the entire decoded type, including case.
 const RATE_LIMITED: &str = "urn:ietf:params:acme:error:rateLimited";
 
+/// A bounded classification of an issuer's identifier or validation problem (RFC 8555 §6.7).
+///
+/// Inspect the enclosing resource and status separately. A processing challenge can report
+/// an earlier failure. No category proves a terminal outcome, a failed name or permission to retry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ValidationProblemKind {
+    /// Certification Authority Authorization policy prevented issuance.
+    Caa,
+    /// The issuer could not connect to a validation target.
+    Connection,
+    /// The issuer reported a DNS query problem.
+    Dns,
+    /// The validation response differed from the expected value.
+    IncorrectResponse,
+    /// The issuer refused an identifier.
+    RejectedIdentifier,
+    /// The issuer reported a TLS error during validation.
+    Tls,
+    /// The issuer reported insufficient authorization.
+    Unauthorized,
+    /// Any other type, including an unknown extension.
+    Other,
+}
+
+impl ValidationProblemKind {
+    // RFC 8555 §6.7. Match the entire decoded type. Never infer a cause from the detail.
+    fn classify(kind: &str) -> Self {
+        match kind {
+            "urn:ietf:params:acme:error:caa" => Self::Caa,
+            "urn:ietf:params:acme:error:connection" => Self::Connection,
+            "urn:ietf:params:acme:error:dns" => Self::Dns,
+            "urn:ietf:params:acme:error:incorrectResponse" => Self::IncorrectResponse,
+            "urn:ietf:params:acme:error:rejectedIdentifier" => Self::RejectedIdentifier,
+            "urn:ietf:params:acme:error:tls" => Self::Tls,
+            "urn:ietf:params:acme:error:unauthorized" => Self::Unauthorized,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// A complete, bounded ACME problem. All text is untrusted, even unknown type identifiers.
 ///
 /// Only the top-level type can drive a decision. A directory read never triggers a signed
@@ -53,6 +94,13 @@ macro_rules! detail_accessors {
         #[must_use]
         pub fn problem_type(&self) -> &str {
             &self.fields.kind
+        }
+
+        /// Classifies only this problem's exact type, independently of any nested problems.
+        /// Use [the original type](Self::problem_type) for protected inspection of other cases.
+        #[must_use]
+        pub fn validation_kind(&self) -> ValidationProblemKind {
+            ValidationProblemKind::classify(self.problem_type())
         }
 
         /// The optional advisory status from the document, independent of the HTTP status.

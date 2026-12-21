@@ -340,3 +340,5 @@
   after losing one worker. Verify one refund, the original deadline and the accepted primary.
 - Share the dependency license allowlist across both Cargo workspaces. Accept Zlib for downstream
   JSON feature selections and keep the NCSA exception specific to the locked fuzz engine.
+- Classify issuer validation problems by exact type with `ValidationProblemKind`. Keep unknown types
+  available for protected inspection without using remote text in routine diagnostics.

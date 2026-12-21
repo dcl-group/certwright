@@ -6,6 +6,34 @@ use super::limits;
 
 const RATE: &str = "urn:ietf:params:acme:error:rateLimited";
 
+// RFC 8555 §§6.7–6.7.1. A nested cause never supplies the type for the enclosing problem.
+#[test]
+fn validation_categories_use_only_the_exact_decoded_type_at_each_level() {
+    use crate::ValidationProblemKind as Kind;
+    for (suffix, expected) in [
+        ("caa", Kind::Caa),
+        ("connection", Kind::Connection),
+        (r"d\u006es", Kind::Dns),
+        ("incorrectResponse", Kind::IncorrectResponse),
+        ("rejectedIdentifier", Kind::RejectedIdentifier),
+        ("tls", Kind::Tls),
+        ("unauthorized", Kind::Unauthorized),
+        ("DNS", Kind::Other),
+        ("caaExtra", Kind::Other),
+        ("badNonce", Kind::Other),
+        ("rateLimited", Kind::Other),
+    ] {
+        let body = format!(
+            r#"{{"type":"urn:ietf:params:acme:error:{suffix}","detail":"dns","subproblems":[{{"type":"urn:ietf:params:acme:error:caa"}}]}}"#
+        );
+        let parsed = problem(body.as_bytes(), &limits()).unwrap();
+        assert_eq!(parsed.validation_kind(), expected);
+        assert_eq!(parsed.subproblems()[0].validation_kind(), Kind::Caa);
+    }
+    let other = problem(br#"{"type":"urn:example:dns"}"#, &limits()).unwrap();
+    assert_eq!(other.validation_kind(), Kind::Other);
+}
+
 #[test]
 fn only_an_exact_top_level_type_and_consistent_http_error_can_drive_a_body_hold() {
     let caps = limits();
