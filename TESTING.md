@@ -266,7 +266,9 @@ cargo test --locked -p certwright --features https --test restart --test replace
   Preserve a completed HEAD and any committed debit without transferring a stale request.
   [Replace the parent observation](dev/certwright/tests/order_concurrency/authorization.rs) before
   and after the debit, on both the nonce child and the signed inspection. Preserve any committed
-  debit, withhold the stale request and confirm a fresh inspection still works.
+  debit, withhold the stale request and confirm a fresh inspection still works. Pause a nonce before
+  admission, then replace just the order or just the inspection. Require denial at allocation
+  without a grant or debit in both cases.
 - Compare the [published identifier examples](dev/certwright/tests/ari_identifier.rs) with the
   original AKI and serial octets. Check
   [every issuer name](dev/certwright/tests/ari_identifier/issuer.rs) with and without a key,

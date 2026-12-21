@@ -366,3 +366,5 @@
 - Apply delayed journal restrictions to admitted challenge reads, acknowledgments and finalization
   through handoff, including nonce HEAD and fallback GET. A stale parent no longer displaces a newer
   shared member while waiting for the client table.
+- Refuse a nonce permit if its parent order observation or authorization read was superseded while
+  waiting for admission. This preserves the current read and spends no HTTP credit.

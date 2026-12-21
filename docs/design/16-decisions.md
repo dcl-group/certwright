@@ -546,6 +546,12 @@ can require a fresh read or approval, and a recorded debit remains spent. A dura
 the original parent ID and its own transaction history. The public nonce plan still exposes no
 issuance action, and no marker enters a saved record.
 
+An admitted parent can remain allocated while a new observation supersedes its revision. Checking
+only at dispatch would prevent a stale debit but allow an unnecessary permit and slot wait. Recheck
+the shared view inside admission and compare the journal's order observation and member read at both
+boundaries. This adds bounded lookups on a nonce exchange. A reconciliation read using a saved order
+reference still needs no current snapshot.
+
 ## 16.21 Ready orders and unread authorizations
 
 Follow the issuer's [order status](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) when an

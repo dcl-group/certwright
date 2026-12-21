@@ -99,6 +99,8 @@ order's permissions. Direct challenge reads keep the selected member's earlier d
 on the nonce child. [Delayed settlements](dev/certwright/tests/order_concurrency/windows.rs) can
 also tighten the journal's deadline after a newer refresh. The tests cover the original request,
 nonce HEAD and fallback GET through handoff.
+[Nonce admission](dev/certwright/tests/order_concurrency/authorization.rs) also checks the parent
+order and member read again before granting a permit.
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.

@@ -529,10 +529,12 @@ impl VolatileObserver {
         if ledger.entry(plan)?.phase != Phase::Allocated {
             return Err(AdapterError::PolicyDenied);
         }
-        if !ledger
-            .operations
-            .get(&plan.operation())
-            .is_some_and(|op| op.matches(plan) && (!op.registers() || ledger.enrollment.is_none()))
+        // An allocation can outlive its original view while this callback waits.
+        // Check the inherited guard before granting a permit or changing any row.
+        if plan.directory.as_ref().is_some_and(|guard| !guard.live())
+            || !ledger.operations.get(&plan.operation()).is_some_and(|op| {
+                op.matches(plan) && (!op.registers() || ledger.enrollment.is_none())
+            })
         {
             return Ok(Admission::Deny);
         }

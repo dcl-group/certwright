@@ -79,16 +79,7 @@ impl Authorization {
 
 impl Validation {
     fn begin(&mut self, plan: &Plan, reference: &AuthorizationRef) -> Result<(), FailureKind> {
-        // The admission callback may have waited while a newer read published.
-        // Check the original read under the ledger lock before replacing its row.
-        if plan
-            .issuance
-            .as_ref()
-            .and_then(|issue| issue.guard.as_ref())
-            .is_none_or(|guard| !guard.live())
-        {
-            return Err(FailureKind::BindingMismatch);
-        }
+        // The observer checked the live guard under this same ledger lock.
         let read = Some(ObservationId::new(plan.journal(), plan.attempt()));
         if let Some(row) = self
             .observed
@@ -242,6 +233,18 @@ impl Validation {
         action: &Issuance,
     ) -> Result<(), FailureKind> {
         match action {
+            Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference) => {
+                let read = ObservationId::new(plan.journal(), attempt);
+                if self
+                    .observed
+                    .iter()
+                    .any(|row| row.url == *reference.url() && row.read == Some(read))
+                {
+                    Ok(())
+                } else {
+                    Err(FailureKind::BindingMismatch)
+                }
+            }
             Issuance::ReadChallenge(reference) => self.selected(plan, reference),
             Issuance::Acknowledge(proof) => {
                 self.trigger(plan, proof.challenge())?;

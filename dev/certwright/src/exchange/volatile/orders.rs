@@ -275,16 +275,27 @@ impl Orders {
             .ok_or(FailureKind::BindingMismatch)
     }
 
-    fn current(&mut self, observed: &OrderObservation) -> Result<(), FailureKind> {
-        let row = self.bound(observed.reference())?;
-        if row
-            .latest
-            .as_ref()
-            .is_none_or(|latest| latest.observed_by() != observed.observed_by())
-        {
-            return Err(FailureKind::BindingMismatch);
-        }
-        Ok(())
+    // Design §10.1. Only actions derived from a live observation require
+    // its revision. A saved reference is sufficient for reconciliation.
+    fn current(&self, action: &Issuance) -> Result<(), FailureKind> {
+        let observed = match action {
+            Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference) => {
+                reference.order()
+            }
+            Issuance::ReadChallenge(reference) => reference.authorization().order(),
+            Issuance::Acknowledge(proof) => proof.challenge().authorization().order(),
+            Issuance::Download(request) => request.certificate().order(),
+            // Finalization checks the ready revision, CSR and owner together.
+            _ => return Ok(()),
+        };
+        let reference = observed.reference();
+        self.rows
+            .get(&reference.intent().creation())
+            .filter(|row| row.matches(reference))
+            .and_then(|row| row.latest.as_ref())
+            .filter(|latest| latest.observed_by() == observed.observed_by())
+            .map(|_| ())
+            .ok_or(FailureKind::BindingMismatch)
     }
 
     pub(super) fn admit(&mut self, plan: &Plan) -> Result<(), FailureKind> {
@@ -328,18 +339,6 @@ impl Orders {
             Some(Issuance::ReadOrder(reference)) => {
                 self.bound(reference)?;
             }
-            Some(Issuance::Download(request)) => self.current(request.certificate().order())?,
-            Some(
-                Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference),
-            ) => {
-                self.current(reference.order())?;
-            }
-            Some(Issuance::ReadChallenge(reference)) => {
-                self.current(reference.authorization().order())?;
-            }
-            Some(Issuance::Acknowledge(proof)) => {
-                self.current(proof.challenge().authorization().order())?;
-            }
             Some(Issuance::Finalize { order, csr }) => {
                 self.validation.admit(plan)?;
                 let observed = order.observation();
@@ -354,7 +353,8 @@ impl Orders {
                 });
                 return Ok(());
             }
-            None | Some(Issuance::ListOrders(_) | Issuance::InspectOrder(_)) => {}
+            Some(action) => self.current(action)?,
+            None => {}
         }
         self.validation.admit(plan)
     }
@@ -369,6 +369,7 @@ impl Orders {
             AttemptOrigin::NonceFor(parent) => parent,
             _ => plan.attempt(),
         };
+        self.current(&issue.action)?;
         self.validation.check(plan, attempt, &issue.action)?;
         let Some(id) = creation_of(plan, attempt, &issue.action) else {
             return Ok(());

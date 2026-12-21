@@ -78,10 +78,13 @@ replacing the journal row. A delayed admission must not discard a newer complete
 admission and dispatch, check every known required name against the current order before an
 acknowledgment or finalization. A direct challenge read uses the retained cutoff for its own member.
 Carry the applicable checks through an associated nonce request. Resolve the parent by attempt ID in
-the admission and dispatch transactions. Check its live reservation without creating a second owner
-or changing its read generation. A late settlement can narrow the journal's window even when the
-client saw the body before a newer refresh. Withdraw outstanding permission through handoff and keep
-any committed debit. A completed HEAD retains its own evidence if the fallback GET stops.
+the admission and dispatch transactions. When the parent uses a current order observation, compare
+it with the latest revision. For an authorization read, also compare its generation with the current
+read of that member. Refuse a stale permit before granting a slot. Check the parent's reservation
+without creating a second owner or changing its read generation. A late settlement can narrow the
+journal's window even when the client saw the body before a newer refresh. Withdraw outstanding
+permission through handoff and keep any committed debit. A completed HEAD retains its own evidence
+if the fallback GET stops.
 
 | Last fact                                                       | Next permitted transition                                                                                                                                                  |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

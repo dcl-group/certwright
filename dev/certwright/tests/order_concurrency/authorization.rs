@@ -260,3 +260,69 @@ fn diagnostic_debit_follows_the_live_revision_on_parent_and_nonce_child() {
         }
     }
 }
+
+// RFC 8555 §§7.2 and 7.5, design §10.1. Compare both the order revision
+// and the per-member read generation inside the nonce admission callback.
+#[test]
+fn a_nonce_grant_requires_the_current_order_and_inspection() {
+    use super::peer::ORDER;
+    for replace_order in [true, false] {
+        with_debits(9, 9, &[3, 5], |p, account| {
+            let pending = p.create(account, &OrderStatus::Pending);
+            let body = p.body("invalid");
+            p.post(ORDER, "BA", "", &body, None);
+            let invalid = p
+                .run(p.client.read_order(&p.op(), account, pending.reference()))
+                .unwrap()
+                .value;
+            let op = p.op();
+            let mut work = pin!(p.client.inspect_authorization(
+                &op,
+                account,
+                &invalid.authorizations()[1]
+            ));
+            p.park(Cut::NonceAdmission, work.as_mut());
+
+            p.nonce("Bg");
+            let newer;
+            let current = if replace_order {
+                p.post(ORDER, "Bg", "", &body, Some("Bw"));
+                newer = p
+                    .run(p.client.read_order(&p.op(), account, invalid.reference()))
+                    .unwrap()
+                    .value;
+                &newer
+            } else {
+                p.post(WILDCARD, "Bg", "", CURRENT, Some("Bw"));
+                p.run(p.client.inspect_authorization(
+                    &p.op(),
+                    account,
+                    &invalid.authorizations()[1],
+                ))
+                .unwrap();
+                &invalid
+            };
+            let refused = p.run(work).unwrap_err();
+            let [parent, child] = refused.evidence.attempts.as_slice() else {
+                panic!("expected the inspection and its nonce")
+            };
+            assert_eq!(parent.stage, Stage::Admitted);
+            assert_eq!(child.parent, Some(parent.id));
+            assert_eq!(child.purpose, Purpose::NewNonce);
+            assert!(!parent.dispatched() && !child.dispatched());
+            assert_eq!(
+                (refused.kind, child.stage),
+                (FailureKind::PolicyDenied, Stage::Allocated)
+            );
+
+            p.post(WILDCARD, "Bw", "", CURRENT, None);
+            let fresh = p
+                .run(
+                    p.client
+                        .inspect_authorization(&p.op(), account, &current.authorizations()[1]),
+                )
+                .unwrap();
+            assert_eq!(fresh.value.status(), &AuthorizationStatus::Valid);
+        });
+    }
+}
