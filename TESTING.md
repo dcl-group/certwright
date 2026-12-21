@@ -205,7 +205,9 @@ mock's counters. A synchronous test store can demonstrate a crash boundary. The 
 include the gap between receiving a hold and saving it. When no delay survived the cut, the test
 store defers a fresh intent for 60 seconds from restart. This fixture value is separate from the
 server's 120-second advice. Deployments need their own recovery policy and an authenticated, fenced
-and nonblocking store.
+and nonblocking store. See
+[provider holds and unresolved orders](#provider-holds-and-unresolved-orders) for an example with a
+known delay and an uncertain creation.
 
 Use the public account and worker suites with the independent verifier on both TLS versions.
 
@@ -447,6 +449,42 @@ key and before the worker gets the reply. Verify the pending role, the unchanged
 refusal of competing claims after each restart. The parent stays alive throughout. Storage
 authentication, loss of the inventory, power loss and distributed reconciliation need separate
 evidence.
+
+### Provider holds and unresolved orders
+
+Test a durable observer with two separate decisions. The provider hold determines when the caller
+can consider another request. The creation record determines how to reconcile a particular
+`newOrder`. Keep both records across restart.
+
+First use the [parallel order fixture](dev/certwright/tests/parallel_orders.rs) with two slots,
+independently approved intents and no provider hold. Pause the first creation after its debit, just
+before the observer commits its response headers. While that worker is still live, let the other
+creation acquire its own nonce and finish. Resume the first and verify two distinct creation IDs and
+one debit per exchange. A missing settlement alone cannot distinguish a running worker from a lost
+one. A store that serializes work can wait for the owner and recheck on completion. If ownership is
+uncertain, follow the [crash rules](docs/design/10-recovery.md#102-crash-boundaries). A lease
+timeout cannot establish that the issuer did nothing.
+
+For the second case, use the [order fixture's manual clock](dev/certwright/tests/orders/peer.rs).
+Return [HTTP 429](https://www.rfc-editor.org/rfc/rfc6585#section-4) with
+[`Retry-After: 120`](https://www.rfc-editor.org/rfc/rfc9110#section-10.2.3) and a complete top-level
+[`rateLimited` problem](https://www.rfc-editor.org/rfc/rfc8555#section-6.6) for the creation POST.
+Assume no stronger hold. Advance the clock by five seconds between the header commit and body
+processing. Measure elapsed time from receipt of the headers.
+
+| Elapsed | Provider hold                                                                               | Original creation                                                                                         |
+| ------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 0 s     | Save `event.receipt().advice().earliest()` before acknowledging the headers.                | Keep the debit and the pending creation.                                                                  |
+| 5 s     | Merge `ObservationKind::BodyLimit` for the same attempt. The remaining wait is 115 seconds. | Expect `FailureKind::RateLimited`, `Certainty::Unknown` and `CreationAction::InvestigateMissingLocation`. |
+| 119 s   | A fresh directory read is deferred for one more second without a debit.                     | Retain the unresolved intent and its reservation.                                                         |
+| 120 s   | A separately approved directory read can proceed and spends its own credit.                 | No second creation POST. The original outcome still needs reconciliation.                                 |
+
+During settlement, `Settlement::may_have_lost_hold()` returns false for this complete, acknowledged
+exchange. The effect remains unknown. Use
+[`Failure::creation_action()`](dev/certwright/src/order/reference.rs) to choose the investigation.
+On restart, recover the original [hold deadline](docs/design/04-transport.md#44-time-and-retries)
+from the journal and recheck all applicable holds. Expiry of the timer never grants permission to
+[repeat a creation](docs/design/10-recovery.md#103-reconciling-mutations).
 
 ## Fresh certificate requests
 
