@@ -27,8 +27,11 @@ pub enum Issuance {
     InspectOrder(crate::ListedCandidate),
     /// Reconcile this exact order. Check that the creation has not been quarantined.
     ReadOrder(OrderReference),
-    /// One listed authorization and its order observation.
+    /// One listed authorization on a pending or ready order.
     ReadAuthorization(crate::AuthorizationRef),
+    /// One diagnostic read on a current invalid order. Never approve a challenge or
+    /// finalization from its result, even if another order shares the authorization.
+    InspectAuthorization(crate::AuthorizationRef),
     /// One DNS-01 challenge read, without any validation trigger.
     ReadChallenge(Arc<crate::ChallengeRef>),
     /// Serialize this trigger on the account and challenge across orders.
@@ -52,7 +55,9 @@ impl Issuance {
             Self::Create(_) => Purpose::NewOrder,
             Self::ListOrders(_) => Purpose::ListOrders,
             Self::ReadOrder(_) | Self::InspectOrder(_) => Purpose::ReadOrder,
-            Self::ReadAuthorization(_) => Purpose::ReadAuthorization,
+            Self::ReadAuthorization(_) | Self::InspectAuthorization(_) => {
+                Purpose::ReadAuthorization
+            }
             Self::ReadChallenge(_) => Purpose::ReadChallenge,
             Self::Acknowledge(_) => Purpose::Acknowledge,
             Self::Download(_) => Purpose::Download,
@@ -67,6 +72,7 @@ impl Issuance {
             | Self::ListOrders(_)
             | Self::InspectOrder(_)
             | Self::ReadAuthorization(_)
+            | Self::InspectAuthorization(_)
             | Self::ReadChallenge(_)
             | Self::Download(_) => Certainty::NotApplicable,
         }
@@ -78,7 +84,9 @@ impl Issuance {
             Self::ReadOrder(reference) => reference.url(),
             Self::ListOrders(page) => page.url(),
             Self::InspectOrder(candidate) => candidate.url(),
-            Self::ReadAuthorization(reference) => reference.url(),
+            Self::ReadAuthorization(reference) | Self::InspectAuthorization(reference) => {
+                reference.url()
+            }
             Self::ReadChallenge(reference) => reference.url(),
             Self::Acknowledge(approval) => approval.challenge().url(),
             Self::Download(request) => request.target(),
@@ -177,10 +185,10 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 order_basis = Some(previous);
                 (Some(guard), None)
             }
-            Issuance::ReadAuthorization(reference) => {
+            Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference) => {
                 self.check_order(parent, reference.order().reference())?;
                 self.orders.current(&reference.view.guard)?;
-                let (guard, expires) = self.validations.begin(reference)?;
+                let (guard, expires) = self.validations.begin(&action)?;
                 (Some(guard), expires)
             }
             Issuance::ReadChallenge(reference) => {

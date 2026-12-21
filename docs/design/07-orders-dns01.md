@@ -51,7 +51,7 @@ permission. The caller has no certificate handle from that response. See
 | ready      | Require both the key reservation and the [order fence](#order-finalization-fence) before submitting the checked CSR. |
 | processing | Read this order again after the indicated delay.                                                                     |
 | valid      | Require a validated certificate URL. Permit repeat downloads after restart.                                          |
-| invalid    | Return context and problem. A replacement needs a separate caller decision.                                          |
+| invalid    | Stop issuance. Keep the order problem and [inspect members](#diagnosing-an-invalid-order) independently.             |
 | unknown    | Preserve the bounded status and stop.                                                                                |
 
 On an active order an omitted optional `expires` field cannot extend the last known deadline. Keep
@@ -151,9 +151,34 @@ issuer's actual fields in the attempt even when the effective window is shorter.
 | invalid                   | Terminal. Return the problem even if authorization still says pending. No acknowledgment or challenge substitution. |
 | unknown or missing status | Stop.                                                                                                               |
 
-When no DNS-01 choice exists return Unsupported. Multiple DNS-01 choices are ambiguous. A missing or
-unusable choice cannot trigger HTTP-01 or TLS-ALPN-01. Require HTTP 200 for successful order and
-authorization reads.
+For active pending authorizations without a DNS-01 choice return Unsupported. Multiple DNS-01
+choices are ambiguous. A missing or unusable choice cannot trigger HTTP-01 or TLS-ALPN-01. Require
+HTTP 200 for successful order and authorization reads.
+
+### Diagnosing an invalid order
+
+The order can become invalid between polls. Its embedded problem may be absent, refer to CAA or give
+no reliable per-name result. [RFC 8555 §7.1.3](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3)
+identifies each authorization by its immutable URL. Use a separate
+[signed POST-as-GET](https://www.rfc-editor.org/rfc/rfc8555#section-6.3) to inspect one such member
+under the [original account](https://www.rfc-editor.org/rfc/rfc8555#section-7.5). Require the
+current invalid revision, original creation and journal, exact membership, approved route, account
+and scope. Check the observed DNS name including its wildcard bit against the requested names and
+any previous identity at this URL. A different usable Location fails comparison.
+
+An inspection can outlive the order's issuance deadline. Expiry itself can cause failure, and the
+issuer may already have removed the resource under
+[section 7.1.6](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.6). Keep the caller's operation
+deadline, admission, holds, cancellation, limits and debit for every exchange. Use the same
+`Purpose::ReadAuthorization` route and distinguish `Issuance::InspectAuthorization` in the observer.
+A nonce child must match its admitted parent.
+
+Return an `AuthorizationObservation` with the observed name, status, expiry and challenge details.
+Never select a challenge, require a challenge route, return a token or enable validation. Do not
+reopen an invalid order. As with other reads, invalidate old permissions on the same account and
+member. Keep terminal failures, shorter deadlines and suspensions across orders sharing that member.
+Only an independent active refresh can restore eligibility where permitted. See the
+[integration decision](16-decisions.md#1627-diagnostic-authorization-reads).
 
 ## 7.3 Present, observe, acknowledge
 

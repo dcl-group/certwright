@@ -7,9 +7,10 @@ caller-signed requests. The [account example](../../dev/certwright/examples/acco
 exercises explicit registration, original-key lookup and refresh after a local record check.
 [Public client tests](../../dev/certwright/tests/accounts.rs) also cover contacts, EAB, consent and
 account eligibility with the [independent peer](../../dev/mock/README.md).
-[Order tests](../../dev/certwright/tests/orders.rs) exercise DNS-01, finalization, listing and
-ordinary primary download. The [isolated Pebble fixture](../../dev/scripts/pebble/README.md) checks
-local issuance, renewal, replacement and revocation. Separate tests exercise
+[Order tests](../../dev/certwright/tests/orders.rs) exercise DNS-01, diagnostic reads on invalid
+orders, finalization, listing and ordinary primary download. The
+[isolated Pebble fixture](../../dev/scripts/pebble/README.md) checks local issuance, renewal,
+replacement and revocation. Separate tests exercise
 [ARI and replacement](../../dev/certwright/tests/orders/renewal.rs) and
 [issuing-account revocation](../../dev/certwright/tests/revocation.rs).
 [Ordinary alternate tests](../../dev/certwright/tests/orders/alternates.rs) exercise individual

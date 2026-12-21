@@ -505,6 +505,13 @@ pending read alone never supplies this authority.
   fields or requires a missing-hold delay. Publication of a snapshot is a separate step. A worker
   that loses the settlement reply still leaves the original finalize URL and authorization set
   available for comparison. An acknowledged quarantine also survives loss of its worker.
+- **Invalid order.** After a new authenticated order read, use its current references for
+  [diagnostic reads](07-orders-dns01.md#diagnosing-an-invalid-order). Record the original creation,
+  order revision, account, member identity and signed attempt separately. A quota decision must
+  reconcile the exact settlement and deduplicate the failure under the caller's accounting policy.
+  Keep the HTTP debit for each inspection. Neither a missing resource nor an order-level error
+  establishes failure of every name. A superseded response can restrict other work without
+  establishing a current per-name result.
 - **Acknowledgment.** Serialize on account and challenge URL across orders. Recheck both challenge
   and authorization. For any explicitly approved new attempt require both still pending and
   matching, plus a propagation check made after the last possible dispatch and before approval.

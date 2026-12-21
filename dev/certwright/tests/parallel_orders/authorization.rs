@@ -334,3 +334,70 @@ fn a_terminal_private_member_leaves_the_other_submission_live() {
         p.log().totals(11, 2, 0, 0);
     });
 }
+
+// RFC 8555 §§7.1.3, 7.1.6 and 7.5. The first order is invalid and the second
+// remains ready. A late diagnostic failure must still stop their shared member.
+#[test]
+fn a_delayed_inspection_restricts_a_shared_member_without_restoring_its_parent() {
+    both(11, &[3, 5, 7], |p, account, wrong| {
+        let [first, second] = create_pair(p, account, &SECOND);
+        p.enqueue(p.post(
+            FIRST.order,
+            "BQ",
+            "",
+            &FIRST.body(p, "invalid"),
+            Some("Bg"),
+            None,
+        ));
+        let read = p.op(1);
+        let invalid = p
+            .run(
+                &read,
+                p.client.read_order(&read, account, first.reference()),
+            )
+            .unwrap();
+        FIRST.check(p, &invalid, OrderOrigin::Read, &OrderStatus::Invalid);
+        let stopped = &invalid.value.authorizations()[0];
+        let live = &second.authorizations()[0];
+        assert_eq!(stopped.url(), live.url());
+        let op = p.op(1);
+        let denied = p
+            .run(&op, p.client.inspect_authorization(&op, wrong, stopped))
+            .unwrap_err();
+        assert_eq!(
+            (denied.kind, denied.stage),
+            (FailureKind::BindingMismatch, Stage::Local)
+        );
+        assert!(denied.evidence.attempts.is_empty());
+
+        p.enqueue(p.post(SHARED, "Bg", "", &Reply::Terminal.body(), None, None));
+        let prior = p.op(1);
+        let mut inspection = pin!(p.client.inspect_authorization(&prior, account, stopped));
+        p.park(&p.gates.headers, inspection.as_mut());
+        p.nonce("Bw");
+        p.enqueue(p.post(SHARED, "Bw", "", &Reply::Valid.body(), None, None));
+        let next = p.op(2);
+        let refreshed = p.run(&next, p.client.read_authorization(&next, account, live));
+        Reply::Valid.check(live, &refreshed, true);
+        let der = signed(&leaf(), SECOND.names);
+        p.park(&p.gates.settlement, inspection.as_mut());
+        blocked(p, account, &second, &der, FailureKind::BindingMismatch);
+        let late = p.run(&prior, inspection).unwrap_err();
+        assert_eq!(
+            (late.kind, late.stage, late.effect),
+            (
+                FailureKind::BindingMismatch,
+                Stage::BodyComplete,
+                Certainty::NotApplicable
+            )
+        );
+        let row = late.evidence.decisive_attempt().unwrap();
+        let facts = row.issuance.authorization().unwrap();
+        assert_eq!(facts.creation(), first.reference().intent().creation());
+        assert_eq!(facts.status(), &certwright::AuthorizationStatus::Revoked);
+        assert!(row.headers_recorded && row.settled);
+        assert!(first.ready().is_none() && invalid.value.ready().is_none());
+        blocked(p, account, &second, &der, FailureKind::BindingMismatch);
+        p.log().totals(11, 1, 0, 0);
+    });
+}

@@ -15,7 +15,8 @@ use super::{
 };
 
 impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
-    /// Read exactly one authorization listed on this order by signed POST-as-GET.
+    /// Read one authorization of a pending or ready order by signed POST-as-GET.
+    /// Use [inspection](Self::inspect_authorization) to diagnose an invalid order.
     ///
     /// The result describes observed state. For a valid authorization compare its expiry.
     /// For a pending one inspect the DNS-01 challenge before publishing anything. A refresh
@@ -44,6 +45,45 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
         self.issue(op, account, &plan, &[], |reply| {
             self.authorization_response(&plan, authorization, reply)
+        })
+        .await
+    }
+
+    /// Inspect one member of a current invalid order (RFC 8555 §§6.3, 7.1.3–4 and 7.5).
+    ///
+    /// Supply the original confirmed account and a member from the latest
+    /// [order snapshot](crate::OrderSnapshot::authorizations). This separately admitted
+    /// POST-as-GET uses [`Purpose::ReadAuthorization`] and [`Issuance::InspectAuthorization`].
+    /// It can investigate an expired order within the operation deadline. An unavailable
+    /// member or a pending challenge alone cannot identify a failed validation.
+    ///
+    /// The observation contains no token or permission to answer a challenge. If another
+    /// order shares the member, refresh it under that order before relying on its validity.
+    /// A terminal failure still blocks further issuance using this authorization.
+    ///
+    /// # Cancellation
+    ///
+    /// Committed debits remain spent. Check the attempt's
+    /// [authorization evidence](crate::IssuanceEvidence::authorization) and reconcile
+    /// any interrupted journal commit before recording a failure against a name.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a stale, foreign or non-invalid parent, a conflicting name or location,
+    /// invalid representations, unsuccessful HTTP responses and adapter failures.
+    pub async fn inspect_authorization<S: Signer, G: Registry>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        authorization: &AuthorizationRef,
+    ) -> Outcome<AuthorizationObservation> {
+        let action = Issuance::InspectAuthorization(authorization.clone());
+        let plan = self
+            .issue_plan(op, account, action)
+            .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
+        self.issue(op, account, &plan, &[], |reply| {
+            let checked = self.authorization_response(&plan, authorization, reply)?;
+            Ok(Decoded::confirmed(checked.value.observation().clone()))
         })
         .await
     }
@@ -90,7 +130,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Err(FailureKind::BindingMismatch);
         }
-        let choice = if document.status == "pending" {
+        let choice = if document.status == "pending"
+            && matches!(plan.action, Issuance::ReadAuthorization(_))
+        {
             let selected = wire::select(&document)?;
             let url = selected.url.clone();
             let index = document
@@ -121,7 +163,6 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 .map(ChallengeDetails::observed)
                 .collect(),
         });
-        reply.facts.authorization = Some(Arc::clone(&observed));
         let selected = choice
             .map(|(at, token)| {
                 observed
@@ -136,6 +177,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             plan.guard.as_ref().ok_or(FailureKind::BindingMismatch)?,
             reference,
             &observed,
+            &mut reply.facts.authorization,
         )?;
         // A direct route is a separate permission. Retain the checked
         // authorization and enforce a terminal failure even on route denial.

@@ -66,6 +66,13 @@ the debit, the journal retains the charge and records that no CSR reached the tr
 [Sibling checks](dev/certwright/tests/order_concurrency/sibling.rs) exercise old propagation
 approvals while another read is pending and again after both reads finish.
 
+[Diagnostic reads](dev/certwright/tests/orders/dns/inspection.rs) use a current member of an invalid
+order. The fixtures distinguish a failed wildcard from a valid sibling, a CAA refusal, expiry and an
+unavailable member. A diagnostic read cannot authorize a trigger or finalization. An independent
+read on another live order can establish eligibility for a shared valid member.
+[Overlapping reads](dev/certwright/tests/parallel_orders/authorization.rs) preserve a late terminal
+failure on that member. The application decides which proven failures count against its quota.
+
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.
 It checks five independently generated P-256 requests and chains. Ordinary `Formats::PemChain`

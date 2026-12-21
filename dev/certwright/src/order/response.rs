@@ -63,7 +63,9 @@ impl IssuanceEvidence {
         }
     }
 
-    /// Token-free authorization facts on a checked read.
+    /// Token-free authorization facts on a checked read. Check [the signed
+    /// action](crate::Plan::issuance) and the enclosing attempt before using them.
+    /// An inspection or superseded read cannot confer eligibility.
     #[must_use]
     pub fn authorization(&self) -> Option<&crate::AuthorizationObservation> {
         self.authorization.as_deref()

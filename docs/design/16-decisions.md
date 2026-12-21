@@ -641,3 +641,19 @@ self-contained and [check their contents together](../../dev/scripts/test_verify
 term may be absent from a particular dependency graph. An unused exception still fails the check.
 Changing the common list requires updating both files and the policy test. Dependency updates still
 require a review of the resolved versions and notices, even when every license is approved.
+
+## 16.27 Diagnostic authorization reads
+
+An invalid order can reach the caller before any failed authorization is visible locally. The
+[order error](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) alone may not identify the
+affected name. Reusing the last pending observation would misattribute some failures. Extending
+ordinary authorization refresh to terminal parents could issue a live DNS selection for an
+unfinished sibling. Instead allow
+[one diagnostic read](07-orders-dns01.md#diagnosing-an-invalid-order) under the original account and
+return only the existing token-free observation type.
+
+Keep the established authorization route. An observer that recognizes only active reads must add the
+inspection action before enabling this operation. Compare the latest parent and account at admission
+and dispatch, and persist the attempt independently of any per-name decision. A shared URL may
+require a new active refresh before a different order can progress. Each explicit inspection and any
+nonce acquisition spend HTTP credit. Saved v1 records need no new fields.

@@ -243,7 +243,7 @@ fn creation(plan: &Plan) -> Option<ObservationId> {
                 .intent()
                 .creation(),
         ),
-        Issuance::ReadAuthorization(reference) => {
+        Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference) => {
             Some(reference.order().reference().intent().creation())
         }
         Issuance::ReadChallenge(reference) => {
@@ -320,7 +320,9 @@ impl Orders {
                 self.bound(reference)?;
             }
             Some(Issuance::Download(request)) => self.current(request.certificate().order())?,
-            Some(Issuance::ReadAuthorization(reference)) => {
+            Some(
+                Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference),
+            ) => {
                 self.current(reference.order())?;
             }
             Some(Issuance::ReadChallenge(reference)) => {

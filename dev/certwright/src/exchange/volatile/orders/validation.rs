@@ -120,7 +120,9 @@ impl Validation {
 
     pub(super) fn admit(&mut self, plan: &Plan) -> Result<(), FailureKind> {
         match plan.issuance() {
-            Some(Issuance::ReadAuthorization(reference)) => self.begin(plan, reference),
+            Some(
+                Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference),
+            ) => self.begin(plan, reference),
             Some(Issuance::ReadChallenge(reference)) => self.selected(reference),
             Some(Issuance::Acknowledge(proof)) => {
                 self.trigger(plan, proof.challenge())?;
@@ -191,7 +193,13 @@ impl Validation {
             && let Some(row) = self.observed.iter_mut().find(|row| &row.url == facts.url())
         {
             row.terminal |= facts.stops_issuance();
-            let current = row.read == Some(facts.observed_by());
+            // Inspection can narrow a shared member's eligibility. Only an ordinary
+            // refresh can publish a selection, lift a suspension or extend the window.
+            let current = row.read == Some(facts.observed_by())
+                && matches!(
+                    settlement.plan().issuance(),
+                    Some(Issuance::ReadAuthorization(_))
+                );
             if let Some(end) = facts.expires() {
                 row.expiry.observe(current, end);
             }
@@ -210,7 +218,9 @@ impl Validation {
                     })
                     .map(|c| c.url().clone());
             }
-        } else if let Some(Issuance::ReadAuthorization(reference)) = settlement.plan().issuance()
+        } else if let Some(
+            Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference),
+        ) = settlement.plan().issuance()
             && attempt.status == Some(200)
             && attempt.stage == crate::Stage::BodyComplete
             && let Some(row) = self

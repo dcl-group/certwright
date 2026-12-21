@@ -194,6 +194,27 @@ signature. Recheck the remaining grant and all outstanding reservations atomical
    purpose, validity and revocation before use. Only the isolated test server may use
    `Formats::LocalPebble`.
 
+### Diagnose an invalid order
+
+An order can fail while its last observed authorizations are still pending. Stop issuance and check
+`order.error()`. To learn which names failed, take the members from the current invalid
+`OrderSnapshot`. For each separately approved read, call
+`client.inspect_authorization(&op, &account, member).await` under the original account. On restart,
+refresh the account and reread the saved order first.
+
+Check `observed.value.name()` and `observed.value.name().is_wildcard()` together. Read `status()`,
+`expires()` and `challenges()` on the observation. Use `problem.validation_kind()` on a challenge's
+`error()` to recognize a reported cause without logging its text. A processing challenge can include
+an earlier error. A CAA refusal, an expired member or a failed read alone cannot establish a DNS
+validation failure. Keep unresolved cases separate. Deduplicate confirmed failures according to your
+policy, even when you repeat the read.
+
+The observer sees `Issuance::InspectAuthorization` under `Purpose::ReadAuthorization`. Charge each
+exchange and check the same account, creation, current order revision and membership at admission
+and dispatch. The returned `AuthorizationObservation` contains no challenge token or approval.
+Refresh a shared member under a live order before using it again. A learned terminal failure
+continues to block that member.
+
 ### Select an alternate chain
 
 For `Formats::PemChain`, inspect `primary.paths()` and choose a `PathRef`. Each `download_alternate`

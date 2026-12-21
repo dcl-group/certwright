@@ -7,7 +7,7 @@ use std::{
 };
 
 use crate::{
-    AccountClaim, AuthorizationRef, DnsName, FailureKind, OrderObservation, OrderStatus,
+    AccountClaim, AuthorizationRef, DnsName, FailureKind, Issuance, OrderObservation, OrderStatus,
     ReadyOrder, Target, order::Guard,
 };
 
@@ -165,12 +165,27 @@ impl ValidationBook {
 
     // Starting a refresh conservatively withdraws prior permission even if the request
     // never finishes. A newer refresh cannot be rolled back by an older reply.
-    pub(crate) fn begin(&self, reference: &AuthorizationRef) -> Result<Window, FailureKind> {
+    pub(crate) fn begin(&self, action: &Issuance) -> Result<Window, FailureKind> {
+        // RFC 8555 §§7.1.3 and 7.1.6. Expiry can cause the very failure being
+        // investigated. Only the diagnostic read may outlive that issuance window.
+        let (reference, expires) = match action {
+            Issuance::ReadAuthorization(member)
+                if matches!(
+                    member.order().details().status(),
+                    OrderStatus::Pending | OrderStatus::Ready
+                ) =>
+            {
+                (member, member.order().reference().known_expiry)
+            }
+            Issuance::InspectAuthorization(member)
+                if member.order().details().status() == &OrderStatus::Invalid =>
+            {
+                (member, None)
+            }
+            _ => return Err(FailureKind::BindingMismatch),
+        };
         let order = reference.order();
-        if !matches!(
-            order.details().status(),
-            OrderStatus::Pending | OrderStatus::Ready
-        ) || !order.details().authorizations().contains(reference.url())
+        if !order.details().authorizations().contains(reference.url())
             || !reference.view.guard.live()
         {
             return Err(FailureKind::BindingMismatch);
@@ -187,14 +202,15 @@ impl ValidationBook {
             .view
             .guard
             .restricted(vec![Arc::downgrade(&row.authorization)]);
-        Ok((guard, order.reference().known_expiry))
+        Ok((guard, expires))
     }
 
     pub(super) fn publish(
         &self,
         guard: &Guard,
         reference: &AuthorizationRef,
-        facts: &AuthorizationObservation,
+        facts: &Arc<AuthorizationObservation>,
+        journal: &mut Option<Arc<AuthorizationObservation>>,
     ) -> Result<(Weak<()>, Weak<()>), FailureKind> {
         let mut rows = self.entries()?;
         let row = entry(&mut rows, reference.order(), reference.url())?;
@@ -206,8 +222,14 @@ impl ValidationBook {
         if mismatch {
             return Err(FailureKind::BindingMismatch);
         }
+        // A changed identity cannot establish which name failed at this URL.
+        // Keep matching adverse observations even if another read overtook this one.
+        *journal = Some(Arc::clone(facts));
         row.name = Some(facts.name().clone());
-        let expiry = facts.expires().map(|end| row.expiry.observe(live, end));
+        let inspection = reference.order().details().status() == &OrderStatus::Invalid;
+        let expiry = facts
+            .expires()
+            .map(|end| row.expiry.observe(live && !inspection, end));
         if let Some(end) = expiry {
             row.restrict(end);
         }
@@ -221,13 +243,13 @@ impl ValidationBook {
         }
         if facts.suspends_issuance() {
             row.suspend();
-        } else if facts.status() == &AuthorizationStatus::Valid {
+        } else if !inspection && facts.status() == &AuthorizationStatus::Valid {
             row.state = State::Valid(expiry.ok_or(FailureKind::InvalidResponse)?);
-        } else {
+        } else if !inspection {
             row.state = State::Ineligible;
         }
-        if row.eligible.is_none() {
-            // Retain the observation for diagnosis, with no live permission.
+        if inspection || row.eligible.is_none() {
+            // Only a regular refresh on a live order may supply new permissions.
             return Ok((Weak::new(), Weak::new()));
         }
         Ok((

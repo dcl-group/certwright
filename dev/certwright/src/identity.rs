@@ -61,7 +61,8 @@ pub enum Purpose {
     NewOrder,
     /// Read a located order or inspect a listed candidate (RFC 8555 §§6.3 and 7.1.3).
     ReadOrder,
-    /// Read an order-bound authorization (RFC 8555 §7.5).
+    /// Read an order-bound authorization (RFC 8555 §7.5). The journal distinguishes a
+    /// diagnostic [inspection](crate::Issuance::InspectAuthorization) from an active refresh.
     ReadAuthorization,
     /// Read an observed challenge without answering it (RFC 8555 §§6.3 and 7.5.1).
     ReadChallenge,

@@ -298,8 +298,20 @@ fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
             assert!(plan.binding().is_none());
         }
         Purpose::ReadAuthorization => {
-            let Some(Issuance::ReadAuthorization(reference)) = plan.issuance() else {
-                panic!("missing authorization binding")
+            let reference = match plan.issuance() {
+                Some(Issuance::ReadAuthorization(member)) => {
+                    assert_eq!(plan.expires_at(), member.order().details().expires());
+                    member
+                }
+                Some(Issuance::InspectAuthorization(member)) => {
+                    assert_eq!(
+                        member.order().details().status(),
+                        &certwright::OrderStatus::Invalid
+                    );
+                    assert!(plan.expires_at().is_none());
+                    member
+                }
+                _ => panic!("missing authorization binding"),
             };
             let order = reference.order();
             assert!(order.details().authorizations().contains(plan.target()));
@@ -308,7 +320,6 @@ fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
                 Some(order.reference().intent().account().url())
             );
             assert_eq!(plan.target(), reference.url());
-            assert_eq!(plan.expires_at(), order.details().expires());
             assert!(plan.binding().is_none());
         }
         Purpose::Acknowledge | Purpose::ReadChallenge => {
@@ -379,6 +390,40 @@ fn check_finalization(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>
         pin.leaf_fingerprint().as_bytes() == digest(&SHA256, csr.public_key().spki_der()).as_ref()
     );
     assert!(pin.csr_digest().as_bytes() == digest(&SHA256, csr.der()).as_ref());
+}
+
+fn check_validation_evidence(settlement: &Settlement<'_>, id: ObservationId) {
+    let plan = settlement.plan();
+    let response = &settlement.attempt().issuance;
+    if let Some(auth) = response.authorization() {
+        assert_eq!(plan.purpose(), Purpose::ReadAuthorization);
+        assert_eq!(auth.url(), plan.target());
+        assert_eq!(auth.observed_by(), id);
+        if let Some(Issuance::InspectAuthorization(member)) = plan.issuance() {
+            assert_eq!(
+                auth.creation(),
+                member.order().reference().intent().creation()
+            );
+            assert!(
+                member
+                    .order()
+                    .reference()
+                    .intent()
+                    .names()
+                    .contains(auth.name())
+            );
+            assert_eq!(settlement.attempt().effect, Certainty::NotApplicable);
+            assert!(response.order().is_none() && response.challenge().is_none());
+        }
+    }
+    if let Some(challenge) = response.challenge() {
+        assert!(matches!(
+            plan.purpose(),
+            Purpose::Acknowledge | Purpose::ReadChallenge
+        ));
+        assert_eq!(challenge.details().url(), plan.target());
+        assert_eq!(challenge.observed_by(), id);
+    }
 }
 
 impl Observer for Journal {
@@ -588,19 +633,7 @@ impl Observer for Journal {
             assert_eq!(settlement.body_charge(), alternate.pem().len());
             assert!(alternate.paths().is_empty() && response.primary().is_none());
         }
-        if let Some(auth) = response.authorization() {
-            assert_eq!(plan.purpose(), Purpose::ReadAuthorization);
-            assert_eq!(auth.url(), plan.target());
-            assert_eq!(auth.observed_by(), id);
-        }
-        if let Some(challenge) = response.challenge() {
-            assert!(matches!(
-                plan.purpose(),
-                Purpose::Acknowledge | Purpose::ReadChallenge
-            ));
-            assert_eq!(challenge.details().url(), plan.target());
-            assert_eq!(challenge.observed_by(), id);
-        }
+        check_validation_evidence(&settlement, id);
         if plan.purpose() == Purpose::ReadOrder
             && let Some(stop) = self.log.lock().unwrap().stop_at_order_commit.take()
         {

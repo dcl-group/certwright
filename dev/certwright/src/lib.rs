@@ -32,6 +32,8 @@
 //! Use [`Client::read_order`] to check progress after validation. If creation already returned
 //! a current [ready order](OrderSnapshot::ready), no extra read is required. Submit the caller's
 //! signed CSR with [`Client::finalize_csr`] only while the order remains eligible.
+//! Use [`Client::inspect_authorization`] to diagnose a member of an invalid order. Its
+//! [observation](AuthorizationObservation) carries no DNS-01 approval or validation token.
 //! [`Client::download`] returns one unverified [`Primary`]. Select a [`PathRef`] from its
 //! [paths](Primary::paths) for each explicit [`Client::download_alternate`] call. Check
 //! identity and trust independently for every candidate.

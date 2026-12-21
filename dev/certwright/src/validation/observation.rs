@@ -127,6 +127,9 @@ impl ChallengeDetails {
 }
 
 /// Facts from one signed authorization read, suitable for a protected journal.
+/// [Inspection](crate::Client::inspect_authorization) returns only these facts.
+/// The name includes the wildcard marker. A [challenge error](ChallengeDetails::error)
+/// can be classified with [`Problem::validation_kind`] independently of its status.
 #[derive(Clone)]
 pub struct AuthorizationObservation {
     pub(super) creation: ObservationId,

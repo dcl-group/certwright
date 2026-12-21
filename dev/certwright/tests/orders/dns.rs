@@ -856,3 +856,5 @@ fn an_invalid_direct_challenge_withdraws_an_earlier_sibling_approval() {
 mod diagnostics;
 #[path = "dns/eligibility.rs"]
 mod eligibility;
+#[path = "dns/inspection.rs"]
+mod inspection;

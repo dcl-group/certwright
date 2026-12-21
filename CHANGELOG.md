@@ -342,3 +342,6 @@
   JSON feature selections and keep the NCSA exception specific to the locked fuzz engine.
 - Classify issuer validation problems by exact type with `ValidationProblemKind`. Keep unknown types
   available for protected inspection without using remote text in routine diagnostics.
+- Add `Client::inspect_authorization` to identify a failed member of an invalid order without
+  reopening issuance. The observer sees `Issuance::InspectAuthorization` on the existing read route.
+  Keep any shared terminal restriction and return only token-free observations.

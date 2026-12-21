@@ -70,6 +70,7 @@ opaque!(
     ListedCandidate,
     CandidateEvidence,
     AuthorizationRef,
+    AuthorizationObservation,
     AuthorizationSnapshot,
     ChallengeRef,
     ChallengeSnapshot,
@@ -269,6 +270,7 @@ pub enum Issuance {
     InspectOrder(ListedCandidate),
     ReadOrder(OrderReference),
     ReadAuthorization(AuthorizationRef),
+    InspectAuthorization(AuthorizationRef),
     ReadChallenge(Arc<ChallengeRef>),
     Acknowledge(Acknowledgment),
     Download(Download),
@@ -1040,6 +1042,12 @@ pub trait Operations {
         account: &Account<'_, impl Signer, impl Registry>,
         authorization: &AuthorizationRef,
     ) -> impl Future<Output = Outcome<AuthorizationSnapshot>> + Send;
+    fn inspect_authorization(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, impl Signer, impl Registry>,
+        authorization: &AuthorizationRef,
+    ) -> impl Future<Output = Outcome<AuthorizationObservation>> + Send;
     fn dns01(
         &self,
         op: &OperationContext<'_>,

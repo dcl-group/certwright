@@ -43,6 +43,11 @@ request and effect counters. Keep the CA alive while restarting the worker.
 
 Additional negative cases for the same checks follow.
 
+- DNS checks a terminal order with a valid apex and an invalid wildcard. Repeat the
+  [inspection](../../dev/certwright/tests/orders/dns/inspection.rs) and count one failed name.
+  Exercise CAA, expiry, an unavailable member, conflicting bindings, a stale order, a foreign
+  account and loss of header acknowledgment. Delay an inspection until a different order has
+  refreshed the shared member. Keep the terminal fact without restoring any former permission.
 - SCOPE, CONSENT, REVOKE and DNS swap EAB credentials and issuance DER between accounts sharing
   names, then change a challenge token or wildcard flag. Expect no unauthorized MAC, signing, DNS
   material or submission.
