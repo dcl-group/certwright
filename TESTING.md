@@ -126,11 +126,12 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 6. Build a separate test application against **both** extracted packages. The main dependency is the
    client with HTTPS. Only its tests depend on the independent mock. Check both local dependency
    edges, exact source paths, provider selection, registry releases and checksums. Copy the
-   exchange, account, order, competing read, parallel order, finalization, revocation, trust
+   exchange, HTTPS, account, order, competing read, parallel order, finalization, revocation, trust
    rotation and worker suites to that application. Import the worker and supervisor modules directly
    from the extracted example. Check required names before running the tests, since an unavailable
    feature could otherwise select zero cases. Subtract the ignored cases from the full listing. A
-   required case must run in a normal invocation.
+   required case must run in a normal invocation. Match the test application's version to the client
+   so the independent peer can check the exact User-Agent.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal

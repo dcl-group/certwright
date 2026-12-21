@@ -441,10 +441,10 @@ def consumer_inputs(tests):
     (tests / "jwk").write_text(json.dumps(flow["jwk"]), encoding="ascii")
 
 
-def consumer_header(name, package):
+def consumer_header(name, package, *, version="0.0.0"):
     """Keep the repository's license and MSRV on the copied examples and tests."""
     return (
-        f'[workspace]\n[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n'
+        f'[workspace]\n[package]\nname = "{name}"\nversion = "{version}"\nedition = "2024"\n'
         f'rust-version = "{package["rust_version"]}"\nlicense = "{package["license"]}"\npublish = false\n'
     )
 
@@ -702,6 +702,7 @@ def verify_pair(output, roots, package, cargo, locked):
     tests.mkdir(parents=True)
     suites = (
         "exchange",
+        "https",
         "accounts",
         "account_recovery",
         "orders",
@@ -720,8 +721,11 @@ def verify_pair(output, roots, package, cargo, locked):
     shutil.copytree(
         restart, consumer / "examples/restart", ignore=shutil.ignore_patterns("main.rs")
     )
+    directory = WORKSPACE / CLIENT / "tests"
+    (tests / "support").mkdir()
+    discovery = Path("support/directory_cases.rs")
+    shutil.copyfile(directory / discovery, tests / discovery)
     for suite in suites:
-        directory = WORKSPACE / CLIENT / "tests"
         shutil.copyfile(directory / f"{suite}.rs", tests / f"{suite}.rs")
         for path in (directory / suite).rglob("*.rs"):
             target = tests / path.relative_to(directory)
@@ -730,7 +734,8 @@ def verify_pair(output, roots, package, cargo, locked):
     # Forward the shipped client's HTTPS and provider flags. Use the same feature sets
     # for the direct test imports, with no ambient development dependencies.
     parts = [
-        consumer_header(name, package),
+        # The HTTPS peer checks the client version in User-Agent against CARGO_PKG_VERSION.
+        consumer_header(name, package, version=package["version"]),
         f'[features]\nhttps = ["{CLIENT}/https", "aws-lc-rs"]\n'
         f'aws-lc-rs = ["{CLIENT}/aws-lc-rs"]\n[dependencies]\n',
     ]
@@ -779,6 +784,14 @@ def verify_pair(output, roots, package, cargo, locked):
             "either::hard_drop_releases_the_suspended_owner_at_each_wait_and_preserves_the_debit: test",
             "either::start_and_read_failures_are_final_for_the_dispatch: test",
             "either::a_local_adapter_and_the_https_connector_share_one_client_type: test",
+            "missing_roots_and_invalid_der_fail_before_resolution: test",
+            "an_unusable_prepared_key_cannot_authorize_the_peer: test",
+            "prepared_anchors_retain_their_name_constraints: test",
+            "trust_and_hostname_failures_never_advance_to_another_candidate: test",
+            "a_tcp_failure_can_advance_within_the_original_resolution: test",
+            "connection::a_resolver_certificate_error_is_not_an_acme_peer_rejection: test",
+            "connection::a_dropped_handshake_is_a_transport_failure: test",
+            "registration::certificate_rejection_preserves_the_nonce_or_registration_debit_and_pin_state: test",
             "binding::a_generic_refusal_and_lookup_miss_leave_the_eab_registration_pending: test",
             "contacts::a_second_omission_leaves_the_last_contact_clear_unconfirmed: test",
             "lookup::an_exact_parent_problem_requires_settlement_and_keeps_the_pending_role: test",
@@ -838,7 +851,10 @@ def verify_pair(output, roots, package, cargo, locked):
             "dns::inspection::an_unavailable_member_costs_one_signed_read_and_proves_no_validation_result: test",
             "dns::inspection::an_interrupted_inspection_preserves_the_debit_without_reading_the_body: test",
             "dns::inspection::inspecting_a_shared_valid_member_cannot_authorize_finalization: test",
+            "dns::inspection::a_fresh_active_read_can_resolve_an_ambiguous_inspection: test",
+            "dns::inspection::a_fresh_active_read_cannot_erase_a_proven_failure: test",
             "dns::inspection::inspection_never_selects_a_pending_challenge_or_follows_its_target: test",
+            "authorization::diagnostic_debit_follows_the_live_revision_on_parent_and_nonce_child: test",
             "dns::a_terminal_sibling_stops_dns_material_approval_and_submission_on_this_order: test",
             "dns::eligibility::a_denied_challenge_route_still_preserves_a_terminal_sibling: test",
             "dns::eligibility::unresolved_siblings_require_a_new_authorization_read_and_approval: test",
@@ -955,6 +971,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "a_truncated_submission_fences_only_its_order_and_keeps_its_pin: test",
             "authorization::a_shared_terminal_failure_survives_reversed_settlement_and_a_fresh_read: test",
             "authorization::a_delayed_inspection_restricts_a_shared_member_without_restoring_its_parent: test",
+            "authorization::a_delayed_ambiguous_inspection_requires_an_independent_refresh: test",
             "authorization::a_shorter_shared_window_limits_both_nonce_and_submission: test",
             "authorization::a_terminal_private_member_leaves_the_other_submission_live: test",
             "authorization::agreeing_reads_keep_the_shared_member_usable: test",
