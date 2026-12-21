@@ -100,6 +100,23 @@ REQUIRED = {
     "src/lib.rs",
 }
 OTHER_OFFLINE_EXAMPLES = {"account", "minimal", "scheduler", "restart"}
+# Exercise the same public workflows against unified JSON features and both archives.
+PAIRED_SUITES = (
+    "exchange",
+    "https",
+    "accounts",
+    "account_recovery",
+    "orders",
+    "order_recovery",
+    "order_concurrency",
+    "finalization",
+    "revocation",
+    "parallel_orders",
+    "restart",
+    "replacement_recovery",
+    "trust_rotation",
+)
+PAIRED_FLAGS = tuple(flag for suite in PAIRED_SUITES for flag in ("--test", suite))
 
 
 def require(condition, message):
@@ -707,21 +724,6 @@ def verify_pair(output, roots, package, cargo, locked):
     consumer = output / name
     tests = consumer / "tests"
     tests.mkdir(parents=True)
-    suites = (
-        "exchange",
-        "https",
-        "accounts",
-        "account_recovery",
-        "orders",
-        "order_recovery",
-        "order_concurrency",
-        "finalization",
-        "revocation",
-        "parallel_orders",
-        "restart",
-        "replacement_recovery",
-        "trust_rotation",
-    )
     # Exercise the shipped application modules, including the private store and signer.
     # Only the peer, issuer, launcher and assertions come from repository tests.
     restart = roots[CLIENT] / "examples/restart"
@@ -732,7 +734,7 @@ def verify_pair(output, roots, package, cargo, locked):
     (tests / "support").mkdir()
     discovery = Path("support/directory_cases.rs")
     shutil.copyfile(directory / discovery, tests / discovery)
-    for suite in suites:
+    for suite in PAIRED_SUITES:
         shutil.copyfile(directory / f"{suite}.rs", tests / f"{suite}.rs")
         for path in (directory / suite).rglob("*.rs"):
             target = tests / path.relative_to(directory)
@@ -776,8 +778,7 @@ def verify_pair(output, roots, package, cargo, locked):
     require(
         {CLIENT, MOCK} | PROVIDER | TRANSPORT <= active, "Incomplete paired consumer"
     )
-    flags = [flag for suite in suites for flag in ("--test", suite)]
-    args = ("test", "--frozen", "--all-features", *flags)
+    args = ("test", "--frozen", "--all-features", *PAIRED_FLAGS)
     # A missing feature or accidental cfg must not turn a required suite into a zero-test pass.
     names = runnable_cases(cargo, consumer, args)
     verify_workflows(
@@ -863,6 +864,10 @@ def verify_pair(output, roots, package, cargo, locked):
             "dns::inspection::a_fresh_active_read_can_resolve_an_ambiguous_inspection: test",
             "dns::inspection::a_fresh_active_read_cannot_erase_a_proven_failure: test",
             "dns::inspection::inspection_never_selects_a_pending_challenge_or_follows_its_target: test",
+            "dns::an_unusable_or_out_of_scope_authorization_never_triggers_a_challenge: test",
+            "dns::selection::an_unusable_choice_still_binds_the_member_before_diagnosis: test",
+            "dns::selection::an_unusable_choice_preserves_the_shared_deadline_after_a_refresh_without_expiry: test",
+            "dns::selection::an_unresolved_choice_cannot_extend_a_previously_known_deadline: test",
             "dns::a_terminal_sibling_stops_dns_material_approval_and_submission_on_this_order: test",
             "dns::eligibility::a_denied_challenge_route_still_preserves_a_terminal_sibling: test",
             "dns::eligibility::unresolved_siblings_require_a_new_authorization_read_and_approval: test",
@@ -1199,33 +1204,7 @@ def main():
             "--test",
             "approval",
         )
-        cargo(
-            *command,
-            "--features",
-            f"https,{unified}",
-            "--test",
-            "accounts",
-            "--test",
-            "account_recovery",
-            "--test",
-            "order_recovery",
-            "--test",
-            "order_concurrency",
-            "--test",
-            "finalization",
-            "--test",
-            "revocation",
-            "--test",
-            "parallel_orders",
-            "--test",
-            "restart",
-            "--test",
-            "replacement_recovery",
-            "--test",
-            "trust_rotation",
-            "--test",
-            "orders",
-        )
+        cargo(*command, "--features", f"https,{unified}", *PAIRED_FLAGS)
 
         dirty_flag = ["--allow-dirty"] if options.allow_dirty else []
         cargo("package", "--workspace", "--frozen", *dirty_flag)
