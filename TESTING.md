@@ -241,6 +241,9 @@ cargo test --locked -p certwright --features https --test restart --test replace
   members under the issuing account. Compare the signed target and the observation in settlement.
   Distinguish a failed wildcard from its valid base, expiry and CAA. Repeat a read, lose a header
   acknowledgment and withhold a member. No inspection can authorize another challenge or CSR.
+  [Replace the parent observation](dev/certwright/tests/order_concurrency/authorization.rs) before
+  and after the debit, on both the nonce child and the signed inspection. Preserve any committed
+  debit, withhold the stale request and confirm a fresh inspection still works.
 - Compare the [published identifier examples](dev/certwright/tests/ari_identifier.rs) with the
   original AKI and serial octets. Check
   [every issuer name](dev/certwright/tests/ari_identifier/issuer.rs) with and without a key,

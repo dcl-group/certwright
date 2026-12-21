@@ -194,3 +194,69 @@ fn shorter_window(cut: Cut) {
         assert_eq!(attempt.pin.as_ref().unwrap().released, Some(release));
     });
 }
+
+// RFC 8555 §§6.3, 6.5 and 7.5. Even an identical invalid reread supersedes its parent.
+#[test]
+fn diagnostic_debit_follows_the_live_revision_on_parent_and_nonce_child() {
+    use super::peer::ORDER;
+    for warm in [true, false] {
+        for cut in [Cut::BeforeDebit, Cut::AfterDebit] {
+            let committed = matches!(cut, Cut::AfterDebit);
+            with_debits(9, if committed { 10 } else { 9 }, &[3, 5], |p, account| {
+                let pending = p.create(account, &OrderStatus::Pending);
+                let body = p.body("invalid");
+                p.post(ORDER, "BA", "", &body, warm.then_some("BQ"));
+                let invalid = p
+                    .run(p.client.read_order(&p.op(), account, pending.reference()))
+                    .unwrap()
+                    .value;
+                assert_eq!(invalid.status(), &OrderStatus::Invalid);
+                let op = p.op();
+                let mut inspection = pin!(p.client.inspect_authorization(
+                    &op,
+                    account,
+                    &invalid.authorizations()[1]
+                ));
+                p.park(cut, inspection.as_mut());
+                p.nonce("Bg");
+                p.post(ORDER, "Bg", "", &body, Some("Bw"));
+                let newer = p
+                    .run(p.client.read_order(&p.op(), account, invalid.reference()))
+                    .unwrap()
+                    .value;
+                assert_eq!(newer.status(), &OrderStatus::Invalid);
+                assert!(newer.observation().revision() > invalid.observation().revision());
+                let failure = p.run(inspection).unwrap_err();
+                assert_eq!(failure.kind, FailureKind::BindingMismatch);
+                assert_eq!(failure.effect, Certainty::NotApplicable);
+                assert_eq!(failure.evidence.attempts.len(), if warm { 1 } else { 2 });
+                let row = failure.evidence.decisive_attempt().unwrap();
+                assert_eq!(
+                    row.purpose,
+                    if warm {
+                        Purpose::ReadAuthorization
+                    } else {
+                        Purpose::NewNonce
+                    }
+                );
+                assert_eq!(row.dispatched(), committed);
+                assert_eq!(row.settled, committed);
+                assert!(
+                    !row.handed_off()
+                        && row.status.is_none()
+                        && row.issuance.authorization().is_none()
+                );
+                p.post(WILDCARD, "Bw", "", CURRENT, None);
+                let result = p
+                    .run(p.client.inspect_authorization(
+                        &p.op(),
+                        account,
+                        &newer.authorizations()[1],
+                    ))
+                    .unwrap();
+                assert_eq!(result.value.status(), &AuthorizationStatus::Valid);
+                assert!(newer.ready().is_none());
+            });
+        }
+    }
+}

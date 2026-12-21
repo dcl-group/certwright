@@ -820,6 +820,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "authorization::a_shorter_authorization_withdraws_a_signed_finalization_before_dispatch: test",
             "authorization::a_shorter_authorization_during_dispatch_prevents_the_finalization_debit: test",
             "authorization::withdrawal_after_the_debit_settles_without_handing_over_the_csr: test",
+            "authorization::diagnostic_debit_follows_the_live_revision_on_parent_and_nonce_child: test",
             "sibling::a_delayed_unknown_challenge_pauses_siblings_after_a_parent_refresh: test",
             "sibling::an_overlapping_unknown_sibling_retires_the_prior_approval: test",
             "sibling::overlapping_siblings_retain_elapsed_expiry_through_an_omission: test",
