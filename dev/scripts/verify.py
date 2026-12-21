@@ -694,6 +694,13 @@ def runnable_cases(cargo, consumer, args):
     return names() - names("--ignored")
 
 
+def verify_workflows(runnable, required):
+    """Keep the required names distinct and check the non-ignored listing."""
+    names = set(required)
+    require(len(names) == len(required), "Duplicate required workflow case")
+    require(names <= runnable, "Expected the public workflow and recovery suites")
+
+
 def verify_pair(output, roots, package, cargo, locked):
     """Run the public workflows in a consumer with both extracted packages."""
     name = "certwright-pair"
@@ -773,8 +780,9 @@ def verify_pair(output, roots, package, cargo, locked):
     args = ("test", "--frozen", "--all-features", *flags)
     # A missing feature or accidental cfg must not turn a required suite into a zero-test pass.
     names = runnable_cases(cargo, consumer, args)
-    require(
-        {
+    verify_workflows(
+        names,
+        (
             "creation_needs_an_explicit_role_commit_before_a_bound_read: test",
             "either::both_body_types_keep_one_dispatch_and_the_selected_policy: test",
             "either::either_preflight_can_stop_before_allocation: test",
@@ -791,6 +799,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "a_tcp_failure_can_advance_within_the_original_resolution: test",
             "connection::a_resolver_certificate_error_is_not_an_acme_peer_rejection: test",
             "connection::a_dropped_handshake_is_a_transport_failure: test",
+            "cancellation::canceling_a_pending_handshake_preserves_the_debit: test",
             "registration::certificate_rejection_preserves_the_nonce_or_registration_debit_and_pin_state: test",
             "binding::a_generic_refusal_and_lookup_miss_leave_the_eab_registration_pending: test",
             "contacts::a_second_omission_leaves_the_last_contact_clear_unconfirmed: test",
@@ -854,7 +863,6 @@ def verify_pair(output, roots, package, cargo, locked):
             "dns::inspection::a_fresh_active_read_can_resolve_an_ambiguous_inspection: test",
             "dns::inspection::a_fresh_active_read_cannot_erase_a_proven_failure: test",
             "dns::inspection::inspection_never_selects_a_pending_challenge_or_follows_its_target: test",
-            "authorization::diagnostic_debit_follows_the_live_revision_on_parent_and_nonce_child: test",
             "dns::a_terminal_sibling_stops_dns_material_approval_and_submission_on_this_order: test",
             "dns::eligibility::a_denied_challenge_route_still_preserves_a_terminal_sibling: test",
             "dns::eligibility::unresolved_siblings_require_a_new_authorization_read_and_approval: test",
@@ -1062,9 +1070,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "service::vault::tests::a_reordered_or_modified_record_cannot_supply_history: test",
             "service::vault::tests::only_the_current_writer_can_advance_the_exact_file_boundary: test",
             "spending_the_last_download_attempt_or_reaching_expiry_stops_before_discovery: test",
-        }
-        <= names,
-        "Expected the public workflow and recovery suites",
+        ),
     )
     print("Checking public workflows against both extracted packages", flush=True)
     cargo(*args, cwd=consumer)

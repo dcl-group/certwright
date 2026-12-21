@@ -31,6 +31,7 @@ from verify import (
     verify_policy,
     verify_resolution,
     verify_tree,
+    verify_workflows,
 )
 
 EDGE = 'certwright-mock = { path = "../mock" }'
@@ -392,7 +393,13 @@ class MockPolicy(unittest.TestCase):
         args = ("test", "--frozen", "--quiet", "--test", "orders", "--all-features")
         listing = cargo(*args, "--", "--list", cwd=self.dev, capture=True)
         self.assertIn(b"paused: test", listing.splitlines())
-        self.assertEqual(runnable_cases(cargo, self.dev, args), {"active: test"})
+        runnable = runnable_cases(cargo, self.dev, args)
+        self.assertEqual(runnable, {"active: test"})
+        verify_workflows(runnable, ("active: test",))
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            verify_workflows(runnable, ("active: test", "active: test"))
+        with self.assertRaisesRegex(ValueError, "Expected"):
+            verify_workflows(runnable, ("active: test", "paused: test"))
 
     def test_feature_matrix(self):
         features = {"default": [], "aws-lc-rs": [], "https": []}
