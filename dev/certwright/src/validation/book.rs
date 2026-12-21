@@ -2,13 +2,14 @@
 //! The observer checks cross-process state separately (design §§7.2, 7.4 and 10.1).
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::SystemTime,
 };
 
 use crate::{
     AccountClaim, AuthorizationRef, DnsName, FailureKind, Issuance, OrderObservation, OrderStatus,
-    ReadyOrder, Target, order::Guard,
+    Purpose, ReadyOrder, Target,
+    order::{Dependency, Guard},
 };
 
 use super::{
@@ -29,12 +30,12 @@ pub(crate) struct ValidationBook {
 struct Entry {
     claim: AccountClaim,
     url: Target,
-    name: Option<DnsName>,
+    name: Arc<OnceLock<DnsName>>,
     authorization: Arc<()>,
     challenge: Arc<()>,
     state: State,
     // None is terminal. A temporary stop may be lifted by an independent read.
-    eligible: Option<TriggerWindow>,
+    eligible: Option<ValidationWindow>,
     expiry: AuthorizationExpiry,
 }
 
@@ -71,12 +72,12 @@ impl AuthorizationExpiry {
 // All live decisions for this member share one marker. Keep only the latest
 // cutoff they might use. A shorter observation invalidates the whole group.
 #[derive(Default)]
-struct TriggerWindow {
+struct ValidationWindow {
     marker: Arc<()>,
     through: Option<SystemTime>,
 }
 
-impl TriggerWindow {
+impl ValidationWindow {
     fn protect(&mut self, until: SystemTime) -> Weak<()> {
         self.through = Some(if Arc::weak_count(&self.marker) == 0 {
             until
@@ -115,11 +116,11 @@ fn entry<'a>(
     rows.push(Entry {
         claim: claim.clone(),
         url: url.clone(),
-        name: None,
+        name: Arc::default(),
         authorization: Arc::new(()),
         challenge: Arc::new(()),
         state: State::Unseen,
-        eligible: Some(TriggerWindow::default()),
+        eligible: Some(ValidationWindow::default()),
         expiry: AuthorizationExpiry::default(),
     });
     rows.last_mut().ok_or(FailureKind::Observer)
@@ -145,12 +146,7 @@ impl ValidationBook {
         let mut rows = self.entries()?;
         for url in details.authorizations() {
             let row = entry(&mut rows, observed, url)?;
-            if row.eligible.is_none()
-                || row
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| !observed.reference().intent().names().contains(name))
-            {
+            if row.eligible.is_none() || !row.matches(observed) {
                 return Err(FailureKind::BindingMismatch);
             }
             match row.state {
@@ -158,7 +154,7 @@ impl ValidationBook {
                 State::Ineligible | State::Suspended => return Err(FailureKind::PolicyDenied),
                 State::Valid(end) => expires = earlier(expires, Some(end)),
             }
-            epochs.push(Arc::downgrade(&row.authorization));
+            epochs.push(Dependency::Epoch(Arc::downgrade(&row.authorization)));
         }
         Ok((order.0.guard.restricted(epochs), expires))
     }
@@ -201,7 +197,7 @@ impl ValidationBook {
         let guard = reference
             .view
             .guard
-            .restricted(vec![Arc::downgrade(&row.authorization)]);
+            .restricted(vec![Dependency::Epoch(Arc::downgrade(&row.authorization))]);
         Ok((guard, expires))
     }
 
@@ -216,7 +212,7 @@ impl ValidationBook {
         let mut rows = self.entries()?;
         let row = entry(&mut rows, reference.order(), reference.url())?;
         let live = guard.live();
-        let mismatch = row.name.as_ref().is_some_and(|known| known != facts.name());
+        let mismatch = row.name.get_or_init(|| facts.name().clone()) != facts.name();
         if mismatch || facts.stops_issuance() {
             row.stop();
         }
@@ -226,7 +222,6 @@ impl ValidationBook {
         // A changed identity cannot establish which name failed at this URL.
         // Keep matching adverse observations even if another read overtook this one.
         *journal = Some(Arc::clone(facts));
-        row.name = Some(facts.name().clone());
         // A refused selection or route can restrict an existing window. Only
         // a resolved active read may replace it or clear a previous suspension.
         let suspended = facts.suspends_issuance();
@@ -297,13 +292,19 @@ impl ValidationBook {
 }
 
 impl Entry {
+    fn matches(&self, order: &OrderObservation) -> bool {
+        self.name
+            .get()
+            .is_none_or(|name| order.reference().intent().names().contains(name))
+    }
+
     fn suspend(&mut self) {
         // A read already in flight cannot reconcile the new observation.
         // Withdraw any outstanding finalization plan as well as DNS approvals.
         self.authorization = Arc::new(());
         self.state = State::Suspended;
         if let Some(window) = &mut self.eligible {
-            *window = TriggerWindow::default();
+            *window = ValidationWindow::default();
         }
     }
 
@@ -317,7 +318,7 @@ impl Entry {
         if let Some(window) = &mut self.eligible
             && window.through.is_some_and(|prior| end < prior)
         {
-            *window = TriggerWindow::default();
+            *window = ValidationWindow::default();
         }
     }
 
@@ -334,13 +335,16 @@ impl ChallengeRef {
             && self.challenge_epoch.strong_count() != 0
     }
 
-    // Keep an explicit read available for reconciliation. A trigger also needs
-    // a live approval window across all required authorizations (design §7.2).
-    pub(crate) fn window(&self, trigger: Option<&ValidationBook>) -> Result<Window, FailureKind> {
+    // Reconciliation depends on the selected member's retained expiry.
+    // A trigger also requires all siblings to remain eligible (design §7.2).
+    pub(crate) fn window(
+        &self,
+        book: &ValidationBook,
+        purpose: Purpose,
+    ) -> Result<Window, FailureKind> {
         if !self.live()
             || self.parent.order().details().status() != &OrderStatus::Pending
             || self.facts.status() != &AuthorizationStatus::Pending
-            || (trigger.is_some() && self.details.status() != &ChallengeStatus::Pending)
             || matches!(
                 self.details.status(),
                 ChallengeStatus::Invalid | ChallengeStatus::Unknown(_)
@@ -349,32 +353,45 @@ impl ChallengeRef {
             return Err(FailureKind::BindingMismatch);
         }
         let order = self.parent.order();
+        let members = match purpose {
+            Purpose::ReadChallenge => std::slice::from_ref(self.parent.url()),
+            Purpose::Acknowledge if self.details.status() == &ChallengeStatus::Pending => {
+                order.details().authorizations()
+            }
+            _ => return Err(FailureKind::BindingMismatch),
+        };
         let mut cutoff = earlier(order.reference().known_expiry, self.facts.expires());
         let mut dependencies = vec![
-            self.authorization_epoch.clone(),
-            self.challenge_epoch.clone(),
+            Dependency::Epoch(self.authorization_epoch.clone()),
+            Dependency::Epoch(self.challenge_epoch.clone()),
         ];
-        if let Some(book) = trigger {
-            let mut rows = book.entries()?;
-            let members = order.details().authorizations();
-            dependencies
-                .try_reserve_exact(members.len())
-                .map_err(|_| FailureKind::BudgetExhausted)?;
-            for url in members {
-                let row = entry(&mut rows, order, url)?;
-                if row.eligible.is_none() || matches!(row.state, State::Suspended) {
-                    return Err(FailureKind::BindingMismatch);
-                }
-                cutoff = earlier(cutoff, row.expiry.known());
+        dependencies
+            .try_reserve_exact(members.len().saturating_mul(2))
+            .map_err(|_| FailureKind::BudgetExhausted)?;
+        let mut rows = book.entries()?;
+        for url in members {
+            let row = entry(&mut rows, order, url)?;
+            if row.eligible.is_none()
+                || matches!(row.state, State::Suspended)
+                || !row.matches(order)
+            {
+                return Err(FailureKind::BindingMismatch);
             }
-            // RFC 8555 §7.1.3 requires expires on pending orders. Enroll each
-            // member for exactly the common cutoff under the same lock.
-            let until = cutoff.ok_or(FailureKind::BindingMismatch)?;
-            for url in members {
-                let row = entry(&mut rows, order, url)?;
-                let window = row.eligible.as_mut().ok_or(FailureKind::BindingMismatch)?;
-                dependencies.push(window.protect(until));
+            if row.name.get().is_none() {
+                dependencies.push(Dependency::Member(
+                    Arc::clone(&row.name),
+                    order.reference().intent().names().clone(),
+                ));
             }
+            cutoff = earlier(cutoff, row.expiry.known());
+        }
+        // RFC 8555 §7.1.3 requires expires on pending orders. Enroll each
+        // member for exactly the common cutoff under the same lock.
+        let until = cutoff.ok_or(FailureKind::BindingMismatch)?;
+        for url in members {
+            let row = entry(&mut rows, order, url)?;
+            let window = row.eligible.as_mut().ok_or(FailureKind::BindingMismatch)?;
+            dependencies.push(Dependency::Epoch(window.protect(until)));
         }
         Ok((self.parent.view.guard.restricted(dependencies), cutoff))
     }

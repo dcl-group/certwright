@@ -18,11 +18,13 @@ use certwright::{
     Dispatch, DispatchRequest, Evidence, ExclusionWitness, IsolatedRegistry, Issuance, JournalId,
     Method, Observation, ObservationKind, Observer, OperationContext, OperationId, PinBinding,
     PinPurpose, PinReservation, Plan, Purpose, Registry, RegistryId, RegistryResult, ReleaseKind,
-    ReleaseProof, Scope, Settlement, UnsentProof, VolatileObserver,
+    ReleaseProof, Scope, Settlement, Stage, UnsentProof, VolatileObserver,
 };
 
 #[derive(Default)]
 pub(super) struct Gates {
+    pub(super) before_admission: AtomicBool,
+    pub(super) after_admission: AtomicBool,
     pub(super) headers: AtomicBool,
     pub(super) settlement: AtomicBool,
     pub(super) dispatch: AtomicBool,
@@ -48,6 +50,7 @@ pub(super) struct Log {
     debits: Vec<AttemptId>,
     heads: Vec<AttemptId>,
     closed: BTreeSet<AttemptId>,
+    pub(super) unsent_triggers: BTreeSet<AttemptId>,
     pub(super) committed: Vec<AttemptSummary>,
     pub(super) decoded: Vec<AttemptId>,
     pins: BTreeMap<AttemptId, ExclusionWitness>,
@@ -116,7 +119,11 @@ impl Log {
                     (row.body_bytes, row.body_grant)
                 );
             } else {
-                assert!(self.closed.contains(&row.id) && !self.grants.contains_key(&row.id));
+                assert!(self.closed.contains(&row.id) && !self.debits.contains(&row.id));
+                assert_eq!(
+                    self.grants.contains_key(&row.id),
+                    matches!(row.stage, Stage::Admitted | Stage::Signed)
+                );
                 assert!(row.body_grant.is_none() && !row.settled);
             }
             assert_eq!(
@@ -233,9 +240,16 @@ impl Observer for Journal {
         check_pin(plan);
         let id = plan.attempt();
         let fields = (plan.operation(), plan.purpose(), plan.expires_at());
+        let read = plan.purpose() == Purpose::ReadAuthorization;
+        if read {
+            pause(&self.gates.before_admission).await;
+        }
         let admission = self.inner.admit(request).await?;
         if matches!(admission, Admission::Grant(_)) {
             assert!(self.log.lock().unwrap().grants.insert(id, fields).is_none());
+        }
+        if read {
+            pause(&self.gates.after_admission).await;
         }
         Ok(admission)
     }
@@ -249,15 +263,22 @@ impl Observer for Journal {
             request.witness().map(ExclusionWitness::binding),
             plan.binding()
         );
-        if plan.purpose() == Purpose::Finalize {
+        if matches!(plan.purpose(), Purpose::Finalize | Purpose::Acknowledge) {
             pause(&self.gates.dispatch).await;
         }
         let result = self.inner.dispatch(request).await?;
-        assert!(matches!(result, Dispatch::Recorded(_)));
         let mut log = self.log.lock().unwrap();
         assert!(!log.debits.contains(&id));
         assert_eq!(log.grants[&id], fields);
-        log.debits.push(id);
+        match result {
+            Dispatch::Recorded(_) => log.debits.push(id),
+            Dispatch::Unsent(certwright::FailureKind::BindingMismatch, _)
+                if fields.1 == Purpose::Acknowledge =>
+            {
+                assert!(log.closed.insert(id) && log.unsent_triggers.insert(id));
+            }
+            _ => panic!("unexpected dispatch decision"),
+        }
         Ok(result)
     }
 

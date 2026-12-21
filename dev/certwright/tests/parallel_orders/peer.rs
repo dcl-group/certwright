@@ -203,7 +203,10 @@ impl Peer {
             .dispatched()
             .filter(|row| row.method == Method::Post)
             .count();
-        assert_eq!(self.signer.signatures.load(SeqCst), posts);
+        assert_eq!(
+            self.signer.signatures.load(SeqCst),
+            posts.checked_add(log.unsent_triggers.len()).unwrap()
+        );
         for (event, row) in seen.events.iter().zip(log.dispatched()) {
             assert_eq!(event.tls, Some(version));
             assert!(event.request && event.sni_present && event.resumed == Some(false));
@@ -245,6 +248,8 @@ impl Peer {
             Purpose::NewOrder,
             Purpose::ReadOrder,
             Purpose::ReadAuthorization,
+            Purpose::ReadChallenge,
+            Purpose::Acknowledge,
             Purpose::Finalize,
             Purpose::Download,
         ] {
@@ -309,6 +314,10 @@ impl Peer {
 
     pub(super) fn log(&self) -> MutexGuard<'_, Log> {
         self.inventory.log.lock().unwrap()
+    }
+
+    pub(super) fn account_key(&self) -> &AccountKey {
+        self.signer.public().unwrap()
     }
 
     pub(super) fn op(&self, credits: u32) -> OperationContext<'_> {

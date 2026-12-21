@@ -122,7 +122,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// # Errors
     ///
     /// Rejects stale, foreign, inactive or expired inputs, missing DNS-01, unsupported routes
-    /// and a different account key. A stop returns local evidence without an allocation.
+    /// and a different account key. Every known member must belong to this order's requested
+    /// names, including the wildcard flag. A stop returns local evidence without an allocation.
     pub fn dns01(
         &self,
         op: &OperationContext<'_>,
@@ -135,14 +136,17 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let reference = authorization
             .challenge()
             .ok_or_else(|| local(FailureKind::Unsupported))?;
-        let (guard, cutoff) = reference.window(Some(&self.validations)).map_err(local)?;
-        self.orders.current(&guard).map_err(local)?;
-        if !guard.matches(&order.view.guard)
+        self.orders.current(&order.view.guard).map_err(local)?;
+        if !reference.parent.view.guard.matches(&order.view.guard)
             || order.observation().observed_by() != reference.parent.order().observed_by()
             || !order.identifiers().contains(reference.facts.name())
         {
             return Err(local(FailureKind::BindingMismatch));
         }
+        let (guard, cutoff) = reference
+            .window(&self.validations, Purpose::Acknowledge)
+            .map_err(local)?;
+        self.orders.current(&guard).map_err(local)?;
         self.routing
             .authorize(Purpose::Acknowledge, reference.url(), &self.limits)
             .map_err(|_| local(FailureKind::PolicyDenied))?;

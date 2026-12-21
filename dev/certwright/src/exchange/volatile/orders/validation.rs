@@ -2,8 +2,9 @@
 //! Design §§7.2, 7.3 and 10.3. Never persist an approval or token.
 
 use crate::{
-    AttemptId, AuthorizationRef, AuthorizationStatus, ChallengeRef, ChallengeStatus, FailureKind,
-    Issuance, ObservationId, OrderObservation, Target, validation::AuthorizationExpiry,
+    AttemptId, AuthorizationRef, AuthorizationStatus, ChallengeRef, ChallengeStatus, DnsName,
+    FailureKind, Issuance, ObservationId, OrderObservation, Target,
+    validation::AuthorizationExpiry,
 };
 
 use super::{Owner, Plan, Settlement, competing};
@@ -17,12 +18,31 @@ pub(super) struct Validation {
 
 struct Authorization {
     url: Target,
+    name: Option<DnsName>,
     read: Option<ObservationId>,
     pending: Option<Target>,
     valid: bool,
     terminal: bool,
     suspended: bool,
     expiry: AuthorizationExpiry,
+}
+
+// Inspect the journal separately from the client's preflight in the in-memory tests.
+#[cfg(test)]
+impl crate::VolatileObserver {
+    pub(in crate::exchange) fn member_for_test(
+        &self,
+        url: &Target,
+    ) -> Option<(bool, Option<std::time::SystemTime>, bool)> {
+        let ledger = self.ledger().ok()?;
+        let row = ledger
+            .orders
+            .validation
+            .observed
+            .iter()
+            .find(|row| row.url == *url)?;
+        Some((row.suspended, row.expiry.known(), row.pending.is_some()))
+    }
 }
 
 impl Authorization {
@@ -34,10 +54,15 @@ impl Authorization {
         self.suspended = true;
     }
 
-    fn blocks(&self, plan: &Plan) -> bool {
-        // The plan's deadline must include every known sibling cutoff.
+    fn blocks(&self, plan: &Plan, order: &OrderObservation) -> bool {
+        // Check the whole name, including the wildcard, against this order.
+        // The plan's deadline must include each required member's cutoff.
         self.terminal
             || self.suspended
+            || self
+                .name
+                .as_ref()
+                .is_some_and(|name| !order.reference().intent().names().contains(name))
             || self
                 .expiry
                 .known()
@@ -47,6 +72,16 @@ impl Authorization {
 
 impl Validation {
     fn begin(&mut self, plan: &Plan, reference: &AuthorizationRef) -> Result<(), FailureKind> {
+        // The admission callback may have waited while a newer read published.
+        // Check the original read under the ledger lock before replacing its row.
+        if plan
+            .issuance
+            .as_ref()
+            .and_then(|issue| issue.guard.as_ref())
+            .is_none_or(|guard| !guard.live())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
         let read = Some(ObservationId::new(plan.journal(), plan.attempt()));
         if let Some(row) = self
             .observed
@@ -63,6 +98,7 @@ impl Validation {
                 .map_err(|_| FailureKind::BudgetExhausted)?;
             self.observed.push(Authorization {
                 url: reference.url().clone(),
+                name: None,
                 read,
                 pending: None,
                 valid: false,
@@ -81,12 +117,13 @@ impl Validation {
         }
     }
 
-    fn selected(&self, challenge: &ChallengeRef) -> Result<(), FailureKind> {
+    fn selected(&self, plan: &Plan, challenge: &ChallengeRef) -> Result<(), FailureKind> {
         let parent = challenge.authorization_observation();
         if self.observed.iter().any(|row| {
             row.url == *parent.url()
                 && row.read == Some(parent.observed_by())
                 && row.pending.as_ref() == Some(challenge.url())
+                && !row.blocks(plan, challenge.authorization().order())
         }) {
             Ok(())
         } else {
@@ -97,13 +134,11 @@ impl Validation {
     // RFC 8555 §7.1.6 and design §7.2. A terminal sibling rules out
     // validation work, while reconciliation reads stay independent.
     fn trigger(&self, plan: &Plan, challenge: &ChallengeRef) -> Result<(), FailureKind> {
-        self.selected(challenge)?;
+        self.selected(plan, challenge)?;
         let order = challenge.authorization().order();
-        if self
-            .observed
-            .iter()
-            .any(|row| row.blocks(plan) && order.details().authorizations().contains(&row.url))
-        {
+        if self.observed.iter().any(|row| {
+            order.details().authorizations().contains(&row.url) && row.blocks(plan, order)
+        }) {
             return Err(FailureKind::BindingMismatch);
         }
         Ok(())
@@ -111,7 +146,8 @@ impl Validation {
 
     fn ready(&self, plan: &Plan, order: &OrderObservation) -> Result<(), FailureKind> {
         if self.observed.iter().any(|row| {
-            (!row.valid || row.blocks(plan)) && order.details().authorizations().contains(&row.url)
+            order.details().authorizations().contains(&row.url)
+                && (!row.valid || row.blocks(plan, order))
         }) {
             return Err(FailureKind::PolicyDenied);
         }
@@ -123,7 +159,7 @@ impl Validation {
             Some(
                 Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference),
             ) => self.begin(plan, reference),
-            Some(Issuance::ReadChallenge(reference)) => self.selected(reference),
+            Some(Issuance::ReadChallenge(reference)) => self.selected(plan, reference),
             Some(Issuance::Acknowledge(proof)) => {
                 self.trigger(plan, proof.challenge())?;
                 if let Some((_, owner)) = self
@@ -156,7 +192,7 @@ impl Validation {
 
     pub(super) fn check(&self, plan: &Plan) -> Result<(), FailureKind> {
         match plan.issuance() {
-            Some(Issuance::ReadChallenge(reference)) => self.selected(reference),
+            Some(Issuance::ReadChallenge(reference)) => self.selected(plan, reference),
             Some(Issuance::Acknowledge(proof)) => {
                 self.trigger(plan, proof.challenge())?;
                 if self.triggers.iter().any(|(target, owner)| {
@@ -192,7 +228,8 @@ impl Validation {
         if let Some(facts) = attempt.issuance.authorization()
             && let Some(row) = self.observed.iter_mut().find(|row| &row.url == facts.url())
         {
-            row.terminal |= facts.stops_issuance();
+            let name = row.name.get_or_insert_with(|| facts.name().clone());
+            row.terminal |= *name != *facts.name() || facts.stops_issuance();
             // Inspection and a refused challenge route can only narrow eligibility.
             // A checked body alone does not establish a successful active refresh.
             let suspended = facts.suspends_issuance();

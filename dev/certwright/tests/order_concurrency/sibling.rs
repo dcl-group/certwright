@@ -351,3 +351,63 @@ fn sibling(document: &str, status: &AuthorizationStatus, expected: Expected) {
         }
     });
 }
+
+// Design §7.2. The older response shortens the selected member's lifetime
+// after a newer read omits expiry. Check both the nonce and the signed read.
+#[test]
+fn a_late_member_expiry_withdraws_a_direct_read_before_handoff() {
+    use super::peer::with_debits;
+    const EARLIER: &str = r#"{"identifier":{"type":"dns","value":"leaf.test"},"wildcard":true,"status":"valid","expires":"2001-01-02T00:00:00Z","challenges":[]}"#;
+    for warm in [true, false] {
+        for cut in [Cut::BeforeDebit, Cut::AfterDebit] {
+            let committed = matches!(cut, Cut::AfterDebit);
+            with_debits(8, if committed { 9 } else { 8 }, &[3, 5], |p, account| {
+                let order = p.create(account, &OrderStatus::Pending);
+                let member = &order.authorizations()[1];
+                p.post(WILDCARD, "BA", "", EARLIER, None);
+                let earlier = p.op();
+                let mut late = pin!(p.client.read_authorization(&earlier, account, member));
+                p.park(Cut::Body, late.as_mut());
+                p.nonce("BQ");
+                let (pending, _) = pending_wildcard(p);
+                p.post(WILDCARD, "BQ", "", &pending, warm.then_some("Bg"));
+                let current = p
+                    .run(p.client.read_authorization(&p.op(), account, member))
+                    .unwrap()
+                    .value;
+                assert!(current.observation().expires().is_none());
+                let reference = current.challenge().unwrap();
+                let op = p.op();
+                let mut work = pin!(p.client.read_challenge(&op, account, reference));
+                p.park(cut, work.as_mut());
+
+                let delayed = p.run(late).unwrap_err();
+                assert_eq!(delayed.kind, FailureKind::BindingMismatch);
+                let refusal = p.run(work).unwrap_err();
+                assert_eq!(
+                    (refusal.kind, refusal.effect),
+                    (FailureKind::BindingMismatch, Certainty::NotApplicable)
+                );
+                let step = refusal.evidence.decisive_attempt().unwrap();
+                assert_eq!(
+                    step.purpose,
+                    if warm {
+                        Purpose::ReadChallenge
+                    } else {
+                        Purpose::NewNonce
+                    }
+                );
+                assert_eq!((step.dispatched(), step.settled), (committed, committed));
+                assert!(!step.handed_off() && step.status.is_none());
+                let expired = p
+                    .run(p.client.read_challenge(&p.op(), account, reference))
+                    .unwrap_err();
+                assert_eq!(
+                    (expired.kind, expired.stage),
+                    (FailureKind::Deadline, Stage::Local)
+                );
+                assert!(expired.evidence.attempts.is_empty());
+            });
+        }
+    }
+}

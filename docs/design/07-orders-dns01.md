@@ -121,6 +121,12 @@ order. Keep a checked terminal failure even when routing policy denies the selec
 The caller can inspect the authorization on the failed attempt. No live challenge reference is
 returned in that case.
 
+Compare every known member's name and wildcard bit with the requested set on this order. The first
+matching response to a read or inspection under another order can establish a shared URL's name. If
+this order did not request that name, withdraw its pending DNS approvals and stop new ones. Apply
+this check again at admission, debit and handoff. The binding alone does not invalidate other orders
+that requested that name or establish a failed validation.
+
 Use the earliest known order or required authorization expiry. A pending observation that omits an
 earlier bound cannot remove it. Invalidate outstanding propagation decisions whose window shrinks.
 If the new bound is still in the future, derive material again and require a new propagation
@@ -135,6 +141,11 @@ pending finalization plan if its authorization window shrinks. After an unknown 
 authorization require a new read started after that observation. An already outstanding read cannot
 lift the suspension. A fresh, independent read may establish a new explicit deadline. Keep the
 issuer's actual fields in the attempt even when the effective window is shorter.
+
+A direct challenge POST-as-GET remains available for reconciliation independently of other members.
+Bound it and its nonce child by the order and the **selected member's** retained expiry. Apply late
+reductions before handoff and keep an already recorded debit. An omitted expiry never restores
+lifetime. To obtain a later bound, refresh the authorization explicitly.
 
 | Authorization                           | Action                                                                               |
 | --------------------------------------- | ------------------------------------------------------------------------------------ |

@@ -323,3 +323,77 @@ fn an_uncertain_trigger_survives_two_pending_reads_and_a_new_approval() {
         assert_eq!(h.log.count(Mark::Write), 6);
     });
 }
+
+// Design §7.2. The signed client can refuse a trigger before attempting
+// admission. Check the observer's own state at each settlement as well.
+#[test]
+fn the_journal_preserves_a_suspension_and_cutoff_across_a_refused_route() {
+    const MISSING: &[u8] =
+        br#"{"status":"pending","identifier":{"type":"dns","value":"first.example"},
+        "expires":"2030-01-02T00:00:00Z","challenges":[]}"#;
+    const DENIED: &[u8] =
+        br#"{"status":"pending","identifier":{"type":"dns","value":"first.example"},
+        "expires":"2031-01-02T00:00:00Z","challenges":[{"type":"dns-01",
+        "url":"https://other.invalid/dns","status":"pending","token":"private-token-01-23456"}]}"#;
+    let h = isolated(script(
+        PENDING,
+        [
+            Reply {
+                bytes: MISSING,
+                ..Reply::success("Ag", None)
+            },
+            Reply::head(200, Some("Aw")),
+            Reply {
+                bytes: DENIED,
+                ..Reply::success("Aw", None)
+            },
+            Reply::head(200, Some("BA")),
+            body("BA", "BQ", AUTH),
+            body("BQ", "Bg", VALID),
+        ],
+    ));
+    registered(&h, |account, tag| {
+        let snapshot = order(&h, account, tag);
+        let member = &snapshot.authorizations()[0];
+        let read = |step| {
+            drive(
+                h.client
+                    .read_authorization(&op(&h, tag, step), account, member),
+            )
+        };
+        let stored = || h.client.observer.member_for_test(member.url()).unwrap();
+        let omitted = read(3).unwrap_err();
+        assert_eq!(omitted.kind, FailureKind::Unsupported);
+        let earlier = omitted
+            .evidence
+            .decisive_attempt()
+            .unwrap()
+            .issuance
+            .authorization()
+            .unwrap()
+            .expires()
+            .unwrap();
+        assert_eq!(stored(), (true, Some(earlier), false));
+        let refused = read(4).unwrap_err();
+        assert_eq!(
+            (refused.kind, refused.stage),
+            (FailureKind::PolicyDenied, crate::Stage::BodyComplete)
+        );
+        let observed = refused
+            .evidence
+            .decisive_attempt()
+            .unwrap()
+            .issuance
+            .authorization()
+            .unwrap();
+        assert!(observed.expires().unwrap() > earlier);
+        assert_eq!(stored(), (true, Some(earlier), false));
+        let pending = read(5).unwrap().value;
+        assert!(pending.observation().expires().is_none());
+        assert_eq!(stored(), (false, Some(earlier), true));
+        let valid = read(6).unwrap().value;
+        let renewed = valid.observation().expires().unwrap();
+        assert!(renewed > earlier);
+        assert_eq!(stored(), (false, Some(renewed), false));
+    });
+}

@@ -16,6 +16,8 @@ use certwright_mock::{Barrier, Step};
 mod authorization;
 #[path = "parallel_orders/journal.rs"]
 mod journal;
+#[path = "parallel_orders/membership.rs"]
+mod membership;
 #[path = "parallel_orders/peer.rs"]
 mod peer;
 #[path = "orders/pki.rs"]
@@ -79,6 +81,10 @@ impl Script {
     }
 
     fn create(&self, p: &Peer, nonce: &str, next: Option<&str>) -> OrderInput {
+        self.create_as(p, nonce, next, "ready")
+    }
+
+    fn create_as(&self, p: &Peer, nonce: &str, next: Option<&str>, status: &str) -> OrderInput {
         p.nonce(nonce);
         let input = format!(r#"{{"identifiers":{}}}"#, self.identifiers());
         p.enqueue(
@@ -86,7 +92,7 @@ impl Script {
                 CREATE,
                 nonce,
                 &input,
-                &self.body(p, "ready"),
+                &self.body(p, status),
                 next,
                 Some(self.order),
             )

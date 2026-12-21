@@ -93,6 +93,10 @@ refresh. The application decides which proven failures count against its quota.
 earlier deadline even when the initial active read cannot select a challenge. A denied challenge
 route cannot lift a suspension. [Sibling checks](dev/certwright/tests/orders/dns/eligibility.rs)
 verify the tighter deadline at admission and dispatch for a separately eligible sibling.
+[Shared names](dev/certwright/tests/parallel_orders/membership.rs) are compared with each order's
+requested set before approval and at the debit. An incompatible wildcard withdraws only the affected
+order's permissions. Direct challenge reads keep the selected member's earlier deadline, including
+on the nonce child.
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.

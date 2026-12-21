@@ -313,3 +313,88 @@ fn an_unresolved_choice_cannot_extend_a_previously_known_deadline() {
         });
     }
 }
+
+// A direct POST-as-GET reconciles the selected member. It cannot spend a
+// new signature or nonce past that member's last known expiry (design §7.2).
+#[test]
+fn direct_challenge_reads_honor_a_retained_deadline_with_or_without_a_nonce() {
+    const END: u64 = NOW + 10;
+    for offer in UNRESOLVED.into_iter().chain([Offer::Denied]) {
+        for cold in [false, true] {
+            for at in [END, END - 1] {
+                let requests = match (at < END, cold) {
+                    (false, _) => 8,
+                    (true, false) => 9,
+                    (true, true) => 10,
+                };
+                both(requests, &[3, 5], |p, account| {
+                    let order = p.profiled_order(account, "pending");
+                    let member = ORDINARY.member(p, &order);
+                    let early = offer
+                        .body(p, ORDINARY)
+                        .replace("2030-01-03T00:00:00Z", "2030-01-01T00:00:10Z");
+                    p.queue(p.kid(APEX, "BA", "", &Reply::json(200, &early)));
+                    let refused = p
+                        .run(p.client.read_authorization(&p.op(), account, member))
+                        .unwrap_err();
+                    assert_eq!(refused.kind, offer.error());
+                    p.nonce("BQ");
+                    let later = ORDINARY
+                        .authorization_body(p, "pending", &ORDINARY.challenge_body(p, "pending"))
+                        .replace(r#""expires":"2030-01-03T00:00:00Z","#, "");
+                    let reply = Reply::json(200, &later);
+                    let reply = if cold { reply } else { reply.nonce("Bg") };
+                    p.queue(p.kid(APEX, "BQ", "", &reply));
+                    let current = p
+                        .run(p.client.read_authorization(&p.op(), account, member))
+                        .unwrap()
+                        .value;
+                    assert!(current.observation().expires().is_none());
+                    let reference = current.challenge().unwrap();
+                    p.utc.store(at, Relaxed);
+                    if at == END {
+                        let before = (p.signatures(), p.debits.get());
+                        let stopped = p
+                            .run(p.client.read_challenge(&p.op(), account, reference))
+                            .unwrap_err();
+                        local(&stopped, FailureKind::Deadline, Certainty::NotApplicable);
+                        assert_eq!(before, (p.signatures(), p.debits.get()));
+                        return;
+                    }
+                    if cold {
+                        p.nonce("Bg");
+                    }
+                    let deadline = UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap();
+                    p.expect_sibling_expiry(deadline);
+                    let body = ORDINARY.challenge_body(p, "pending");
+                    p.queue(p.kid(
+                        ORDINARY.challenge,
+                        "Bg",
+                        "",
+                        &ORDINARY.response(&body, "Bw"),
+                    ));
+                    let result = p
+                        .run(p.client.read_challenge(&p.op(), account, reference))
+                        .unwrap();
+                    if cold {
+                        crate::peer::cold(&result.evidence);
+                    }
+                    post(
+                        &result.evidence,
+                        Purpose::ReadChallenge,
+                        200,
+                        Certainty::NotApplicable,
+                    );
+                    assert!(
+                        result
+                            .value
+                            .reference()
+                            .authorization_observation()
+                            .expires()
+                            .is_none()
+                    );
+                });
+            }
+        }
+    }
+}

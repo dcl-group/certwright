@@ -20,7 +20,7 @@ mod response;
 mod state;
 pub(crate) mod wire;
 
-pub(crate) use book::{Guard, OrderBook, same_account};
+pub(crate) use book::{Dependency, Guard, OrderBook, same_account};
 pub use plan::Issuance;
 pub(crate) use plan::IssuePlan;
 pub use response::IssuanceEvidence;

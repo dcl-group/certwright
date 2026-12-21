@@ -517,6 +517,21 @@ optional timestamp per member. The journal applies this rule in settlement order
 delayed positive answer as fresh permission. This may cost another read. It changes no stored record
 or public type.
 
+The [authorization identifier](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.4) may first
+become known after another member has been approved. Withdrawing all approvals on every discovery
+would interrupt compatible orders. Checking only at approval would miss an incompatible name learned
+during signing. Store one write-once name per member in the bounded client table. While it is
+unknown, a pending decision also retains a reference to that binding and to its own order's
+requested names. Each check of that decision requires at most one additional name membership check
+per previously unknown member. The journal separately retains the name and compares it at admission
+and dispatch.
+
+Use the same window checks for direct challenge reads, scoped to the selected member. Applying all
+sibling constraints would interfere with reconciliation. Using only the latest wire field could
+spend credit past an earlier deadline after an omission. A caller may need a fresh authorization
+read first. The journal must also compare read generations before admitting an older operation that
+waited through a newer refresh. No new v1 fields or automatic reads are required.
+
 ## 16.21 Ready orders and unread authorizations
 
 Follow the issuer's [order status](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) when an

@@ -451,3 +451,73 @@ fn delayed_inspection(status: &AuthorizationStatus, body: impl Fn(&Peer) -> Stri
         }
     });
 }
+
+// Admission may be delayed before or after a grant. Only the newest read
+// can change the journal's active member (design §§7.2 and 10.1).
+#[test]
+fn a_superseded_inspection_cannot_replace_a_newer_refresh_at_admission() {
+    for before in [true, false] {
+        both(10, &[3, 5, 7, 10], |p, account, _| {
+            let [first, second] = create_pair(p, account, &SECOND);
+            p.enqueue(p.post(
+                FIRST.order,
+                "BQ",
+                "",
+                &FIRST.body(p, "invalid"),
+                Some("Bg"),
+                None,
+            ));
+            let read = p.op(1);
+            let invalid = p
+                .run(
+                    &read,
+                    p.client.read_order(&read, account, first.reference()),
+                )
+                .unwrap()
+                .value;
+            let old = &invalid.authorizations()[0];
+            let fresh = &second.authorizations()[0];
+            assert_eq!(old.url(), fresh.url());
+            let earlier = p.op(1);
+            let mut inspection = pin!(p.client.inspect_authorization(&earlier, account, old));
+            let gate = if before {
+                &p.gates.before_admission
+            } else {
+                &p.gates.after_admission
+            };
+            p.park(gate, inspection.as_mut());
+            p.enqueue(p.post(SHARED, "Bg", "", &Reply::Fresh.body(), Some("Bw"), None));
+            let op = p.op(1);
+            let result = p.run(&op, p.client.read_authorization(&op, account, fresh));
+            Reply::Fresh.check(fresh, &result, true);
+
+            let stopped = p.run(&earlier, inspection).unwrap_err();
+            let [attempt] = stopped.evidence.attempts.as_slice() else {
+                panic!("expected one superseded inspection");
+            };
+            assert!(!attempt.dispatched() && !attempt.handed_off());
+            assert_eq!(stopped.effect, Certainty::NotApplicable);
+
+            let der = signed(&leaf(), SECOND.names);
+            let ready = second.ready().unwrap();
+            p.enqueue(SECOND.submission(p, "Bw", &der, "processing", None));
+            let op = p.op(1);
+            let submitted = p
+                .run(&op, p.client.finalize_csr(&op, account, &ready, &der))
+                .unwrap();
+            SECOND.check(
+                p,
+                &submitted,
+                OrderOrigin::Finalized,
+                &OrderStatus::Processing,
+            );
+            p.log().window(&submitted.evidence, instant(120));
+            let expected = if before {
+                (FailureKind::PolicyDenied, Stage::Allocated)
+            } else {
+                (FailureKind::BindingMismatch, Stage::Admitted)
+            };
+            assert_eq!((stopped.kind, stopped.stage), expected);
+        });
+    }
+}

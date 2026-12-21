@@ -360,3 +360,6 @@
   DNS-01 choice. The failed read still supplies no permission to answer a challenge.
 - Preserve suspensions and earlier deadlines when an active authorization read fails its challenge
   route check. Diagnosis of an invalid order still needs no challenge route.
+- Check each shared member's name and wildcard flag before DNS approval and dispatch. A direct
+  challenge read now honors a retained member expiry after an omission. A delayed inspection
+  admission can no longer displace a newer valid refresh in the isolated journal.

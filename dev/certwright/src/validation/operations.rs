@@ -199,6 +199,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// Read one previously selected DNS-01 challenge without triggering validation.
     /// A successful direct observation replaces the previous challenge handle. Read the
     /// authorization separately to learn whether the issuer has accepted the identifier.
+    /// The order and selected member retain their deadlines across an omitted expiry.
+    /// An unrelated sibling does not limit this reconciliation read.
     ///
     /// # Cancellation
     ///
@@ -206,8 +208,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     ///
     /// # Errors
     ///
-    /// Rejects a stale parent, a conflicting URL, type, token or up relation, invalid content,
-    /// admission failures and interrupted exchanges.
+    /// Rejects a stale or expired parent, a conflicting URL, type, token or up relation,
+    /// invalid content, admission failures and interrupted exchanges.
     pub async fn read_challenge<S: Signer, G: Registry>(
         &self,
         op: &OperationContext<'_>,

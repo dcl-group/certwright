@@ -247,15 +247,17 @@ signature. Recheck the remaining grant and all outstanding reservations atomical
    `issuance.authorization()`. Only a current, resolved active read at `Stage::Validated` can lift
    an earlier suspension or establish a later explicit deadline. For a pending selection call
    `client.dns01(&op, key, &order, &auth)` with the public account key from `Signer::public`. This
-   local calculation returns an observed `Dns01Material`. Publish its TXT value and verify
-   propagation independently.
+   local calculation returns an observed `Dns01Material`. Check every known member's name and
+   wildcard flag against the requested set, including names learned on other orders. Publish the TXT
+   value and verify propagation independently.
 3. Pass the observed owner and exact value to `material.approve(owner, value)`. Supply the returned
    single-use approval to `acknowledge`. The base name and wildcard can require two values at one
    owner. Preserve each sibling during cleanup. `read_challenge` and `read_authorization` never
-   trigger a validation. A processing challenge can include a diagnostic while validation continues.
-   Stop on a failed authorization or selected DNS-01 challenge, even when a direct route is
-   unavailable. Reconcile unknown states. If a sibling shortens the validation window, obtain fresh
-   material and confirm propagation again before acting.
+   trigger a validation. A direct challenge read remains subject to the selected member's earlier
+   deadline even when a pending reply omits it. A processing challenge can include a diagnostic
+   while validation continues. Stop on a failed authorization or selected DNS-01 challenge, even
+   when a direct route is unavailable. Reconcile unknown states. If a sibling shortens the
+   validation window, obtain fresh material and confirm propagation again before acting.
 4. If the order was pending, call `read_order` on the original reference. Only `ready()` supplies a
    current `ReadyOrder`. You may skip unread authorizations on a ready order. Every known member
    must be valid and unexpired, including any shared with another order. Reconcile interrupted reads

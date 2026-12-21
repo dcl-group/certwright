@@ -1,9 +1,9 @@
 //! Withdraw stale local views without holding a lock across signing, a commit or I/O.
 //! An authoritative observer must also coordinate all processes and uncommitted attempts.
 
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use crate::{AccountReference, FailureKind, account::AccountGuard};
+use crate::{AccountReference, DnsName, DnsNames, FailureKind, account::AccountGuard};
 
 use super::{BindingConflict, ObservationId, OrderDetails, OrderReference};
 
@@ -78,13 +78,29 @@ impl Entry {
     }
 }
 
+// Design §7.2. A sibling may still be unread at approval. Learning its
+// name must withdraw only the orders that do not include that name.
+pub(crate) enum Dependency {
+    Epoch(Weak<()>),
+    Member(Arc<OnceLock<DnsName>>, DnsNames),
+}
+
+impl Dependency {
+    fn live(&self) -> bool {
+        match self {
+            Self::Epoch(epoch) => epoch.strong_count() != 0,
+            Self::Member(binding, names) => binding.get().is_none_or(|name| names.contains(name)),
+        }
+    }
+}
+
 /// An in-process observation cannot outlive a new observation, its account or its client.
 #[derive(Clone)]
 pub(crate) struct Guard {
     owner: Weak<()>,
     account: AccountGuard,
     order: Weak<()>,
-    dependencies: Option<Arc<[Weak<()>]>>,
+    dependencies: Option<Arc<[Dependency]>>,
 }
 
 impl Guard {
@@ -95,10 +111,10 @@ impl Guard {
             && self
                 .dependencies
                 .as_ref()
-                .is_none_or(|rows| rows.iter().all(|epoch| epoch.strong_count() != 0))
+                .is_none_or(|rows| rows.iter().all(Dependency::live))
     }
 
-    pub(crate) fn restricted(&self, rows: Vec<Weak<()>>) -> Self {
+    pub(crate) fn restricted(&self, rows: Vec<Dependency>) -> Self {
         Self {
             dependencies: Some(rows.into()),
             ..self.clone()

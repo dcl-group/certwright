@@ -73,6 +73,12 @@ Require a current `Issuance::ReadAuthorization` at `Stage::Validated` with a res
 lifting a suspension or accepting a later explicit expiry. A complete body alone cannot establish
 that the route check passed. Never manufacture a live selection from the attempt.
 
+At admission compare each read's generation with the latest start for its account and member before
+replacing the journal row. A delayed admission must not discard a newer completed read. At both
+admission and dispatch, check every known required name against the current order before an
+acknowledgment or finalization. A direct challenge read uses the retained cutoff for its own member.
+Carry the applicable checks through an associated nonce request.
+
 | Last fact                                                       | Next permitted transition                                                                                                                                                  |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Ready, no owner or outstanding dispatch                         | Atomically claim this revision at admission.                                                                                                                               |

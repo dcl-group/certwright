@@ -252,7 +252,13 @@ cargo test --locked -p certwright --features https --test restart --test replace
   [Refuse selection](dev/certwright/tests/orders/dns/selection.rs) on the active path. Reject a
   later wildcard change and verify the deadline for both siblings after an omitted expiry. Deny the
   challenge route with no expiry and with a later one. Keep the previous suspension and deadline.
-  Check an independently eligible sibling against a shorter deadline on the denied read.
+  Check an independently eligible sibling against a shorter deadline on the denied read. Check
+  direct challenge reads just before and at the retained deadline with and without a nonce. Deliver
+  an earlier expiry on both sides of dispatch. Keep any recorded debit without a handoff.
+  [Share one authorization](dev/certwright/tests/parallel_orders/membership.rs) between orders that
+  request different names. Learn its wildcard flag after approval or during dispatch. Verify both
+  the matching and incompatible cases. Pause an older inspection on either side of admission and
+  check that the newer valid refresh still permits submission.
   [Replace the parent observation](dev/certwright/tests/order_concurrency/authorization.rs) before
   and after the debit, on both the nonce child and the signed inspection. Preserve any committed
   debit, withhold the stale request and confirm a fresh inspection still works.
