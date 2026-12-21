@@ -113,7 +113,8 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    Verify the resolved paths and registry versions. Run the limits, transport and signed integration
    targets offline and leave the extracted package unchanged.
 5. Require [offline discovery](dev/certwright/examples/directory.rs) with no features. Run
-   [account recovery](dev/certwright/examples/account/main.rs),
+   [account recovery](dev/certwright/examples/account/main.rs) including an unresolved contact clear
+   and an EAB refusal followed by an original-key lookup miss,
    [minimal issuance](dev/certwright/examples/minimal/main.rs),
    [scheduling](dev/certwright/examples/scheduler/main.rs) and
    [restart](dev/certwright/examples/restart/main.rs) from the extracted crate with only

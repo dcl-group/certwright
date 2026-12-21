@@ -8,9 +8,10 @@ use aws_lc_rs::{
 };
 use base64ct::{Base64UrlUnpadded, Encoding};
 use certwright::{
-    Account, AccountLookup, AccountOrigin, AccountSnapshot, Certainty, ContactUpdate, Contacts,
-    DirectorySnapshot, EabHandle, ExternalAssociation, FailureKind, KeyFingerprint, Outcome,
-    PendingAccount, Purpose, RecordId, RecordVersion, Registration, Scope, Target, TermsConsent,
+    Account, AccountLookup, AccountOrigin, AccountRole, AccountSnapshot, Certainty, ContactUpdate,
+    Contacts, DirectorySnapshot, EabHandle, ExternalAssociation, FailureKind, KeyFingerprint,
+    Outcome, PendingAccount, Purpose, RecordId, RecordVersion, Registration, Scope, Target,
+    TermsConsent,
 };
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -114,8 +115,17 @@ fn submit(
     .unwrap();
     masked(&handle);
     p.nonce("AQ");
+    // RFC 8555 §§6.7 and 7.3.4. A generic refusal gives no binding disposition.
+    let reply = if status == 403 {
+        Reply::problem(
+            403,
+            r#"{"type":"urn:ietf:params:acme:error:unauthorized","status":403}"#,
+        )
+    } else {
+        Reply::account(status, &body)
+    };
     let step = p
-        .jwk("AQ", &request, &Reply::account(status, &body).nonce("Ag"))
+        .jwk("AQ", &request, &reply.nonce("Ag"))
         .expect_eab(EXTERNAL, key, 32)
         .unwrap();
     p.queue(if status == 201 { step.effect() } else { step });
@@ -180,6 +190,43 @@ fn check_redaction(p: &Peer, result: &Outcome<AccountSnapshot>, segments: &[&str
             "signed binding leaked into diagnostics"
         );
     }
+}
+
+// RFC 8555 §§7.3.1 and 7.3.4, design §6.3. Verify both signed payloads under the same key.
+#[test]
+fn a_generic_refusal_and_lookup_miss_leave_the_eab_registration_pending() {
+    both(5, &[], |p| {
+        let directory = directory(p);
+        let failure = submit(p, &directory, 403, Echo::Missing).unwrap_err();
+        assert_eq!(failure.kind, FailureKind::Acme);
+        let row = post(
+            &failure.evidence,
+            Purpose::NewAccount,
+            403,
+            Certainty::Unknown,
+        );
+        assert!(row.rejection.is_none() && failure.evidence.operator_action().is_none());
+        assert!(failure.evidence.provisional_account.is_none());
+        assert_eq!(p.role(), AccountRole::Pending);
+
+        let absent = r#"{"type":"urn:ietf:params:acme:error:accountDoesNotExist","status":400}"#;
+        // Discard the nonce from the error response before lookup (design §5.2).
+        p.nonce("Aw");
+        p.queue(p.jwk("Aw", LOOKUP, &Reply::problem(400, absent)));
+        let identity = p.identity(&directory).require_external_association();
+        let lookup = p.run(p.client.lookup_account(&p.op(), &identity)).unwrap();
+        post(
+            &lookup.evidence,
+            Purpose::NewAccount,
+            400,
+            Certainty::NotApplicable,
+        );
+        assert!(matches!(lookup.value, AccountLookup::Absent));
+        assert_ne!(failure.evidence.operation, lookup.evidence.operation);
+        assert_eq!(p.role(), AccountRole::Pending);
+        let pin = row.pin.as_ref().unwrap();
+        assert!(pin.id.is_some() && pin.released.is_none());
+    });
 }
 
 #[test]

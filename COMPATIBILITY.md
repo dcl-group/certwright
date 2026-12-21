@@ -42,12 +42,14 @@ creation. The [worker tests](dev/certwright/tests/account_recovery.rs) model del
 conflict under a surviving supervisor. The contact profile requires one mailbox per outgoing URI.
 Empty-array removal requires prior provider-specific approval.
 [The local server](docs/verification/phase-4.md#local-account-interoperation) omitted the empty
-contact field. The update stayed unconfirmed and the client did not resubmit it. Neither mail
-delivery nor behavior at a public CA is established.
-[Profile selection](dev/certwright/tests/approval.rs) checks advertised names and withdrawal
-locally. [Order tests](dev/certwright/tests/orders/creation.rs) compare the actual profile echo and
-requested identifier set. An incorrect profile alone needs reconciliation. A confirmed set conflict
-requires quarantine even on HTTP 201.
+contact field. The update stayed unconfirmed and the client did not resubmit it.
+[Scripted contact checks](dev/certwright/tests/accounts/contacts.rs) keep the last confirmed list
+after a second omission. [Binding checks](dev/certwright/tests/accounts/binding.rs) preserve the
+pending enrollment after a generic 403 and a subsequent lookup miss. Neither mail delivery nor
+behavior at a public CA is established. [Profile selection](dev/certwright/tests/approval.rs) checks
+advertised names and withdrawal locally. [Order tests](dev/certwright/tests/orders/creation.rs)
+compare the actual profile echo and requested identifier set. An incorrect profile alone needs
+reconciliation. A confirmed set conflict requires quarantine even on HTTP 201.
 
 [Denied certificate routes](dev/certwright/tests/orders/read.rs) preserve terminal evidence while
 withholding the download handle.

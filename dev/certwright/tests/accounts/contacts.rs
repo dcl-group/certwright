@@ -221,6 +221,59 @@ fn an_omitted_clear_echo_is_not_an_empty_array_and_bad_contact_data_is_a_failure
     }
 }
 
+// RFC 8555 §§6.3 and 7.3.2, design §6.2. Omission on a read cannot confirm a clear.
+#[test]
+fn a_second_omission_leaves_the_last_contact_clear_unconfirmed() {
+    both(7, &[3, 6], |p| {
+        let directory = p.discover("");
+        let original = p.create(&directory);
+        let identity = p.identity(&directory);
+        let body = format!(r#"{{"status":"valid","contact":["{FIRST}"]}}"#);
+        p.nonce("Ag");
+        p.queue(p.kid("Ag", "", &Reply::json(200, &body).nonce("Aw")));
+        let view = Account::new(&identity, original.reference());
+        let before = p.run(p.client.read_account(&p.op(), &view)).unwrap();
+        let last = before.value.contacts().unwrap();
+        assert!(last.as_slice().eq(&[FIRST]));
+
+        p.queue(
+            p.kid("Aw", CLEAR, &Reply::json(200, VALID).nonce("BA"))
+                .effect(),
+        );
+        let account = Account::new(&identity, before.value.usable().unwrap());
+        let clear = ContactUpdate::clear(p.client.scope());
+        let update = p
+            .run(p.client.update_contacts(&p.op(), &account, clear))
+            .unwrap();
+        let row = post(
+            &update.evidence,
+            Purpose::UpdateContacts,
+            200,
+            Certainty::Unknown,
+        );
+        assert_eq!(
+            update.value.origin(),
+            AccountOrigin::UpdateUnconfirmed(ContactDiscrepancy::Missing)
+        );
+        assert!(update.value.contacts().is_none());
+
+        p.queue(p.kid("BA", "", &Reply::json(200, VALID)));
+        let view = Account::new(&identity, update.value.reference());
+        let read = p.run(p.client.read_account(&p.op(), &view)).unwrap();
+        post(
+            &read.evidence,
+            Purpose::ReadAccount,
+            200,
+            Certainty::NotApplicable,
+        );
+        assert_ne!(update.evidence.operation, read.evidence.operation);
+        assert_eq!(read.value.origin(), AccountOrigin::Read);
+        assert!(read.value.contacts().is_none() && read.value.usable().is_some());
+        assert!(last.as_slice().eq(&[FIRST]));
+        assert_eq!(row.effect, Certainty::Unknown);
+    });
+}
+
 // RFC 8555 §7.3.2 and design §6.2. A nonempty echo contradicts an explicit clear.
 // Keep that observation and require a separately admitted read for reconciliation.
 #[test]

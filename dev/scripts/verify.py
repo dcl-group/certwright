@@ -769,6 +769,8 @@ def verify_pair(output, roots, package, cargo, locked):
     require(
         {
             "creation_needs_an_explicit_role_commit_before_a_bound_read: test",
+            "binding::a_generic_refusal_and_lookup_miss_leave_the_eab_registration_pending: test",
+            "contacts::a_second_omission_leaves_the_last_contact_clear_unconfirmed: test",
             "lookup::an_exact_parent_problem_requires_settlement_and_keeps_the_pending_role: test",
             "a_miss_before_acceptance_cannot_authorize_another_registration: test",
             "an_unconfirmed_update_is_reconciled_by_one_explicit_authenticated_read: test",

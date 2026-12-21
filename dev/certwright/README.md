@@ -56,8 +56,9 @@ the directory and resource addresses out of ordinary logs.
 ## Work with one account
 
 Run `cargo run --features aws-lc-rs --example account`. The
-[offline example](examples/account/main.rs) uses a real signing key and a scripted interruption. Its
-[in-memory adapter](examples/account/offline.rs) checks the expected sequence only. A network
+[offline example](examples/account/main.rs) recovers a lost registration, clears a contact and
+handles a separate registration refusal with external account binding (EAB). Its
+[in-memory adapter](examples/account/offline.rs) checks the scripted exchanges. A network
 application must additionally configure routing, TLS, durable accounting and key custody.
 
 1. Provision a dedicated signer. Bind the account claim to its versioned key fingerprint and
@@ -76,13 +77,24 @@ application must additionally configure routing, TLS, durable accounting and key
    binding to obtain a new authenticated view.
 4. Send only an explicit `ContactUpdate::replace` or provider-approved `ContactUpdate::clear`. Check
    `AccountOrigin` on success. A missing or different echo leaves the effect unknown. Reconcile with
-   a new read. No contact URI or terms link is followed automatically.
+   a new read. If the read also omits `contact`, keep the requested change open and retain the last
+   confirmed list separately, as in the example's `PendingClear`. No contact URI or terms link is
+   followed automatically.
 
 A failed registration can still create an account. Retain its charge, original key and any
 `evidence.provisional_account` for comparison using `with_provisional`. A caller-approved lookup may
 recover a binding. Only an acknowledged HTTP 400 with a matching top-level `accountDoesNotExist`
 problem on that POST yields `AccountLookup::Absent`. A delayed creation can still take effect. Never
 treat a miss as permission to repeat the registration.
+
+For HS256, verify at least 32 original decoded key bytes before provisioning an `EabHandle`
+([RFC 7518 §3.2](https://www.rfc-editor.org/rfc/rfc7518#section-3.2)). Resolve short or unknown
+lengths with the provider before a new binding. This local requirement does not revoke an existing
+account. A generic HTTP 403 cannot establish whether the provider consumed the credential. The
+example's `OperatorReview` preserves both the refusal and the original-key lookup miss. Keep the
+reservation. A new submission requires provider assurance about the request and credential, an
+audited operator decision, the same pending key, current consent and a new admission. The volatile
+observer has no override.
 
 If `evidence.operator_action()` returns a challenge, stop changes such as registration and contact
 updates across this client's provider scope. You can still perform authorized reads. Resolve the
@@ -332,6 +344,11 @@ expected echo with the original intent on all later reads. A definite refusal re
 decision and budget before trying an ordinary order. An uncertain reply requires reconciliation.
 
 ## Revoke an issued certificate
+
+Before retiring an account, stop new work in the shared observer. While the account is still active,
+admit only explicitly approved operations for known outstanding orders. Check ownership and the
+allowlist across all workers at admission and dispatch, including each nonce request. Reconcile
+uncertain effects under the original account. Retirement closes ordinary recovery.
 
 Authorize the exact issuance and optional `RevocationReason`. Narrow an active account with
 `as_revocation_only()`. For a locally retired account, separately authorize

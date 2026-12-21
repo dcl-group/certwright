@@ -345,3 +345,5 @@
 - Add `Client::inspect_authorization` to identify a failed member of an invalid order without
   reopening issuance. The observer sees `Issuance::InspectAuthorization` on the existing read route.
   Keep any shared terminal restriction and return only token-free observations.
+- Extend the offline account example with an unresolved contact clear and a refused registration
+  followed by a lookup miss. Show how to retain evidence and stop without a second write.

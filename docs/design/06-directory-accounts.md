@@ -108,6 +108,12 @@ account cannot authorize further operations. A
 unauthorized on POST, including revocation. Local retirement is a caller policy and can preserve
 revocation access while the CA account remains valid.
 
+Before local retirement, deny new work in shared policy while the original account is still active.
+Restrict ongoing work to approved, recorded operations on known orders. Recheck the original claim,
+creation and operation under that policy at admission and at dispatch, including nonce children.
+Keep unresolved effects in the journal. Complete required reads before retirement. The
+[retired view](09-renewal-revocation.md#93-revocation) cannot resume issuance.
+
 [RFC 8555 §7.1.2](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.2) requires the orders URL. For
 interoperability, expose an omitted field as unavailable listing and retain the authenticated
 account for known-order reads. Report a malformed field separately and never follow it. See
@@ -182,7 +188,10 @@ account object.
 For either unconfirmed result, preserve the account binding subject to its status. Reconcile the
 change with a separately admitted read. Never automatically resubmit. A malformed field or wrong
 account binding fails validation. Do not copy the requested contacts into the snapshot or
-diagnostics.
+diagnostics. If another read also omits the field, keep the last confirmed list, the requested
+change and both observations separate. The
+[account example](../../dev/certwright/examples/account/main.rs) shows this case for removal of the
+final contact.
 
 ## 6.3 Consent and external binding
 
@@ -272,6 +281,12 @@ current consent, the same pending key and documented provider assurance that a n
 safe despite the earlier attempt, including safe reuse of any pending credential. Keep the prior
 charge. Without that assurance stop. A consumed or rejected EAB requires operator resolution. Never
 clear evidence, switch keys or silently resubmit.
+
+Under [RFC 8555 §7.3.4](https://www.rfc-editor.org/rfc/rfc8555#section-7.3.4) a failed binding check
+requires rejection. The converse does not follow. A generic HTTP 403 does not identify a failed
+binding check or establish whether a credential remains usable. The
+[refusal test](../../dev/certwright/tests/accounts/binding.rs) preserves the reservation through an
+original-key lookup miss.
 
 For a new account created with verified EAB, require the exact protected, payload and signature
 strings in the reflected flattened JWS. Ignore outer JSON member order and whitespace. Reject
