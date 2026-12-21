@@ -133,10 +133,10 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
-client and compiles a positive Rust 2024 consumer, including 26 checks for `Send` futures. It then
-compiles 562 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 139
-issuance cases, 27 resource record cases, 69 checkpoint cases, 35 renewal cases, 48 revocation
-cases, 23 alternate cases and 51 path recovery cases. Of these, 100 import the locked Serde metadata
+client and compiles a positive Rust 2024 consumer, including 27 checks for `Send` futures. It then
+compiles 575 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 148
+issuance cases, 28 resource record cases, 71 checkpoint cases, 35 renewal cases, 49 revocation
+cases, 23 alternate cases and 51 path recovery cases. Of these, 102 import the locked Serde metadata
 to exclude implicit serialization and deserialization of sensitive records, encoded bytes and active
 permissions. Each rejection needs the expected primary diagnostic, including the code where
 available. A dependency build failure cannot count as a rejection. Review diagnostic changes when
@@ -234,6 +234,10 @@ cargo test --locked -p certwright --features https --test restart --test replace
   HTTP credit, reserved body bytes and delivered representations. Interrupt a
   [budget inquiry](dev/certwright/tests/orders/budget.rs) before a nonce, its fallback or a
   signature. Recheck credit after a competing operation spends the last available attempt.
+- [Inspect an invalid order](dev/certwright/tests/orders/dns/inspection.rs) using only current
+  members under the issuing account. Compare the signed target and the observation in settlement.
+  Distinguish a failed wildcard from its valid base, expiry and CAA. Repeat a read, lose a header
+  acknowledgment and withhold a member. No inspection can authorize another challenge or CSR.
 - Compare the [published identifier examples](dev/certwright/tests/ari_identifier.rs) with the
   original AKI and serial octets. Check
   [every issuer name](dev/certwright/tests/ari_identifier/issuer.rs) with and without a key,

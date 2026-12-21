@@ -102,6 +102,7 @@ fn issuance<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Regist
     send::<Outcome<OrderSnapshot>>(client.read_order(op, account, order.reference()));
     for member in order.authorizations() {
         send::<Outcome<AuthorizationSnapshot>>(client.read_authorization(op, account, member));
+        send::<Outcome<AuthorizationObservation>>(client.inspect_authorization(op, account, member));
     }
     let _: Outcome<Dns01Material> = client.dns01(op, key, order, authorization);
     if let Some(challenge) = authorization.challenge() {
@@ -880,6 +881,7 @@ def issuance_examples():
     for given, expected in (
         ("ListedCandidate", "OrderReference"),
         ("CandidateEvidence", "OrderSnapshot"),
+        ("AuthorizationObservation", "AuthorizationSnapshot"),
         ("OrderObservation", "ReadyOrder"),
         ("Acknowledgment", "DnsApproval"),
         ("Primary", "CertificateRef"),
@@ -923,6 +925,13 @@ def issuance_examples():
     # RFC 8555 §§7.5.1 and 8.4. Only a fresh propagation decision may trigger validation.
     for given in ("&Target", "&AuthorizationObservation"):
         yield wrong_argument(given, "&AuthorizationRef", "read_authorization(op, a, v)")
+        yield wrong_argument(given, "&AuthorizationRef", "inspect_authorization(op, a, v)")
+    yield Case(
+        "fn invalid(v: AuthorizationObservation) { let _ = v.challenge(); }",
+        "E0599",
+        "no method named `challenge`",
+    )
+    yield wrong_argument("AuthorizationObservation", "DnsApproval", "acknowledge(op, a, v)")
     for given in ("&Target", "&ChallengeDetails", "&ChallengeObservation"):
         yield wrong_argument(given, "&ChallengeRef", "read_challenge(op, a, v)")
     for given in ("&PublicKey", "&JwkThumbprint", "&KeyFingerprint"):
@@ -1008,6 +1017,7 @@ def issuance_examples():
         "OrderReference",
         "OrderSnapshot",
         "ReadyOrder",
+        "AuthorizationObservation",
         "AuthorizationSnapshot",
         "ChallengeRef",
         "ChallengeSnapshot",
@@ -1029,6 +1039,11 @@ def issuance_examples():
             ("Pending", "Ready", "Processing", "Valid", "Invalid", "Unknown(_)"),
         ),
         ("OrderOrigin", ("Created", "Read", "Finalized")),
+        (
+            "ValidationProblemKind",
+            ("Caa", "Connection", "Dns", "IncorrectResponse", "RejectedIdentifier",
+             "Tls", "Unauthorized", "Other"),
+        ),
         ("BindingConflict", ("Provisional", "Confirmed")),
         (
             "CreationAction",
@@ -1074,6 +1089,9 @@ def record_examples():
     )
     yield wrong_argument(
         "&AuthorizationRecord", "&AuthorizationRef", "read_authorization(op, a, v)"
+    )
+    yield wrong_argument(
+        "&AuthorizationRecord", "&AuthorizationRef", "inspect_authorization(op, a, v)"
     )
     yield wrong_argument(
         "&ChallengeRecord", "&ChallengeRef", "read_challenge(op, a, v)"
@@ -1124,6 +1142,7 @@ def checkpoint_examples():
     # Even with a checked resource, an account record or a local preflight cannot sign.
     for state in ("AccountRecord", "Unconfirmed"):
         for inputs, call in (
+            ("v: &AuthorizationRef", "inspect_authorization(op, a, v)"),
             ("c: &ListCursor, b: &ListingBudget", "list_orders(op, a, Some(c), b)"),
             ("v: &ListedCandidate, b: &ListingBudget", "inspect_order(op, a, v, b)"),
             (
@@ -1337,6 +1356,7 @@ def revocation_examples():
         ("v: &OrderReference", "read_order(op, a, v)"),
         ("v: &ChallengeRef", "read_challenge(op, a, v)"),
         ("v: &AuthorizationRef", "read_authorization(op, a, v)"),
+        ("v: &AuthorizationRef", "inspect_authorization(op, a, v)"),
         ("v: &CertificateRef, b: &CollectionBudget", "download(op, a, v, &Formats::PemChain, b)"),
         ("v: &ListingBudget", "list_orders(op, a, None, v)"),
     ):
@@ -1601,10 +1621,10 @@ def main():
     examples = [case for group in groups for case in group]
     sources = {"".join(case.source.split()) for case in examples}
     counts = tuple(map(len, groups))
-    if counts != (95, 75, 139, 27, 69, 35, 48, 23, 51) or len(sources) != len(examples):
+    if counts != (95, 75, 148, 28, 71, 35, 49, 23, 51) or len(sources) != len(examples):
         raise SystemExit(
-            "Expected 95 original, 75 account, 139 issuance, 27 record, 69 checkpoint "
-            "35 renewal, 48 revocation, 23 alternate and 51 path recovery cases, all distinct"
+            "Expected 95 original, 75 account, 148 issuance, 28 record, 71 checkpoint, "
+            "35 renewal, 49 revocation, 23 alternate and 51 path recovery cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:
         root = Path(work).resolve()
