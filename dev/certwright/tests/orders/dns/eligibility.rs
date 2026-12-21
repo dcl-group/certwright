@@ -93,7 +93,7 @@ fn a_ready_order_honors_a_reused_authorization_expiry_with_an_unread_sibling() {
                 local(&denied, FailureKind::Deadline, Certainty::Unsent);
                 assert_eq!(p.identities(), before);
             } else {
-                p.expect_sibling_expiry(cutoff);
+                p.expect_retained_expiry(cutoff);
                 let body = second("processing");
                 p.queue(
                     p.kid(SUBMIT, "Bg", &payload(&der), &Reply::json(200, &body))
@@ -228,7 +228,7 @@ fn a_denied_pending_route_tightens_the_window_for_an_independent_sibling() {
             .material(p, &order, &wildcard)
             .approve(OWNER, &txt)
             .unwrap();
-        p.expect_sibling_expiry(UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap());
+        p.expect_retained_expiry(UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap());
         p.nonce("Bg");
         let body = STAR.challenge_body(p, "valid");
         p.queue(
@@ -342,7 +342,7 @@ fn a_missing_optional_expiry_does_not_extend_a_sibling_window_at_dispatch() {
             let held = STAR.material(p, &order, &wildcard);
             let value = held.value().to_owned();
             let approval = held.approve(OWNER, &value).unwrap();
-            p.expect_sibling_expiry(UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap());
+            p.expect_retained_expiry(UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap());
             let utc = Arc::clone(&p.utc);
             p.before_dispatch(Purpose::Acknowledge, move || utc.store(at, Relaxed));
             if at < END {

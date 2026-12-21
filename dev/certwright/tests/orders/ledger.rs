@@ -57,7 +57,7 @@ pub(super) struct Log {
     facts: Vec<Fact>,
     pause_budget: Option<budget::Pause>,
     pub(super) collection: Option<CollectionBudget>,
-    pub(super) sibling_expiry: Option<std::time::SystemTime>,
+    pub(super) retained_expiry: Option<std::time::SystemTime>,
     pub(super) stop_at_order_commit: Option<Arc<super::peer::Stop>>,
     pub(super) conflict: Option<ObservationId>,
     pub(super) budget: Option<AdapterResult<certwright::BudgetStatus>>,
@@ -107,7 +107,14 @@ impl Log {
                 row.stage != Stage::Allocated,
             ));
             if row.parent.is_some() {
-                completed(&mut expected, row);
+                if row.stage == Stage::Admitted {
+                    // The fallback nonce can expire inside dispatch, before its debit.
+                    assert_eq!((row.method, row.purpose), (Method::Get, Purpose::NewNonce));
+                    assert!(!row.dispatched() && !row.settled && !row.handed_off());
+                    expected.push(Fact::Dispatch(row.id, None, None));
+                } else {
+                    completed(&mut expected, row);
+                }
             }
         }
         if let Some(parent) = rows.first() {
@@ -255,19 +262,19 @@ fn check_search(plan: &Plan) {
 }
 
 // RFC 8555 §7.2. A nonce child keeps the selected deadline and owns no pin.
-fn check_nonce(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
+fn check_nonce(plan: &Plan, retained_expiry: Option<std::time::SystemTime>) {
     assert!(plan.issuance().is_none() && plan.binding().is_none());
     assert!(plan.predecessor().is_none());
     assert!(plan.claim().is_none() && plan.account_url().is_none());
-    if let Some(expected) = sibling_expiry {
+    if let Some(expected) = retained_expiry {
         assert_eq!(plan.expires_at(), Some(expected));
     }
 }
 
 // Design §§5.5 and 7.4. The parent owns the exact leaf and DER. Nonce children have no pin.
-fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
+fn check_plan(plan: &Plan, retained_expiry: Option<std::time::SystemTime>) {
     match plan.purpose() {
-        Purpose::NewNonce => check_nonce(plan, sibling_expiry),
+        Purpose::NewNonce => check_nonce(plan, retained_expiry),
         Purpose::RenewalInfo => {
             let certificate = plan.predecessor().unwrap();
             assert_eq!(plan.scope(), certificate.account().scope());
@@ -308,7 +315,10 @@ fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
         Purpose::ReadAuthorization => {
             let reference = match plan.issuance() {
                 Some(Issuance::ReadAuthorization(member)) => {
-                    assert_eq!(plan.expires_at(), member.order().details().expires());
+                    assert_eq!(
+                        plan.expires_at(),
+                        member.order().details().expires().or(retained_expiry)
+                    );
                     member
                 }
                 Some(Issuance::InspectAuthorization(member)) => {
@@ -353,17 +363,17 @@ fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
                     .expires()
                     .into_iter()
                     .chain(auth.expires())
-                    .chain(sibling_expiry)
+                    .chain(retained_expiry)
                     .min()
             );
             assert!(plan.binding().is_none());
         }
-        Purpose::Finalize => check_finalization(plan, sibling_expiry),
+        Purpose::Finalize => check_finalization(plan, retained_expiry),
         _ => {}
     }
 }
 
-fn check_finalization(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
+fn check_finalization(plan: &Plan, retained_expiry: Option<std::time::SystemTime>) {
     let Some(Issuance::Finalize { order, csr }) = plan.issuance() else {
         panic!("missing finalization binding")
     };
@@ -389,7 +399,7 @@ fn check_finalization(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>
             .details()
             .expires()
             .into_iter()
-            .chain(sibling_expiry)
+            .chain(retained_expiry)
             .min()
     );
     assert!(pin.retry_of().is_none());
@@ -474,7 +484,7 @@ impl Observer for Journal {
 
     async fn admit<'a>(&self, request: AdmissionRequest<'a>) -> AdapterResult<Admission<'a>> {
         let plan = request.plan();
-        check_plan(plan, self.log.lock().unwrap().sibling_expiry);
+        check_plan(plan, self.log.lock().unwrap().retained_expiry);
         check_collection(plan, self.log.lock().unwrap().collection);
         let id = plan.attempt();
         let purpose = plan.purpose();
@@ -495,7 +505,7 @@ impl Observer for Journal {
     async fn dispatch(&self, request: DispatchRequest<'_>) -> AdapterResult<Dispatch> {
         let plan = request.plan();
         let purpose = plan.purpose();
-        check_plan(plan, self.log.lock().unwrap().sibling_expiry);
+        check_plan(plan, self.log.lock().unwrap().retained_expiry);
         check_collection(plan, self.log.lock().unwrap().collection);
         let id = plan.attempt();
         assert_eq!(

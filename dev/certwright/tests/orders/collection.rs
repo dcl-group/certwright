@@ -1,7 +1,7 @@
 //! An authenticated primary-only snapshot, including the complete nonce fallback (design §10.1).
 //! Compare protected rows and the original PEM outside the portable JSON document.
 
-use std::{time::Duration, time::SystemTime};
+use std::time::SystemTime;
 
 use certwright::{
     AccountReference, AwsLcCrypto, CertificateRecord, CollectionCharge, CollectionDebit,
@@ -9,14 +9,13 @@ use certwright::{
     Limits, MediaType, Method, ObservationId, PrimaryArtifact, PrimaryReceipt, Purpose, RecordId,
     RecordVersion, ResumeError,
 };
-use certwright_mock::Step;
 use serde_json::{Value, json};
 
 use super::{
     Peer, Reply, both,
     download::{fetch, grant, issued, step},
     head,
-    peer::{NONCE, masked},
+    peer::masked,
     pki::{chain, leaf, pem},
     records::version,
 };
@@ -67,26 +66,8 @@ impl Checkpoint<'_> {
     }
 }
 
-// RFC 8555 §7.2 and RFC 9110 §8.6. A fallback GET 204 has no Content-Length, even zero.
 fn fallback(p: &Peer) {
-    p.queue(
-        p.step("HEAD", NONCE, &Reply::json(405, ""))
-            .expect_body(&[])
-            .unwrap(),
-    );
-    let fields = b"HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nReplay-Nonce: BQ\r\n\r\n";
-    p.queue(
-        Step::new("GET", &p.server.authority(), NONCE, fields, &[])
-            .unwrap()
-            .timeout(Duration::from_secs(30))
-            .unwrap()
-            .expect_sni("localhost")
-            .unwrap()
-            .expect_body(&[])
-            .unwrap()
-            .issue_nonce("BQ")
-            .unwrap(),
-    );
+    p.nonce_fallback(Some("BQ"));
 }
 
 fn dispatches<'a>(

@@ -365,7 +365,7 @@ fn direct_challenge_reads_honor_a_retained_deadline_with_or_without_a_nonce() {
                         p.nonce("Bg");
                     }
                     let deadline = UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap();
-                    p.expect_sibling_expiry(deadline);
+                    p.expect_retained_expiry(deadline);
                     let body = ORDINARY.challenge_body(p, "pending");
                     p.queue(p.kid(
                         ORDINARY.challenge,

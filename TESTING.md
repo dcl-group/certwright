@@ -257,8 +257,11 @@ cargo test --locked -p certwright --features https --test restart --test replace
   an earlier expiry on both sides of dispatch. Keep any recorded debit without a handoff.
   [Advance UTC](dev/certwright/tests/orders/dns/handoff.rs) with the monotonic clock fixed. Compare
   the last second of eligibility with exact expiry after the debit and during resolution. Check each
-  challenge read, acknowledgment, finalization and nonce against the peer. Keep a finalization
-  reservation unresolved if the signed request reached the adapter before expiry.
+  challenge read, acknowledgment, finalization, nonce HEAD and fallback GET against the peer. Expire
+  the GET on either side of dispatch and keep the completed HEAD's debit in both cases. Keep a
+  finalization reservation unresolved if the signed request reached the adapter before expiry. Omit
+  the order expiry on a ready read and return a longer-lived authorization. Compare the earlier
+  order deadline at admission and dispatch on both signed calls and their nonce children.
   [Share one authorization](dev/certwright/tests/parallel_orders/membership.rs) between orders that
   request different names. Learn its wildcard flag after approval, at admission or during dispatch.
   Verify both the matching and incompatible cases. Pause an older inspection on either side of

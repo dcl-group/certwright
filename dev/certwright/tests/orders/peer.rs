@@ -510,8 +510,10 @@ impl Peer {
         assert!(log.conflict.replace(selection).is_none());
     }
 
-    pub(super) fn expect_sibling_expiry(&self, expiry: SystemTime) {
-        self.log.lock().unwrap().sibling_expiry = Some(expiry);
+    // The test supplies an independent bound from a prior order or member observation.
+    // The parent and any nonce children must use it at admission and dispatch.
+    pub(super) fn expect_retained_expiry(&self, expiry: SystemTime) {
+        self.log.lock().unwrap().retained_expiry = Some(expiry);
     }
 
     pub(super) fn expect_collection(&self, budget: certwright::CollectionBudget) {
@@ -695,6 +697,37 @@ impl Peer {
             .field("Cache-Control", "no-store")
             .nonce(nonce);
         self.queue(self.step("HEAD", NONCE, &reply).expect_body(&[]).unwrap());
+    }
+
+    // RFC 8555 §7.2 and RFC 9110 §8.6. A fallback GET 204 has no Content-Length, even zero.
+    pub(super) fn nonce_fallback(&self, value: Option<&'static str>) {
+        self.queue(
+            self.step("HEAD", NONCE, &Reply::json(405, ""))
+                .expect_body(&[])
+                .unwrap(),
+        );
+        let Some(value) = value else { return };
+        let fields = format!(
+            "HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\nReplay-Nonce: {value}\r\n\r\n"
+        );
+        self.queue(
+            Step::new(
+                "GET",
+                &self.server.authority(),
+                NONCE,
+                fields.as_bytes(),
+                &[],
+            )
+            .unwrap()
+            .timeout(WAIT)
+            .unwrap()
+            .expect_sni("localhost")
+            .unwrap()
+            .expect_body(&[])
+            .unwrap()
+            .issue_nonce(value)
+            .unwrap(),
+        );
     }
 
     // RFC 8555 §§6.2–6.4. Compare the provisioned point, exact account, target and bytes.

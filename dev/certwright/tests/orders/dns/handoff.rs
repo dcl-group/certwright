@@ -6,7 +6,7 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
-use certwright::{Certainty, Evidence, Failure, FailureKind, Purpose, ReleaseKind, Stage};
+use certwright::{Certainty, Evidence, Failure, FailureKind, Method, Purpose, ReleaseKind, Stage};
 
 use super::{APEX, ECHO, FINALIZE, ORDINARY, OWNER, Peer, Reply, post};
 use crate::{
@@ -24,16 +24,24 @@ const ACTIONS: [Purpose; 3] = [
 #[derive(Clone, Copy)]
 enum Adjustment {
     OneSecondLeft,
+    ExpireBeforeDebit,
     ExpireAfterDebit,
     ExpireDuringResolution,
 }
 
 #[test]
+fn expiry_before_the_fallback_get_charges_only_the_completed_head() {
+    for action in ACTIONS {
+        run(action, Method::Get, Adjustment::ExpireBeforeDebit);
+    }
+}
+
+#[test]
 fn a_utc_step_after_debit_limits_member_work_and_its_nonce() {
     for action in ACTIONS {
-        for cached in [true, false] {
-            run(action, cached, Adjustment::OneSecondLeft);
-            run(action, cached, Adjustment::ExpireAfterDebit);
+        for method in [Method::Post, Method::Head, Method::Get] {
+            run(action, method, Adjustment::OneSecondLeft);
+            run(action, method, Adjustment::ExpireAfterDebit);
         }
     }
 }
@@ -41,18 +49,22 @@ fn a_utc_step_after_debit_limits_member_work_and_its_nonce() {
 #[test]
 fn a_utc_step_during_resolution_keeps_the_handoff_evidence() {
     for action in ACTIONS {
-        for cached in [true, false] {
-            run(action, cached, Adjustment::ExpireDuringResolution);
+        for method in [Method::Post, Method::Head, Method::Get] {
+            run(action, method, Adjustment::ExpireDuringResolution);
         }
     }
 }
 
-fn run(action: Purpose, cached: bool, adjustment: Adjustment) {
+fn run(action: Purpose, method: Method, adjustment: Adjustment) {
+    let cached = method == Method::Post;
     let allowed = matches!(adjustment, Adjustment::OneSecondLeft);
-    let requests = match (allowed, cached) {
+    let before_debit = matches!(adjustment, Adjustment::ExpireBeforeDebit);
+    let requests = match (allowed, method) {
+        (false, Method::Get) | (true, Method::Post) => 7,
         (false, _) => 6,
-        (true, true) => 7,
-        (true, false) => 8,
+        (true, Method::Head) => 8,
+        (true, Method::Get) => 9,
+        _ => panic!("unexpected handoff method"),
     };
     let mut effects = vec![3, 5];
     if allowed && action != Purpose::ReadChallenge {
@@ -81,21 +93,18 @@ fn run(action: Purpose, cached: bool, adjustment: Adjustment) {
 
         let purpose = if cached { action } else { Purpose::NewNonce };
         let at = if allowed { END - 1 } else { END };
-        let utc = Arc::clone(&p.utc);
-        let adjust = move || utc.store(at, Relaxed);
-        p.expect_sibling_expiry(UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap());
-        if matches!(adjustment, Adjustment::ExpireDuringResolution) {
-            p.log.lock().unwrap().during_resolution = Some(Box::new(adjust));
-        } else {
-            p.after_dispatch(purpose, adjust);
+        p.expect_retained_expiry(UNIX_EPOCH.checked_add(Duration::from_secs(END)).unwrap());
+        adjust_clock(p, method, purpose, adjustment, at);
+        if method == Method::Get {
+            p.nonce_fallback(allowed.then_some("BQ"));
         }
         let der = finalize.then(|| signed(&leaf(), NAMES));
         if allowed {
-            if !cached {
+            if method == Method::Head {
                 p.nonce("BQ");
             }
             queue_success(p, action, der.as_deref());
-        } else {
+        } else if !before_debit {
             p.expect_no_request();
         }
         let result = if let Some(der) = der {
@@ -116,12 +125,68 @@ fn run(action: Purpose, cached: bool, adjustment: Adjustment) {
         };
         assert_eq!((p.utc.load(Relaxed), ticks.load(Relaxed)), (at, 0));
         if allowed {
-            check_success(&result.unwrap(), action, cached);
+            check_success(&result.unwrap(), action, method);
         } else {
-            assert_eq!(p.debits.get(), 7);
-            check_stop(&result.unwrap_err(), action, purpose, adjustment);
+            let stopped = result.unwrap_err();
+            assert_eq!(stopped.evidence.decisive_attempt().unwrap().method, method);
+            if method == Method::Get {
+                check_fallback(&stopped.evidence, None);
+            }
+            let withheld = usize::from(!before_debit);
+            assert_eq!(p.debits.get(), requests.checked_add(withheld).unwrap());
+            check_stop(&stopped, action, purpose, adjustment);
         }
     });
+}
+
+// Arm the GET only after the HEAD has completed its own header transaction.
+fn adjust_clock(p: &Peer, method: Method, purpose: Purpose, adjustment: Adjustment, at: u64) {
+    let events = Arc::downgrade(&p.log);
+    let utc = Arc::clone(&p.utc);
+    let arm = move || {
+        let adjust = move || utc.store(at, Relaxed);
+        let events = events.upgrade().unwrap();
+        let mut log = events.lock().unwrap();
+        match adjustment {
+            Adjustment::ExpireDuringResolution => {
+                assert!(log.during_resolution.replace(Box::new(adjust)).is_none());
+            }
+            Adjustment::ExpireBeforeDebit => {
+                assert!(
+                    log.before_dispatch
+                        .replace((purpose, Box::new(adjust)))
+                        .is_none()
+                );
+            }
+            Adjustment::OneSecondLeft | Adjustment::ExpireAfterDebit => {
+                assert!(
+                    log.after_dispatch
+                        .replace((purpose, Box::new(adjust)))
+                        .is_none()
+                );
+            }
+        }
+        Ok(())
+    };
+    if method == Method::Get {
+        p.after_head(Method::Head, arm);
+    } else {
+        arm().unwrap();
+    }
+}
+
+fn check_fallback(evidence: &Evidence, status: Option<u16>) {
+    let [parent, head, get] = evidence.attempts.as_slice() else {
+        panic!("expected both nonce methods")
+    };
+    assert_eq!((head.method, head.status), (Method::Head, Some(405)));
+    assert_eq!((get.method, get.status), (Method::Get, status));
+    assert!(head.handed_off() && head.headers_recorded && head.settled);
+    assert_eq!(get.settled, get.dispatched());
+    assert_eq!(
+        (head.parent, get.parent),
+        (Some(parent.id), Some(parent.id))
+    );
 }
 
 fn queue_success(p: &Peer, action: Purpose, der: Option<&[u8]>) {
@@ -142,8 +207,10 @@ fn queue_success(p: &Peer, action: Purpose, der: Option<&[u8]>) {
     }
 }
 
-fn check_success(evidence: &Evidence, action: Purpose, cached: bool) {
-    if !cached {
+fn check_success(evidence: &Evidence, action: Purpose, method: Method) {
+    if method == Method::Get {
+        check_fallback(evidence, Some(204));
+    } else if method == Method::Head {
         cold(evidence);
     }
     let effect = if action == Purpose::ReadChallenge {
@@ -169,13 +236,16 @@ fn check_stop(stopped: &Failure, action: Purpose, purpose: Purpose, adjustment: 
         (FailureKind::Deadline, effect)
     );
     let row = stopped.evidence.decisive_attempt().unwrap();
-    let stage = if transferred {
-        Stage::PossibleWrite
-    } else {
-        Stage::Dispatched
+    let stage = match adjustment {
+        Adjustment::ExpireBeforeDebit => Stage::Admitted,
+        Adjustment::ExpireAfterDebit => Stage::Dispatched,
+        Adjustment::ExpireDuringResolution => Stage::PossibleWrite,
+        Adjustment::OneSecondLeft => panic!("expected a stop"),
     };
     assert_eq!((row.purpose, row.stage), (purpose, stage));
-    assert!(row.dispatched() && row.settled && row.status.is_none());
+    let charged = stage != Stage::Admitted;
+    assert_eq!((row.dispatched(), row.settled), (charged, charged));
+    assert!(row.status.is_none());
     assert_eq!(row.handed_off(), transferred);
     let parent = &stopped.evidence.attempts[0];
     assert_eq!(parent.dispatched(), parent_debit);
@@ -186,5 +256,68 @@ fn check_stop(stopped: &Failure, action: Purpose, purpose: Purpose, adjustment: 
             (true, true) => None,
         };
         assert_eq!(parent.pin.as_ref().unwrap().released, release);
+    }
+}
+
+// RFC 8555 §§7.1.3–4. A later authorization can outlive the order. The
+// order's retained expiry still bounds both calls and their nonce children.
+#[test]
+fn ready_omission_inherits_the_previous_order_window() {
+    use crate::{peer::EXPIRY, preflight::ready_omitting_expiry};
+    for at in [EXPIRY - 1, EXPIRY] {
+        let (requests, effects): (usize, &[usize]) = if at == EXPIRY {
+            (10, &[3, 5])
+        } else {
+            (11, &[3, 5, 11])
+        };
+        timed(requests, effects, |p, account, ticks| {
+            let end = UNIX_EPOCH.checked_add(Duration::from_secs(EXPIRY)).unwrap();
+            let current = ready_omitting_expiry(p, account);
+            let ready = current.ready().unwrap();
+            let member = ORDINARY.member(p, &current);
+            let valid =
+                ORDINARY.authorization_body(p, "valid", &ORDINARY.challenge_body(p, "valid"));
+            p.expect_retained_expiry(end);
+            p.nonce("BQ");
+            p.queue(p.kid(APEX, "BQ", "", &Reply::json(200, &valid)));
+            let active = p
+                .run(p.client.read_authorization(&p.op(), account, member))
+                .unwrap();
+            cold(&active.evidence);
+            assert!(active.value.observation().expires().unwrap() > end);
+            let der = signed(&leaf(), NAMES);
+            p.expect_retained_expiry(end);
+            p.nonce("Bg");
+            // Start the full submission with a valid CSR in the last eligible second.
+            p.utc.store(EXPIRY - 1, Relaxed);
+            let utc = Arc::clone(&p.utc);
+            p.after_dispatch(Purpose::Finalize, move || utc.store(at, Relaxed));
+            if at == EXPIRY {
+                p.expect_no_request();
+            } else {
+                let updated = p.order("processing", "");
+                p.queue(
+                    p.kid(FINALIZE, "Bg", &payload(&der), &Reply::json(200, &updated))
+                        .effect(),
+                );
+            }
+            let result = p.run(p.client.finalize_csr(&p.op(), account, &ready, &der));
+            assert_eq!((p.utc.load(Relaxed), ticks.load(Relaxed)), (at, 0));
+            assert_eq!(p.debits.get(), 11);
+            if at == EXPIRY {
+                let err = result.unwrap_err();
+                cold(&err.evidence);
+                check_stop(
+                    &err,
+                    Purpose::Finalize,
+                    Purpose::Finalize,
+                    Adjustment::ExpireAfterDebit,
+                );
+            } else {
+                let sent = result.unwrap();
+                cold(&sent.evidence);
+                post(&sent.evidence, Purpose::Finalize, 200, Certainty::Confirmed);
+            }
+        });
     }
 }

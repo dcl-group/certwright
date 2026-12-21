@@ -885,6 +885,8 @@ def verify_pair(output, roots, package, cargo, locked):
             "dns::eligibility::a_missing_optional_expiry_does_not_extend_a_sibling_window_at_dispatch: test",
             "dns::handoff::a_utc_step_after_debit_limits_member_work_and_its_nonce: test",
             "dns::handoff::a_utc_step_during_resolution_keeps_the_handoff_evidence: test",
+            "dns::handoff::expiry_before_the_fallback_get_charges_only_the_completed_head: test",
+            "dns::handoff::ready_omission_inherits_the_previous_order_window: test",
             "dns::eligibility::an_unknown_direct_state_suspends_siblings_until_the_parent_is_refreshed: test",
             "dns::an_invalid_direct_challenge_withdraws_an_earlier_sibling_approval: test",
             "dns::an_ineligible_authorization_prevents_submission_even_after_a_ready_read: test",

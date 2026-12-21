@@ -101,12 +101,14 @@ also tighten the journal's deadline after a newer refresh. The tests cover the o
 nonce HEAD and fallback GET through handoff.
 [Clock checks](dev/certwright/tests/orders/dns/handoff.rs) advance UTC independently of the
 monotonic timer. An expired member stops the signed read, acknowledgment, finalization or nonce
-after debit. If UTC reaches expiry during local resolution, the HTTPS adapter stops before TCP. The
-caller still sees an uncertain outcome for a mutation already handed to the adapter.
-[Nonce admission](dev/certwright/tests/order_concurrency/authorization.rs) also checks the parent
-order and member read again before granting a permit. In the isolated journal, a delayed suspension
-withdraws a recorded member read through handoff. Earlier sibling approvals remain unusable after
-recovery from a suspension or shorter window.
+after debit, including a GET after a completed nonce HEAD. If UTC reaches expiry during local
+resolution, the HTTPS adapter stops before TCP. The caller still sees an uncertain outcome for a
+mutation already handed to the adapter. A ready response that omits an earlier order expiry
+preserves that cutoff on the next authorization read and finalization, even when the authorization
+lasts longer. [Nonce admission](dev/certwright/tests/order_concurrency/authorization.rs) also checks
+the parent order and member read again before granting a permit. In the isolated journal, a delayed
+suspension withdraws a recorded member read through handoff. Earlier sibling approvals remain
+unusable after recovery from a suspension or shorter window.
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.

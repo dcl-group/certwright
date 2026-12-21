@@ -164,23 +164,35 @@ fn expiry_or_retirement_at_dispatch_fences_the_signed_parent_without_a_post() {
     }
 }
 
+pub(super) fn ready_omitting_expiry(
+    p: &super::Peer,
+    account: &super::Bound<'_>,
+) -> certwright::OrderSnapshot {
+    let start = p.created(account, "pending");
+    assert_eq!(
+        start.observation().details().expires(),
+        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(EXPIRY))
+    );
+    let body = p
+        .order("ready", "")
+        .replace(r#""expires":"2030-01-02T03:00:00+03:00","#, "");
+    p.nonce("BA");
+    p.queue(p.kid(super::ORDER, "BA", "", &super::Reply::json(200, &body)));
+    let read = p
+        .run(p.client.read_order(&p.op(), account, start.reference()))
+        .unwrap();
+    cold(&read.evidence);
+    assert!(read.value.observation().details().expires().is_none());
+    read.value
+}
+
 // RFC 8555 §7.1.3. A ready representation may omit expires. The omission
 // does not lift a local deadline learned while this order was pending.
 #[test]
 fn a_ready_read_cannot_erase_the_known_order_expiry_by_omission() {
     both(10, &[3, 5, 10], |p, account| {
-        let start = p.created(account, "pending");
-        let body = p
-            .order("ready", "")
-            .replace(r#""expires":"2030-01-02T03:00:00+03:00","#, "");
-        p.nonce("BA");
-        p.queue(p.kid(super::ORDER, "BA", "", &super::Reply::json(200, &body)));
-        let read = p
-            .run(p.client.read_order(&p.op(), account, start.reference()))
-            .unwrap();
-        cold(&read.evidence);
-        let ready = read.value.ready().unwrap();
-        assert!(ready.observation().details().expires().is_none());
+        let order = ready_omitting_expiry(p, account);
+        let ready = order.ready().unwrap();
         let before = p.identities();
         for (now, kind) in [
             (EXPIRY - 1, FailureKind::InvalidInput),
@@ -216,14 +228,11 @@ fn a_ready_read_cannot_erase_the_known_order_expiry_by_omission() {
             &super::Reply::json(200, &body).nonce("Bg"),
         ));
         let latest = p
-            .run(
-                p.client
-                    .read_order(&p.op(), account, read.value.reference()),
-            )
+            .run(p.client.read_order(&p.op(), account, order.reference()))
             .unwrap();
         cold(&latest.evidence);
         let fresh = latest.value.ready().unwrap();
-        assert!(read.value.ready().is_none());
+        assert!(order.ready().is_none());
         let signed_csr = signed(&leaf(), NAMES);
         let processing = extend("processing");
         p.queue(
