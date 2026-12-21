@@ -299,7 +299,10 @@ failed DNS-01 on a pending authorization continues to block that member.
 A journal can receive the earlier result after a newer refresh has already completed. Apply a
 shorter deadline or suspension to outstanding work as well. Use each nonce request's parent ID to
 check the original operation at admission and dispatch. The nonce request itself has no issuance
-action. Keep a recorded debit if the operation stops before handoff.
+action. Keep a recorded debit if the operation stops before handoff. Discard earlier DNS material
+and propagation approvals whenever a required member is suspended or its deadline shortens the
+decision window. Even after a successful refresh, derive new material and check propagation again
+before approving the challenge.
 
 ### Select an alternate chain
 

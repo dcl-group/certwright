@@ -857,6 +857,8 @@ def verify_pair(output, roots, package, cargo, locked):
             "windows::a_delayed_settlement_caps_a_direct_read_and_its_nonce: test",
             "windows::a_delayed_settlement_caps_a_trigger_and_its_nonce: test",
             "windows::a_delayed_settlement_caps_a_submission_and_its_nonce: test",
+            "windows::a_delayed_settlement_also_retires_unsubmitted_sibling_approvals: test",
+            "windows::a_delayed_suspension_retires_a_recorded_member_read_and_its_nonce: test",
             "losing_the_order_header_reply_requires_fresh_permission_to_read_the_original_order: test",
             "dns::diagnostics::issuance_diagnostics_omit_the_approved_value_and_remote_problem: test",
             "dns::inspection::an_invalid_order_identifies_one_failed_name_across_repeated_inspections: test",

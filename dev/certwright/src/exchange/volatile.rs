@@ -766,7 +766,10 @@ impl VolatileObserver {
             ledger.enrollment = None;
         }
         let allocated = ledger.allocated;
-        ledger.orders.finish(settlement, allocated);
+        if let Err(error) = ledger.orders.finish(settlement, allocated) {
+            ledger.hold = Hold::Blocked;
+            return Err(error);
+        }
         ledger.collections.finish(settlement)?;
         ledger.searches.finish(settlement)?;
         Ok(())

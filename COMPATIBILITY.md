@@ -100,7 +100,9 @@ on the nonce child. [Delayed settlements](dev/certwright/tests/order_concurrency
 also tighten the journal's deadline after a newer refresh. The tests cover the original request,
 nonce HEAD and fallback GET through handoff.
 [Nonce admission](dev/certwright/tests/order_concurrency/authorization.rs) also checks the parent
-order and member read again before granting a permit.
+order and member read again before granting a permit. In the isolated journal, a delayed suspension
+withdraws a recorded member read through handoff. Earlier sibling approvals remain unusable after
+recovery from a suspension or shorter window.
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.

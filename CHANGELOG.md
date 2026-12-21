@@ -368,3 +368,6 @@
   shared member while waiting for the client table.
 - Refuse a nonce permit if its parent order observation or authorization read was superseded while
   waiting for admission. This preserves the current read and spends no HTTP credit.
+- Retire caller-held DNS approvals on a late journal restriction. A subsequent refresh can permit a
+  new propagation decision. Withhold an outstanding member read or nonce when its generation is
+  cleared, retaining any recorded debit.

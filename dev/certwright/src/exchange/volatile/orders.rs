@@ -464,12 +464,18 @@ impl Orders {
         Ok(())
     }
 
-    pub(super) fn finish(&mut self, settlement: &Settlement<'_>, allocated: usize) {
-        self.validation.finish(settlement);
+    pub(super) fn finish(
+        &mut self,
+        settlement: &Settlement<'_>,
+        allocated: usize,
+    ) -> AdapterResult<()> {
+        self.validation.finish(settlement)?;
         let plan = settlement.plan();
-        let Some(id) = creation(plan) else { return };
+        let Some(id) = creation(plan) else {
+            return Ok(());
+        };
         let Some(row) = self.rows.get_mut(&id) else {
-            return;
+            return Ok(());
         };
         let attempt = settlement.attempt();
         if let Some(Issuance::Finalize { csr, .. }) = plan.issuance() {
@@ -488,7 +494,7 @@ impl Orders {
             && (!attempt.handed_off() || attempt.rejection.is_some_and(|r| r.acknowledged))
         {
             self.rows.remove(&id);
-            return;
+            return Ok(());
         }
         if attempt.issuance.binding_conflict() == Some(BindingConflict::Confirmed) {
             row.quarantined = true;
@@ -507,6 +513,7 @@ impl Orders {
         if let Some(observed) = attempt.issuance.order() {
             row.commit(observed);
         }
+        Ok(())
     }
 }
 

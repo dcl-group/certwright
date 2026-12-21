@@ -153,6 +153,10 @@ the journal still applies to an admitted read, acknowledgment or finalization. C
 current restrictions. This includes the fallback GET after a nonce HEAD. Apply the same rule to
 diagnostic evidence about a member shared with another order.
 
+Retire outstanding material and propagation decisions when the journal shortens their window or
+suspends a required member. Recovery can permit a new decision. An approval from before the
+restriction remains unusable even if a later deadline matches the original one.
+
 | Authorization                           | Action                                                                               |
 | --------------------------------------- | ------------------------------------------------------------------------------------ |
 | pending                                 | Require one unambiguous DNS-01 choice to present. Ignore unrelated challenge types.  |

@@ -263,7 +263,11 @@ cargo test --locked -p certwright --features https --test restart --test replace
   [Hold a settlement](dev/certwright/tests/order_concurrency/windows.rs) across a successful active
   refresh. Apply the earlier expiry or suspension during a challenge read, acknowledgment and
   finalization. Check both sides of the debit for the signed request, nonce HEAD and fallback GET.
-  Preserve a completed HEAD and any committed debit without transferring a stale request.
+  Preserve a completed HEAD and any committed debit without transferring a stale request. Hold DNS
+  material and a separate approval for a sibling across a delayed settlement and a fresh read. Only
+  a new propagation decision may proceed after a suspension or shorter window. Keep compatible
+  decisions live. Clear an outstanding authorization read at settlement and check the signed read
+  and its nonce on each side of the debit.
   [Replace the parent observation](dev/certwright/tests/order_concurrency/authorization.rs) before
   and after the debit, on both the nonce child and the signed inspection. Preserve any committed
   debit, withhold the stale request and confirm a fresh inspection still works. Pause a nonce before

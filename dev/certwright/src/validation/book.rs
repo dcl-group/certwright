@@ -72,13 +72,13 @@ impl AuthorizationExpiry {
 // All live decisions for this member share one marker. Keep only the latest
 // cutoff they might use. A shorter observation invalidates the whole group.
 #[derive(Default)]
-pub(crate) struct ValidationWindow {
+struct ValidationWindow {
     marker: Arc<()>,
     through: Option<SystemTime>,
 }
 
 impl ValidationWindow {
-    pub(crate) fn protect(&mut self, until: SystemTime) -> Weak<()> {
+    fn protect(&mut self, until: SystemTime) -> Weak<()> {
         self.through = Some(if Arc::weak_count(&self.marker) == 0 {
             until
         } else {
@@ -87,7 +87,7 @@ impl ValidationWindow {
         Arc::downgrade(&self.marker)
     }
 
-    pub(crate) fn restrict(&mut self, end: SystemTime) {
+    fn restrict(&mut self, end: SystemTime) {
         if self.through.is_some_and(|prior| end < prior) {
             *self = Self::default();
         }
@@ -268,10 +268,30 @@ impl ValidationBook {
         ))
     }
 
-    pub(super) fn suspend(&self, reference: &AuthorizationRef) -> Result<(), FailureKind> {
+    // A built-in journal commit can arrive later than the body that
+    // produced it. Apply only restrictive facts to the existing member.
+    // The ledger may take this lock. The book never calls an observer,
+    // a clock or application code while holding it.
+    pub(crate) fn constrain(
+        &self,
+        reference: &AuthorizationRef,
+        cutoff: Option<SystemTime>,
+        suspended: bool,
+    ) -> Result<(), FailureKind> {
         let mut rows = self.entries()?;
-        entry(&mut rows, reference.order(), reference.url())?.suspend();
+        let row = entry(&mut rows, reference.order(), reference.url())?;
+        if let Some(end) = cutoff {
+            let effective = row.expiry.observe(false, end);
+            row.restrict(effective);
+        }
+        if suspended {
+            row.suspend();
+        }
         Ok(())
+    }
+
+    pub(super) fn suspend(&self, reference: &AuthorizationRef) -> Result<(), FailureKind> {
+        self.constrain(reference, None, true)
     }
 
     pub(crate) fn direct(

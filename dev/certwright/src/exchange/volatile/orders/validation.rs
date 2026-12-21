@@ -2,9 +2,9 @@
 //! Design §§7.2, 7.3 and 10.3. Never persist an approval or token.
 
 use crate::{
-    AttemptId, AuthorizationRef, AuthorizationStatus, ChallengeRef, ChallengeStatus, DnsName,
-    FailureKind, Issuance, ObservationId, OrderObservation, Target,
-    validation::{AuthorizationExpiry, ValidationWindow},
+    AdapterError, AdapterResult, AttemptId, AuthorizationRef, AuthorizationStatus, ChallengeRef,
+    ChallengeStatus, DnsName, FailureKind, Issuance, ObservationId, OrderObservation, Target,
+    validation::AuthorizationExpiry,
 };
 
 use super::{Owner, Plan, Settlement, competing};
@@ -25,7 +25,6 @@ struct Authorization {
     terminal: bool,
     suspended: bool,
     expiry: AuthorizationExpiry,
-    window: ValidationWindow,
 }
 
 // Inspect the journal separately from the client's preflight in the in-memory tests.
@@ -53,12 +52,6 @@ impl Authorization {
         self.pending = None;
         self.valid = false;
         self.suspended = true;
-        self.window = ValidationWindow::default();
-    }
-
-    fn stop(&mut self) {
-        self.terminal = true;
-        self.window = ValidationWindow::default();
     }
 
     fn blocks(&self, plan: &Plan, order: &OrderObservation) -> bool {
@@ -103,7 +96,6 @@ impl Validation {
                 terminal: false,
                 suspended: false,
                 expiry: AuthorizationExpiry::default(),
-                window: ValidationWindow::default(),
             });
         }
         Ok(())
@@ -153,37 +145,12 @@ impl Validation {
         Ok(())
     }
 
-    // Keep an admitted plan subject to the journal's own settlement order
-    // through handoff. A currently unread sibling has no pending settlement
-    // until its first admission, which creates the row before decoding.
-    fn protect(&mut self, plan: &Plan, members: &[Target]) -> Result<(), FailureKind> {
-        let guard = plan
-            .issuance
-            .as_ref()
-            .and_then(|issue| issue.guard.as_ref())
-            .ok_or(FailureKind::BindingMismatch)?;
-        let mut epochs = Vec::new();
-        epochs
-            .try_reserve_exact(members.len())
-            .map_err(|_| FailureKind::BudgetExhausted)?;
-        for row in &mut self.observed {
-            if members.contains(&row.url) {
-                let until = plan.expires_at().ok_or(FailureKind::BindingMismatch)?;
-                epochs.push(row.window.protect(until));
-            }
-        }
-        guard.bind_admission(epochs)
-    }
-
     pub(super) fn admit(&mut self, plan: &Plan) -> Result<(), FailureKind> {
         match plan.issuance() {
             Some(
                 Issuance::ReadAuthorization(reference) | Issuance::InspectAuthorization(reference),
             ) => self.begin(plan, reference),
-            Some(Issuance::ReadChallenge(reference)) => {
-                self.selected(plan, reference)?;
-                self.protect(plan, std::slice::from_ref(reference.authorization().url()))
-            }
+            Some(Issuance::ReadChallenge(reference)) => self.selected(plan, reference),
             Some(Issuance::Acknowledge(proof)) => {
                 self.trigger(plan, proof.challenge())?;
                 if let Some((_, owner)) = self
@@ -200,15 +167,6 @@ impl Validation {
                 self.triggers
                     .try_reserve(1)
                     .map_err(|_| FailureKind::BudgetExhausted)?;
-                self.protect(
-                    plan,
-                    proof
-                        .challenge()
-                        .authorization()
-                        .order()
-                        .details()
-                        .authorizations(),
-                )?;
                 self.triggers.push((
                     plan.target().clone(),
                     Owner {
@@ -218,10 +176,7 @@ impl Validation {
                 ));
                 Ok(())
             }
-            Some(Issuance::Finalize { order, .. }) => {
-                self.ready(plan, order.observation())?;
-                self.protect(plan, order.observation().details().authorizations())
-            }
+            Some(Issuance::Finalize { order, .. }) => self.ready(plan, order.observation()),
             _ => Ok(()),
         }
     }
@@ -276,19 +231,19 @@ impl Validation {
             .retain(|(_, owner)| owner.attempt != id || owner.recorded);
     }
 
-    pub(super) fn finish(&mut self, settlement: &Settlement<'_>) {
+    pub(super) fn finish(&mut self, settlement: &Settlement<'_>) -> AdapterResult<()> {
         let attempt = settlement.attempt();
+        let mut cutoff = None;
+        let mut suspend = false;
         if let Some(facts) = attempt.issuance.authorization()
             && let Some(row) = self.observed.iter_mut().find(|row| &row.url == facts.url())
         {
             let name = row.name.get_or_insert_with(|| facts.name().clone());
-            if *name != *facts.name() || facts.stops_issuance() {
-                row.stop();
-            }
+            row.terminal |= *name != *facts.name() || facts.stops_issuance();
             // Inspection and a refused challenge route can only narrow eligibility.
             // A checked body alone does not establish a successful active refresh.
-            let suspended = facts.suspends_issuance();
-            let current = !suspended
+            suspend = facts.suspends_issuance();
+            let current = !suspend
                 && attempt.stage == crate::Stage::Validated
                 && row.read == Some(facts.observed_by())
                 && matches!(
@@ -296,10 +251,9 @@ impl Validation {
                     Some(Issuance::ReadAuthorization(_))
                 );
             if let Some(end) = facts.expires() {
-                let effective = row.expiry.observe(current, end);
-                row.window.restrict(effective);
+                cutoff = Some(row.expiry.observe(current, end));
             }
-            if suspended {
+            if suspend {
                 row.suspend();
             } else if current {
                 row.valid = facts.status() == &AuthorizationStatus::Valid;
@@ -322,6 +276,7 @@ impl Validation {
                 .find(|row| row.url == *reference.url())
         {
             row.suspend();
+            suspend = true;
         }
         if let Some(challenge) = attempt.issuance.challenge() {
             let parent = match settlement.plan().issuance() {
@@ -335,11 +290,10 @@ impl Validation {
                     .iter_mut()
                     .find(|row| &row.url == parent.url())
             {
-                if challenge.details().status() == &ChallengeStatus::Invalid {
-                    row.stop();
-                }
+                row.terminal |= challenge.details().status() == &ChallengeStatus::Invalid;
                 if matches!(challenge.details().status(), ChallengeStatus::Unknown(_)) {
                     row.suspend();
+                    suspend = true;
                 }
             }
         }
@@ -349,5 +303,25 @@ impl Validation {
             self.triggers
                 .retain(|(_, owner)| owner.attempt != attempt.id);
         }
+
+        // The journal and the client retain independent observations. A
+        // restriction must also reach material still held by the caller and
+        // reads that have a debit but have not reached the transport.
+        if suspend || cutoff.is_some() {
+            let member = match settlement.plan().issuance() {
+                Some(
+                    Issuance::ReadAuthorization(reference)
+                    | Issuance::InspectAuthorization(reference),
+                ) => reference,
+                Some(Issuance::ReadChallenge(reference)) => reference.authorization(),
+                Some(Issuance::Acknowledge(proof)) => proof.challenge().authorization(),
+                _ => return Err(AdapterError::PolicyDenied),
+            };
+            settlement
+                .validations
+                .constrain(member, cutoff, suspend)
+                .map_err(|_| AdapterError::Failed)?;
+        }
+        Ok(())
     }
 }

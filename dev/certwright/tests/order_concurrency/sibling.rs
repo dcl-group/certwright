@@ -9,7 +9,7 @@ use certwright::{
 
 use super::peer::{APEX, Bound, Cut, Peer, WILDCARD, with_account};
 
-fn pending_apex(
+pub(super) fn pending_apex(
     p: &Peer,
     account: &Bound<'_>,
     order: &OrderSnapshot,

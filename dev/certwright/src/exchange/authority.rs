@@ -1016,6 +1016,9 @@ impl Observation<'_> {
 /// when usage itself commits. Never refund a dispatch credit on any settlement.
 pub struct Settlement<'a> {
     pub(super) plan: &'a Plan,
+    // Only the isolated observer can project a late restriction into this
+    // client's existing decision windows. No callback or public capability.
+    pub(super) validations: &'a crate::validation::ValidationBook,
     pub(super) attempt: &'a AttemptSummary,
     pub(super) body_read_started: bool,
     pub(super) body_limit: usize,

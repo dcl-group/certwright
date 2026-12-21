@@ -538,13 +538,21 @@ selection. The isolated observer checks the parent again in its own admission tr
 
 The client processes a body before the observer commits its settlement. Waiting for all older
 settlements would delay independent work. Relying on the client alone misses a stricter journal
-deadline when two matching responses settle in reverse order. Bind each dependent admission to the
-isolated journal's own window markers. A late reduction or suspension withdraws that admission
-through handoff, even after dispatch. The journal keeps one additional marker per observed member.
-The signed plan shares a bounded list of weak references with its nonce requests and receipts. This
-can require a fresh read or approval, and a recorded debit remains spent. A durable observer uses
-the original parent ID and its own transaction history. The public nonce plan still exposes no
-issuance action, and no marker enters a saved record.
+deadline when two matching responses settle in reverse order. Markers attached only at admission
+cannot retire propagation decisions a caller still holds. They also miss a member read whose
+generation the journal clears after recording dispatch.
+
+The isolated journal therefore applies the effective cutoff or suspension to the client's existing
+window in the settlement transaction. This step can only narrow a window. It cannot grant a new
+selection, replace the wire observation or extend a deadline. The journal takes the member table
+lock in that order. The table never enters the journal, calls application code or waits on I/O. This
+costs a bounded member lookup and requires no second set of markers. Previously issued material,
+propagation decisions, signed plans, nonce requests and receipts use the same local withdrawal
+checks. A recorded debit remains spent.
+
+A durable observer uses the original parent ID and its own transaction history. In particular,
+retire application-held approvals across restrictions even when a later read restores eligibility.
+The public nonce plan still exposes no issuance action, and no marker enters a saved record.
 
 An admitted parent can remain allocated while a new observation supersedes its revision. Checking
 only at dispatch would prevent a stale debit but allow an unnecessary permit and slot wait. Recheck

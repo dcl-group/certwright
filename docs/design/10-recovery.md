@@ -86,6 +86,11 @@ journal's window even when the client saw the body before a newer refresh. Withd
 permission through handoff and keep any committed debit. A completed HEAD retains its own evidence
 if the fallback GET stops.
 
+If settlement clears a member's current read, withdraw both that request and its pending nonce
+through handoff. Also withdraw propagation decisions the application has not yet submitted. Keep the
+restriction in the application's history so that a later successful refresh cannot revive an older
+approval.
+
 | Last fact                                                       | Next permitted transition                                                                                                                                                  |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Ready, no owner or outstanding dispatch                         | Atomically claim this revision at admission.                                                                                                                               |

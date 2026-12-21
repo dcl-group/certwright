@@ -94,31 +94,13 @@ impl Dependency {
     }
 }
 
-// A signed plan, its nonce children and their dispatch receipts share the
-// same view. The isolated observer can withdraw an admission when a late
-// settlement tightens a window after the client has processed the body.
-struct Dependencies {
-    local: Vec<Dependency>,
-    admitted: OnceLock<Vec<Weak<()>>>,
-}
-
-impl Dependencies {
-    fn live(&self) -> bool {
-        self.local.iter().all(Dependency::live)
-            && self
-                .admitted
-                .get()
-                .is_none_or(|rows| rows.iter().all(|epoch| epoch.strong_count() != 0))
-    }
-}
-
 /// An in-process observation cannot outlive a new observation, its account or its client.
 #[derive(Clone)]
 pub(crate) struct Guard {
     owner: Weak<()>,
     account: AccountGuard,
     order: Weak<()>,
-    dependencies: Option<Arc<Dependencies>>,
+    dependencies: Option<Arc<[Dependency]>>,
 }
 
 impl Guard {
@@ -126,26 +108,17 @@ impl Guard {
         self.owner.strong_count() != 0
             && self.account.live()
             && self.order.strong_count() != 0
-            && self.dependencies.as_ref().is_none_or(|rows| rows.live())
+            && self
+                .dependencies
+                .as_ref()
+                .is_none_or(|rows| rows.iter().all(Dependency::live))
     }
 
     pub(crate) fn restricted(&self, rows: Vec<Dependency>) -> Self {
         Self {
-            dependencies: Some(Arc::new(Dependencies {
-                local: rows,
-                admitted: OnceLock::new(),
-            })),
+            dependencies: Some(rows.into()),
             ..self.clone()
         }
-    }
-
-    pub(crate) fn bind_admission(&self, rows: Vec<Weak<()>>) -> Result<(), FailureKind> {
-        self.dependencies
-            .as_ref()
-            .ok_or(FailureKind::BindingMismatch)?
-            .admitted
-            .set(rows)
-            .map_err(|_| FailureKind::BindingMismatch)
     }
 
     pub(crate) fn matches(&self, other: &Self) -> bool {

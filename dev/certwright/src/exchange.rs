@@ -564,6 +564,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         }
         let settlement = Settlement {
             plan: &self.plan,
+            validations: &self.client.validations,
             attempt: &attempt.summary,
             body_read_started: attempt.body_read_started,
             body_limit,
