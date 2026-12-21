@@ -88,7 +88,9 @@ pub enum Purpose {
 pub enum AdapterError {
     /// The operation failed without a more specific safe category.
     Failed,
-    /// The local TLS verifier rejected the server certificate or its identity.
+    /// The local TLS verifier rejected the ACME peer's certificate or identity.
+    /// Reserve this for the connection to the requested target. A resolver or
+    /// other auxiliary service has a different peer.
     TlsCertificate,
     /// An invalid response or an exceeded input allowance prevented delivery.
     InvalidResponse,

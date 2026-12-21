@@ -49,7 +49,8 @@ pub trait Resolver: Send + Sync {
     /// # Errors
     ///
     /// Return a bounded adapter error on any failure. A partial response, failed address
-    /// family or exceeded limit must never yield a successful result.
+    /// family or exceeded limit must never yield a successful result. Report TLS
+    /// failure at the resolver itself as [`AdapterError::Failed`].
     fn resolve(
         &self,
         host: &str,
@@ -108,7 +109,9 @@ impl RoutingPolicy {
     ///
     /// # Errors
     ///
-    /// Propagates bounded resolver failures. Returns [`AdapterError::PolicyDenied`] on a
+    /// Propagates bounded resolver failures, except that a certificate error here
+    /// becomes [`AdapterError::Failed`]. The connector has not reached the ACME peer.
+    /// Returns [`AdapterError::PolicyDenied`] on a
     /// local refusal, excess answers or any forbidden candidate, even beyond the TCP limit.
     pub async fn resolve<R: Resolver>(
         &self,
@@ -122,7 +125,10 @@ impl RoutingPolicy {
             .map_err(|_| AdapterError::PolicyDenied)?;
         let answers = match target.literal() {
             Some(ip) => ResolvedAddresses::complete([ip], limits)?,
-            None => resolver.resolve(target.host(), limits).await?,
+            None => match resolver.resolve(target.host(), limits).await {
+                Err(AdapterError::TlsCertificate) => return Err(AdapterError::Failed),
+                result => result?,
+            },
         };
         // A caller can construct answers with wider limits than those on the current dispatch.
         if answers.0.len() > limits.addresses()

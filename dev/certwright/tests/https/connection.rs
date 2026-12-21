@@ -145,3 +145,24 @@ fn a_dropped_handshake_is_a_transport_failure() {
     assert_eq!(resolver.calls.load(SeqCst), 1);
     assert_eq!(issuer.shutdown().unwrap().connections, 0);
 }
+
+// A resolver can have its own TLS peer. No connection to the ACME server has started.
+#[test]
+fn a_resolver_certificate_error_is_not_an_acme_peer_rejection() {
+    struct Offline;
+    impl Resolver for Offline {
+        fn resolve(
+            &self,
+            _: &str,
+            _: &Limits,
+        ) -> impl Future<Output = AdapterResult<ResolvedAddresses>> + Send {
+            std::future::ready(Err(certwright::AdapterError::TlsCertificate))
+        }
+    }
+    let peer = MockServer::start().unwrap();
+    let policy = routes(&peer.origin(), &limits());
+    let connector = HttpsTransport::new(policy.clone(), Offline, &[peer.root_der()]).unwrap();
+    let failure = run(connector, policy, limits()).unwrap_err();
+    assert_eq!(peer.shutdown().unwrap().connections, 0);
+    check_failure(&failure, FailureKind::Transport);
+}

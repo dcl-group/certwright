@@ -352,3 +352,5 @@
 - Accept caller-prepared rustls 0.23 anchors with `HttpsTransport::with_root_store`. Keep the DER
   constructor and the same fixed TLS configuration. Distinguish local certificate or name rejection
   with `TlsCertificate` on both `AdapterError` and `FailureKind`.
+- Keep a resolver's own certificate failure in the transport category. No ACME peer has been
+  contacted during address resolution.

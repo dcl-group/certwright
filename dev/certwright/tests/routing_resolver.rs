@@ -445,6 +445,11 @@ impl Resolver for Waiting {
 fn lookup_failure_or_drop_never_leaves_a_partial_plan() {
     // Design §§2.4 and 4.2. No executor, timer or detached task is needed.
     let policy = policy(CA);
+    // The lookup service and the eventual ACME peer have distinct identities.
+    assert_eq!(
+        resolve(&policy, &limits(), &Failure(AdapterError::TlsCertificate)).unwrap_err(),
+        AdapterError::Failed
+    );
     for error in [
         AdapterError::PolicyDenied,
         AdapterError::Deadline,

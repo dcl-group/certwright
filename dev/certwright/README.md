@@ -187,7 +187,8 @@ appropriate custom adapter when you need proof about the original fields.
 
 `FailureKind::TlsCertificate` identifies a local rejection of the HTTPS peer's certificate or name.
 Check the configured identity and trust policy. A TCP refusal or interrupted handshake without that
-evidence yields `FailureKind::Transport`. Check the stage, effect and committed debit in both cases.
+evidence yields `FailureKind::Transport`. A certificate error during address resolution concerns the
+resolver and also yields `FailureKind::Transport`. Check the stage, effect and committed debit.
 Neither category authorizes replay. A remote ACME problem classified as `ValidationProblemKind::Tls`
 describes the issuer's validation of an identifier.
 

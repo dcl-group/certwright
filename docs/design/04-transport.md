@@ -206,9 +206,11 @@ prior generations even when switching back to a previously used root set.
 Report `AdapterError::TlsCertificate` only when the local verifier rejects the certificate or
 service identity, including a [name mismatch](https://www.rfc-editor.org/rfc/rfc9525#section-6.6).
 The bundled adapter checks the typed rustls error at the handshake boundary. An alert from the other
-peer, a lost connection and matching text alone cannot establish that result. Keep the ordinary
-transport category in the absence of more specific evidence. Preserve timeout and cancellation
-checks. See the [API decision](16-decisions.md#1629-prepared-https-roots-and-certificate-failures).
+peer, a lost connection and matching text alone cannot establish that result. A resolver may itself
+use TLS. During address resolution map its certificate failure to `AdapterError::Failed`. The ACME
+peer has not been contacted at that point. Keep the ordinary transport category in the absence of
+more specific evidence. Preserve timeout and cancellation checks. See the
+[API decision](16-decisions.md#1629-prepared-https-roots-and-certificate-failures).
 
 ### Targets and links
 

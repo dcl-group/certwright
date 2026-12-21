@@ -32,9 +32,9 @@ The [bundled connector](dev/certwright/src/https.rs) accepts DER certificates an
 rustls 0.23 root store. [Loopback tests](dev/certwright/tests/https.rs) check name constraints,
 empty input, malformed DER and an unusable prepared key. An unrelated issuer or a mismatched name
 produces `TlsCertificate`. [Connection tests](dev/certwright/tests/https/connection.rs) distinguish
-this from a dropped handshake and expiry of the connection deadline. The caller chooses and
-maintains the trust set. [Rotation tests](dev/certwright/tests/trust_rotation.rs) exercise both
-input forms.
+this from a resolver's own certificate failure, a dropped handshake and expiry of the connection
+deadline. The caller chooses and maintains the trust set.
+[Rotation tests](dev/certwright/tests/trust_rotation.rs) exercise both input forms.
 
 [Signed exchange checks](TESTING.md#loopback-https-and-worker-loss) exercise ES256 with both account
 key forms, a nested HS256 binding and the exact badNonce replacement over TLS 1.2 and 1.3. The
