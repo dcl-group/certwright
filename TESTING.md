@@ -187,14 +187,16 @@ Keep this selection outside the checked-in manifests and lockfiles.
 
 Run `cargo test -p certwright --features https --locked --test https --test recovery` from
 [dev](dev/Cargo.toml). The HTTPS suite uses an injected resolver, new roots, IPv4 loopback and an
-IPv6 control socket. It installs no trust roots and never consults DNS. The recovery test starts the
-same test binary as a worker under a separate temporary directory. It kills selected workers,
-reopens each test journal in a fresh process and checks the independent mock's counters. A
-synchronous test store can demonstrate a crash boundary. The nine restart cases include the gap
-between receiving a hold and saving it. When no delay survived the cut, the test store defers a
-fresh intent for 60 seconds from restart. This fixture value is separate from the server's
-120-second advice. Deployments need their own recovery policy and an authenticated, fenced and
-nonblocking store.
+IPv6 control socket. It installs no trust roots and never consults DNS. Exercise both DER and
+prepared roots. Check that the supplied name constraints apply and that an unusable key, unrelated
+issuer or mismatched name stops before HTTP. Compare the certificate category to a TCP refusal, lost
+handshake, cancellation and timeout. The recovery test starts the same test binary as a worker under
+a separate temporary directory. It kills selected workers, reopens each test journal in a fresh
+process and checks the independent mock's counters. A synchronous test store can demonstrate a crash
+boundary. The nine restart cases include the gap between receiving a hold and saving it. When no
+delay survived the cut, the test store defers a fresh intent for 60 seconds from restart. This
+fixture value is separate from the server's 120-second advice. Deployments need their own recovery
+policy and an authenticated, fenced and nonblocking store.
 
 Use the public account and worker suites with the independent verifier on both TLS versions.
 
@@ -291,9 +293,10 @@ cargo test --locked -p certwright --features https --test restart --test replace
 - [Check holds through worker loss](dev/certwright/tests/restart/holds.rs) on a 429, 503 or complete
   rate-limit problem. Test just before and exactly at the original deadline. A lost body decision
   requires a new floor measured from recovery. An explicit hold with missing advice blocks the job.
-- [Rotate trust](dev/certwright/tests/trust_rotation.rs) with two providers on the same origin.
-  Reject a stale permit after returning to the first root set. Cancel an already debited request
-  before handoff, check the debit and require a new confirmation.
+- [Rotate trust](dev/certwright/tests/trust_rotation.rs) with two providers on the same origin. Run
+  each schedule with both DER certificates and a prepared root store. Reject a stale permit after
+  returning to the first root set. Cancel an already debited request before handoff, check the debit
+  and require a new confirmation.
 - The [worker suite](dev/certwright/tests/order_recovery.rs) keeps the journal and peer alive,
   terminates the worker at a selected boundary, then starts another process. Preserve an observed
   Location or a quarantine. Reconcile a lost trigger and a lost finalization by reads. Neither a new

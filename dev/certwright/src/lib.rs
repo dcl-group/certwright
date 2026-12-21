@@ -9,7 +9,8 @@
 //! offers in-process accounting only. For recovery across exits, supply a durable observer.
 //!
 //! Enable the `https` feature for a bundled single-use HTTP/1.1 transport. Supply a bounded
-//! resolver and explicit DER roots. Poll on a Tokio runtime with time and I/O enabled.
+//! resolver and explicit DER roots or a prepared rustls root store. Poll on a Tokio runtime
+//! with time and I/O enabled. [`EitherTransport`] selects one of two adapters at construction.
 //!
 //! Attach a [`Crypto`] adapter once with [`Client::with_crypto`]. The optional `aws-lc-rs`
 //! feature supplies local account signing, public key validation, SHA-256 and scoped HS256.

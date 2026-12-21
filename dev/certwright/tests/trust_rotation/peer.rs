@@ -18,6 +18,7 @@ use certwright::{
     Signature, Signer, Stage, Target, TransportIdentity,
 };
 use certwright_mock::{MockServer, Outcome, Step, TlsVersion};
+use rustls::{RootCertStore, pki_types::CertificateDer};
 use tokio::{runtime::Builder, time::timeout};
 
 use super::application::{Access, Application, Journal};
@@ -108,10 +109,16 @@ impl Owner {
     }
 }
 
+enum Roots {
+    Der,
+    Prepared,
+}
+
 pub(super) struct Peer {
     pub server: MockServer,
     pub other: MockServer,
     pub app: Application,
+    roots: Roots,
     tag: CorrelationToken,
     next: Cell<u8>,
 }
@@ -131,11 +138,17 @@ pub(super) fn both(
     effects: &[usize],
     case: &impl AsyncFn(&Peer),
 ) {
-    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+    for (version, roots) in [
+        (TlsVersion::Tls12, Roots::Der),
+        (TlsVersion::Tls13, Roots::Der),
+        (TlsVersion::Tls12, Roots::Prepared),
+        (TlsVersion::Tls13, Roots::Prepared),
+    ] {
         let peer = Peer {
             server: MockServer::start_with(version).unwrap(),
             other: MockServer::start_with(version).unwrap(),
             app: Application::default(),
+            roots,
             tag: CorrelationToken::new("trust-rotation").unwrap(),
             next: Cell::default(),
         };
@@ -227,6 +240,20 @@ impl Peer {
         .with_crypto(AwsLcCrypto)
     }
 
+    pub fn connector(&self, policy: RoutingPolicy, roots: &[&[u8]]) -> HttpsTransport<NoDns> {
+        match self.roots {
+            Roots::Der => HttpsTransport::new(policy, NoDns, roots),
+            Roots::Prepared => {
+                let mut store = RootCertStore::empty();
+                for &root in roots {
+                    store.add(CertificateDer::from(root)).unwrap();
+                }
+                HttpsTransport::with_root_store(policy, NoDns, store)
+            }
+        }
+        .unwrap()
+    }
+
     pub fn activate<'a>(
         &'a self,
         owner: &'a Owner,
@@ -234,7 +261,7 @@ impl Peer {
         roots: &[&[u8]],
     ) -> Session<'a> {
         let policy = owner.policy(generation);
-        let connector = HttpsTransport::new(policy.clone(), NoDns, roots).unwrap();
+        let connector = self.connector(policy.clone(), roots);
         // The test provisioner independently vouches for this same KID and key at each change.
         let url = Target::parse(&format!("{}{ACCOUNT}", self.origin()), &limits()).unwrap();
         let saved = AccountReference::from_trusted(&policy, &owner.claim, &url, &limits()).unwrap();
@@ -371,7 +398,7 @@ impl Session<'_> {
         assert_eq!(
             (failure.kind, failure.stage, failure.effect),
             (
-                FailureKind::Transport,
+                FailureKind::TlsCertificate,
                 Stage::PossibleWrite,
                 Certainty::NotApplicable
             )

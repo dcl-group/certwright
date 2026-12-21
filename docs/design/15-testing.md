@@ -43,6 +43,10 @@ request and effect counters. Keep the CA alive while restarting the worker.
 
 Additional negative cases for the same checks follow.
 
+- TARGET covers [DER and prepared roots](../../dev/certwright/tests/https.rs), name constraints, an
+  unusable key, an unrelated issuer and a mismatched name. Distinguish local certificate failure
+  from TCP refusal, interrupted handshakes, timeout and cancellation. Change the trust generation
+  under both constructors and fence older permits even after restoring the original roots.
 - EXCHANGE uses [two adapter types](../../dev/certwright/tests/exchange/either.rs) with different
   suspended bodies. Check both choices, preflight, framing, one dispatch, refusal, narrower grants
   and drop during start, acknowledgment or read. Require zero body reads before acknowledgment.

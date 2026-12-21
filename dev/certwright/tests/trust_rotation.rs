@@ -36,7 +36,7 @@ fn local(failure: &Failure, kind: FailureKind, effect: Certainty) {
 
 async fn reject_connector(p: &Peer, intended: &Session<'_>, foreign: &Session<'_>, root: &[u8]) {
     let foreign_policy = foreign.owner.policy(foreign.client.scope().generation());
-    let connector = HttpsTransport::new(foreign_policy, NoDns, &[root]).unwrap();
+    let connector = p.connector(foreign_policy, &[root]);
     let policy = intended.owner.policy(intended.client.scope().generation());
     let crossed = p.client(policy, connector);
     let before = intended.owner.counts();
@@ -61,6 +61,11 @@ fn explicit_roots_and_connector_policies_are_scoped_at_one_directory() {
         let other = p.other.root_der();
         assert_eq!(
             HttpsTransport::new(a.policy(1), NoDns, &[]).unwrap_err(),
+            HttpsError::EmptyRoots
+        );
+        assert_eq!(
+            HttpsTransport::with_root_store(a.policy(1), NoDns, rustls::RootCertStore::empty())
+                .unwrap_err(),
             HttpsError::EmptyRoots
         );
         let left = p.activate(&a, 1, &[trusted]);

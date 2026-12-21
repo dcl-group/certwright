@@ -193,6 +193,10 @@ fn explicit_roots_without_a_runtime() -> Result<(), Box<dyn Error>> {
     let tls = HttpsTransport::new(routing.clone(), Offline, &[include_bytes!("issuer")])?;
     assert!(tls.supports(&routing));
     assert!(tls.preflight().is_err());
+    assert_eq!(
+        AdapterError::TlsCertificate.transport_kind(),
+        certwright::FailureKind::TlsCertificate
+    );
     let _clock = TokioClock::new();
     Ok(())
 }

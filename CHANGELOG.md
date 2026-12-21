@@ -349,3 +349,6 @@
   followed by a lookup miss. Show how to retain evidence and stop without a second write.
 - Select one of two adapters with `EitherTransport`. Preserve the suspended body and the header
   acknowledgment boundary. Show generic use and selective boxing of a nested operation.
+- Accept caller-prepared rustls 0.23 anchors with `HttpsTransport::with_root_store`. Keep the DER
+  constructor and the same fixed TLS configuration. Distinguish local certificate or name rejection
+  with `TlsCertificate` on both `AdapterError` and `FailureKind`.

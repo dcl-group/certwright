@@ -151,8 +151,28 @@ translation that conceal the ultimate destination.
 
 ## Bundled HTTPS
 
-Enable `https`. Build `HttpsTransport::new(policy.clone(), resolver, roots)` with a bounded resolver
-and a nonempty slice of trusted DER certificates. Pass the transport, observer, `TokioClock::new()`,
+Enable `https` and supply a bounded resolver. Choose one explicit trust source.
+
+- Use `HttpsTransport::new(policy.clone(), resolver, roots)` with a nonempty slice of trusted DER
+  certificates. An invalid certificate rejects the entire input.
+- Use `HttpsTransport::with_root_store(policy.clone(), resolver, store)` with a nonempty
+  `rustls::RootCertStore` from a compatible rustls 0.23 dependency. Supply a complete, validated set
+  of anchors. The connector checks that the store is nonempty and preserves the supplied subjects,
+  public keys and name constraints. It adds no system roots.
+
+For example, if the application has approved the complete
+[webpki-roots](https://docs.rs/webpki-roots/latest/webpki_roots/) catalog, it can pass the prepared
+anchors directly. The application supplies and updates this dependency.
+
+```rust
+let store = rustls::RootCertStore {
+    roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+};
+let transport = HttpsTransport::with_root_store(policy.clone(), resolver, store)?;
+```
+
+Fence earlier work and use a new scope generation, connector and client on every trust change, even
+when returning to an earlier set of roots. Pass the transport, observer, `TokioClock::new()`,
 limits, original policy and checked product identity to the client. A wrapper around
 `HttpsTransport` must forward `Transport::preflight`. A missing runtime then fails locally before
 allocation. Use the actual connector and version in `ProductVersion`. The
@@ -164,6 +184,12 @@ fresh HTTP/1.1 connection and explicit TLS 1.2 or 1.3 trust. The endpoint must s
 with ALPN. No proxies, redirects, pooling, early data or hidden retry. Hyper exposes normalized
 framing and can remove a conflicting Content-Length. Require `FramingPolicy::RawHttp1` and an
 appropriate custom adapter when you need proof about the original fields.
+
+`FailureKind::TlsCertificate` identifies a local rejection of the HTTPS peer's certificate or name.
+Check the configured identity and trust policy. A TCP refusal or interrupted handshake without that
+evidence yields `FailureKind::Transport`. Check the stage, effect and committed debit in both cases.
+Neither category authorizes replay. A remote ACME problem classified as `ValidationProblemKind::Tls`
+describes the issuer's validation of an identifier.
 
 ## Local cryptography
 

@@ -249,6 +249,9 @@ pub enum FailureKind {
     Deadline,
     /// Transport failed without a usable response.
     Transport,
+    /// TLS validation of the ACME server's certificate or identity failed.
+    /// This category alone cannot establish that a dispatched mutation was unsent.
+    TlsCertificate,
     /// Observer work failed or its acknowledgment is uncertain.
     Observer,
     /// A response violated protocol, framing or resource limits.
@@ -279,6 +282,7 @@ impl fmt::Display for FailureKind {
             Self::Cancelled => "ACME operation canceled",
             Self::Deadline => "ACME operation deadline exceeded",
             Self::Transport => "ACME transport failed",
+            Self::TlsCertificate => "ACME server TLS certificate validation failed",
             Self::Observer => "ACME observation failed or is unconfirmed",
             Self::InvalidResponse => "invalid ACME response",
             Self::BindingMismatch => "ACME resource binding mismatch",

@@ -45,6 +45,7 @@ fn method_tokens_and_transport_failures_are_finite() {
     assert_eq!(Method::Post.as_str(), "POST");
     for (error, kind) in [
         (AdapterError::Failed, FailureKind::Transport),
+        (AdapterError::TlsCertificate, FailureKind::TlsCertificate),
         (AdapterError::InvalidResponse, FailureKind::InvalidResponse),
         (AdapterError::PolicyDenied, FailureKind::PolicyDenied),
         (AdapterError::Deadline, FailureKind::Deadline),
@@ -55,4 +56,23 @@ fn method_tokens_and_transport_failures_are_finite() {
         assert!(error.source().is_none());
         assert_ne!(error.to_string(), "");
     }
+}
+
+#[test]
+fn tls_diagnostics_expose_only_the_category() {
+    let error = AdapterError::TlsCertificate;
+    let kind = error.transport_kind();
+    assert_eq!(
+        error.to_string(),
+        "TLS server certificate validation failed"
+    );
+    assert_eq!(
+        kind.to_string(),
+        "ACME server TLS certificate validation failed"
+    );
+    assert_eq!(
+        format!("{error:?} {kind:?}"),
+        "TlsCertificate TlsCertificate"
+    );
+    assert!(error.source().is_none() && kind.source().is_none());
 }

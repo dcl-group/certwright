@@ -192,6 +192,24 @@ order, separated by single spaces. Bind it to the request before admission. Requ
 emit it unchanged, without appending another field. Never include account identifiers or
 credentials.
 
+### Explicit HTTPS trust
+
+The bundled connector accepts either a nonempty set of DER certificates or a nonempty
+[prepared root store](https://docs.rs/rustls/latest/rustls/struct.RootCertStore.html). A failed DER
+import rejects the entire set. For prepared anchors the caller supplies the complete trusted input,
+including the subject, public key and any constraints. Preserve those fields as supplied. See
+[RFC 5280 §6.1.1](https://www.rfc-editor.org/rfc/rfc5280#section-6.1.1) and
+[§6.2](https://www.rfc-editor.org/rfc/rfc5280#section-6.2). Use the same verifier, protocol
+versions, ALPN and connection limits for both forms. Add no ambient roots. The caller must fence
+prior generations even when switching back to a previously used root set.
+
+Report `AdapterError::TlsCertificate` only when the local verifier rejects the certificate or
+service identity, including a [name mismatch](https://www.rfc-editor.org/rfc/rfc9525#section-6.6).
+The bundled adapter checks the typed rustls error at the handshake boundary. An alert from the other
+peer, a lost connection and matching text alone cannot establish that result. Keep the ordinary
+transport category in the absence of more specific evidence. Preserve timeout and cancellation
+checks. See the [API decision](16-decisions.md#1629-prepared-https-roots-and-certificate-failures).
+
 ### Targets and links
 
 Require absolute HTTPS URLs for directory and ACME JSON endpoints. Apply the

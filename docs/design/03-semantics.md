@@ -81,13 +81,20 @@ A failed settlement in that branch leaves the mutation Unknown. The durable ledg
 running process. A failed settlement after a confirmed effect is still an error with Confirmed
 certainty.
 
-| Failure kinds                                                      | Caller action                                            |
-| ------------------------------------------------------------------ | -------------------------------------------------------- |
-| InvalidInput, Unsupported, PolicyDenied, KeyConflict               | Correct prerequisites. No substitution.                  |
-| Deferred, PermitExpired, BudgetExhausted                           | Reconsider time and credit. Preserve holds.              |
-| Registry, Signer, Crypto, Transport, Observer, Cancelled, Deadline | Inspect stage and effect before further work.            |
-| InvalidResponse, BindingMismatch                                   | Reconcile provisional evidence or quarantine a conflict. |
-| Acme, RateLimited, Unavailable                                     | Apply operation-specific policy and retry advice.        |
+| Failure kinds                                                      | Caller action                                              |
+| ------------------------------------------------------------------ | ---------------------------------------------------------- |
+| InvalidInput, Unsupported, PolicyDenied, KeyConflict               | Correct prerequisites. No substitution.                    |
+| Deferred, PermitExpired, BudgetExhausted                           | Reconsider time and credit. Preserve holds.                |
+| Registry, Signer, Crypto, Transport, Observer, Cancelled, Deadline | Inspect stage and effect before further work.              |
+| TlsCertificate                                                     | Check the HTTPS identity and trust policy. Keep the debit. |
+| InvalidResponse, BindingMismatch                                   | Reconcile provisional evidence or quarantine a conflict.   |
+| Acme, RateLimited, Unavailable                                     | Apply operation-specific policy and retry advice.          |
+
+`TlsCertificate` identifies a
+[local HTTPS validation failure](04-transport.md#explicit-https-trust). An issuer's
+`ValidationProblemKind::Tls` concerns its own validation of an identifier. Keep these observations
+separate. Neither an ordinary transport failure nor a local certificate failure changes the evidence
+required to determine a dispatched mutation's effect.
 
 An `Ok(Observed<AccountSnapshot>)` confirms a valid observation. For
 [unconfirmed contact updates](06-directory-accounts.md#contact-update-results) the decisive attempt

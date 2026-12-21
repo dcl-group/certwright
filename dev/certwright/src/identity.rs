@@ -88,6 +88,8 @@ pub enum Purpose {
 pub enum AdapterError {
     /// The operation failed without a more specific safe category.
     Failed,
+    /// The local TLS verifier rejected the server certificate or its identity.
+    TlsCertificate,
     /// An invalid response or an exceeded input allowance prevented delivery.
     InvalidResponse,
     /// A target, route, peer or capability failed a local policy check.
@@ -107,6 +109,7 @@ impl AdapterError {
     pub const fn transport_kind(self) -> FailureKind {
         match self {
             Self::Failed => FailureKind::Transport,
+            Self::TlsCertificate => FailureKind::TlsCertificate,
             Self::InvalidResponse => FailureKind::InvalidResponse,
             Self::PolicyDenied => FailureKind::PolicyDenied,
             Self::Deadline => FailureKind::Deadline,
@@ -120,6 +123,7 @@ impl fmt::Display for AdapterError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self {
             Self::Failed => "adapter failed",
+            Self::TlsCertificate => "TLS server certificate validation failed",
             Self::InvalidResponse => "invalid response",
             Self::PolicyDenied => "adapter policy denied the operation",
             Self::Deadline => "adapter deadline exceeded",

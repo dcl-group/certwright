@@ -8,6 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     task::{Context, Poll, Waker},
+    thread,
     time::Duration,
 };
 
@@ -20,7 +21,7 @@ use certwright::{
 use certwright_mock::{Barrier, MockServer, Outcome, TlsVersion};
 use tokio::{runtime::Builder, task, time};
 
-use super::{LOOPBACK, Pinned, TIMEOUT, limits, routes, script};
+use super::{LOOPBACK, Pinned, TIMEOUT, connection, limits, routes, script};
 
 #[derive(Default)]
 struct Signal {
@@ -262,6 +263,46 @@ fn slow_body_expires_without_extending_the_exchange_or_losing_the_hold() {
         Arc::try_unwrap(peer).unwrap().shutdown().unwrap().requests,
         1
     );
+}
+
+#[test]
+fn canceling_a_pending_handshake_preserves_the_debit() {
+    let peer = MockServer::start().unwrap();
+    let at = Barrier::BeforeHandshake;
+    let id = peer
+        .enqueue(script(&peer, b"", b"").pause_at(at).unwrap())
+        .unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let (client, resolver, reading) = probed(&peer);
+    let signal = Signal::default();
+    let operation = OperationContext {
+        scope: client.scope(),
+        operation: OperationId::new([1; 16]).unwrap(),
+        correlation: &CorrelationToken::new("stop").unwrap(),
+        deadline: client.deadline_after(TIMEOUT).unwrap(),
+        cancellation: &signal,
+        attempt_limit: 1,
+        commit_timeout: Duration::from_secs(1),
+    };
+    let directory = client.scope().directory();
+    let failure = thread::scope(|scope| {
+        scope.spawn(|| {
+            peer.wait_paused(id, at, TIMEOUT).unwrap();
+            signal.stop();
+        });
+        runtime
+            .block_on(client.directory(&operation, directory))
+            .unwrap_err()
+    });
+    connection::check_failure(&failure, FailureKind::Cancelled);
+    peer.release(id, at).unwrap();
+    let event = peer.wait_done(id, TIMEOUT).unwrap();
+    assert_eq!(event.outcome, Outcome::TlsFailed);
+    assert_eq!(event.request_bytes, 0);
+    assert!(!reading.load(SeqCst));
+    assert_eq!(resolver.calls.load(SeqCst), 1);
+    let journal = peer.shutdown().unwrap();
+    assert_eq!((journal.connections, journal.requests), (1, 0));
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::{
 };
 
 use hyper::Response;
+use rustls::{AlertDescription, CertificateError, Error as TlsError};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     runtime::Builder,
@@ -23,7 +24,7 @@ use crate::{
     ResolvedAddresses, Resolver, RoutingPolicy, Scope, Target,
 };
 
-use super::{HttpsBody, HttpsError, HttpsTransport, Input, TokioClock, driver};
+use super::{HttpsBody, HttpsError, HttpsTransport, Input, TokioClock, driver, handshake_error};
 
 mod bounds;
 mod cuts;
@@ -227,6 +228,27 @@ impl Resolver for NoLookup {
         _: &Limits,
     ) -> impl Future<Output = AdapterResult<ResolvedAddresses>> + Send {
         ready(Err(AdapterError::PolicyDenied))
+    }
+}
+
+#[test]
+fn only_local_certificate_validation_errors_select_the_certificate_category() {
+    let invalid = io::ErrorKind::InvalidData;
+    let rejected = TlsError::InvalidCertificate(CertificateError::UnknownIssuer);
+    let lookalike = io::Error::new(invalid, rejected.to_string());
+    assert_eq!(
+        handshake_error(&io::Error::new(invalid, rejected)),
+        AdapterError::TlsCertificate
+    );
+    // RFC 8446 §6.2. A peer alert describes a failure on the other side.
+    let alert = TlsError::AlertReceived(AlertDescription::BadCertificate);
+    for error in [
+        lookalike,
+        io::Error::new(invalid, alert),
+        io::Error::new(invalid, TlsError::General("private-marker".into())),
+        io::ErrorKind::UnexpectedEof.into(),
+    ] {
+        assert_eq!(handshake_error(&error), AdapterError::Failed);
     }
 }
 

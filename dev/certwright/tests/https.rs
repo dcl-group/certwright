@@ -14,11 +14,13 @@ use std::{
 
 use certwright::{
     AdapterResult, Certainty, Client, CorrelationToken, DirectorySnapshot, DirectoryUrl,
-    FailureKind, FramingPolicy, HttpsTransport, JournalId, Limits, NeverCancel, OperationContext,
-    OperationId, Outcome, ProductVersion, ProviderId, Purpose, Receipt, ResolvedAddresses,
-    Resolver, RetryStatus, RoutingPolicy, Scope, TokioClock, TransportIdentity, VolatileObserver,
+    FailureKind, FramingPolicy, HttpsError, HttpsTransport, JournalId, Limits, NeverCancel,
+    OperationContext, OperationId, Outcome, ProductVersion, ProviderId, Purpose, Receipt,
+    ResolvedAddresses, Resolver, RetryStatus, RoutingPolicy, Scope, TokioClock, TransportIdentity,
+    VolatileObserver,
 };
 use certwright_mock::{Alpn, MockServer, Outcome as PeerOutcome, Step, TlsVersion};
+use rustls::{RootCertStore, pki_types::CertificateDer};
 use tokio::{net::TcpSocket, runtime::Builder};
 
 #[path = "https/cancellation.rs"]
@@ -316,19 +318,102 @@ fn paired_loopbacks<T>(bind: impl Fn(SocketAddr) -> io::Result<T>) -> (MockServe
 }
 
 #[test]
+fn missing_roots_and_invalid_der_fail_before_resolution() {
+    let peer = MockServer::start().unwrap();
+    let pinned = Pinned::new(vec![LOOPBACK]);
+    let policy = routes(&peer.origin(), &limits());
+    assert_eq!(
+        HttpsTransport::with_root_store(policy.clone(), pinned.clone(), RootCertStore::empty())
+            .unwrap_err(),
+        HttpsError::EmptyRoots
+    );
+    for (roots, expected) in [
+        (vec![], HttpsError::EmptyRoots),
+        (vec![b"bad DER".as_slice()], HttpsError::InvalidRoot),
+        (vec![peer.root_der(), b"bad DER"], HttpsError::InvalidRoot),
+    ] {
+        assert_eq!(
+            HttpsTransport::new(policy.clone(), pinned.clone(), &roots).unwrap_err(),
+            expected
+        );
+    }
+    assert_eq!(pinned.calls.load(SeqCst), 0);
+    assert_eq!(peer.shutdown().unwrap().connections, 0);
+}
+
+fn prepared(root: &[u8]) -> RootCertStore {
+    let mut store = RootCertStore::empty();
+    store.add(CertificateDer::from(root)).unwrap();
+    store
+}
+
+// RFC 5280 §6.1.1. The caller supplies the anchors. A matching subject without a
+// usable public key cannot validate the server or cause an HTTP request.
+#[test]
+fn an_unusable_prepared_key_cannot_authorize_the_peer() {
+    let peer = MockServer::start().unwrap();
+    let policy = routes(&peer.origin(), &limits());
+    let mut store = prepared(peer.root_der());
+    store.roots[0].subject_public_key_info = b"".as_slice().into();
+    let connector =
+        HttpsTransport::with_root_store(policy.clone(), Pinned::new(vec![LOOPBACK]), store)
+            .unwrap();
+    let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
+    let error = run(connector, policy, limits()).unwrap_err();
+    connection::check_failure(&error, FailureKind::TlsCertificate);
+    let event = peer.wait_done(id, TIMEOUT).unwrap();
+    assert_eq!(event.outcome, PeerOutcome::TlsFailed);
+    assert_eq!(event.request_bytes, 0);
+    assert_eq!(peer.shutdown().unwrap().requests, 0);
+}
+
+#[test]
+fn prepared_anchors_retain_their_name_constraints() {
+    // RFC 5280 §§4.2.1.10 and 6.2. The anchor contains the value of NameConstraints.
+    // Permit [0] or exclude [1] the same dNSName under the same issuer and public key.
+    let peer = MockServer::start().unwrap();
+    let body = data(&peer);
+    let pinned = Pinned::new(vec![LOOPBACK]);
+    for (constraint, allowed) in [
+        (b"\xa0\x0d\x30\x0b\x82\x09localhost", true),
+        (b"\xa1\x0d\x30\x0b\x82\x09localhost", false),
+    ] {
+        let mut store = prepared(peer.root_der());
+        store.roots[0].name_constraints = Some(constraint.as_slice().into());
+        let policy = routes(&peer.origin(), &limits());
+        let connector =
+            HttpsTransport::with_root_store(policy.clone(), pinned.clone(), store).unwrap();
+        assert_eq!(format!("{connector:?}"), "HttpsTransport { .. }");
+        let id = peer
+            .enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
+            .unwrap();
+        let result = run(connector, policy, limits());
+        let event = peer.wait_done(id, TIMEOUT).unwrap();
+        if allowed {
+            let success = result.unwrap();
+            assert_eq!(
+                success.evidence.decisive_attempt().unwrap().status,
+                Some(200)
+            );
+            assert!(event.request && event.resumed == Some(false));
+        } else {
+            connection::check_failure(&result.unwrap_err(), FailureKind::TlsCertificate);
+            assert_eq!(event.outcome, PeerOutcome::TlsFailed);
+            assert_eq!(event.request_bytes, 0);
+        }
+    }
+    assert_eq!(pinned.calls.load(SeqCst), 2);
+    let journal = peer.shutdown().unwrap();
+    assert_eq!((journal.connections, journal.requests), (2, 1));
+}
+
+#[test]
 fn trust_and_hostname_failures_never_advance_to_another_candidate() {
     let (peer, unused) = paired_loopbacks(TcpListener::bind);
     unused.set_nonblocking(true).unwrap();
     let other = MockServer::start().unwrap();
     let pinned = Pinned::new(vec![LOOPBACK, IpAddr::V6(Ipv6Addr::LOCALHOST)]);
     let policy = routes(&peer.origin(), &limits());
-    for roots in [
-        vec![],
-        vec![b"bad DER".as_slice()],
-        vec![peer.root_der(), b"bad DER"],
-    ] {
-        assert!(HttpsTransport::new(policy.clone(), pinned.clone(), &roots).is_err());
-    }
     let foreign_host = format!("https://wrong.example:{}", peer.addr().port());
     let wrong = routes(&foreign_host, &limits());
     for (route, root) in [(policy, other.root_der()), (wrong, peer.root_der())] {
@@ -336,19 +421,23 @@ fn trust_and_hostname_failures_never_advance_to_another_candidate() {
         let route = route
             .with_address(Purpose::Directory, &target, IpAddr::V6(Ipv6Addr::LOCALHOST))
             .unwrap();
-        let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
-        let connector = HttpsTransport::new(route.clone(), pinned.clone(), &[root]).unwrap();
-        let error = run(connector, route, limits()).unwrap_err();
-        assert!(error.evidence.decisive_attempt().unwrap().status.is_none());
-        let event = peer.wait_done(id, TIMEOUT).unwrap();
-        assert_eq!(event.outcome, PeerOutcome::TlsFailed);
-        assert!(event.tls.is_none());
-        assert_eq!(event.request_bytes, 0);
-        assert!(!event.request);
+        for connector in [
+            HttpsTransport::new(route.clone(), pinned.clone(), &[root]).unwrap(),
+            HttpsTransport::with_root_store(route.clone(), pinned.clone(), prepared(root)).unwrap(),
+        ] {
+            let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
+            let error = run(connector, route.clone(), limits()).unwrap_err();
+            connection::check_failure(&error, FailureKind::TlsCertificate);
+            let event = peer.wait_done(id, TIMEOUT).unwrap();
+            assert_eq!(event.outcome, PeerOutcome::TlsFailed);
+            assert!(event.tls.is_none());
+            assert_eq!(event.request_bytes, 0);
+            assert!(!event.request);
+        }
     }
     let journal = peer.shutdown().unwrap();
-    assert_eq!((journal.connections, journal.requests), (2, 0));
-    assert_eq!(pinned.calls.load(SeqCst), 2);
+    assert_eq!((journal.connections, journal.requests), (4, 0));
+    assert_eq!(pinned.calls.load(SeqCst), 4);
     assert_eq!(unused.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
@@ -373,6 +462,16 @@ fn a_tcp_failure_can_advance_within_the_original_resolution() {
     let policy = policy
         .with_address(Purpose::Directory, &target, ipv6)
         .unwrap();
+    // With no fallback candidate, the refused connection consumes one dispatch.
+    let refused = Pinned::new(vec![ipv6]);
+    let transport =
+        HttpsTransport::with_root_store(policy.clone(), refused.clone(), prepared(peer.root_der()))
+            .unwrap();
+    let failure = run(transport, policy.clone(), limits()).unwrap_err();
+    connection::check_failure(&failure, FailureKind::Transport);
+    assert_eq!(refused.calls.load(SeqCst), 1);
+    assert_eq!(peer.journal().connections, 0);
+
     let body = data(&peer);
     let id = peer
         .enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
@@ -794,6 +893,7 @@ fn explicit_http11_selection_is_required_before_writing_a_request() {
             assert_eq!(event.request_bytes, 0);
             assert!(!event.request);
             if alpn == Alpn::Http2Only {
+                assert_eq!(error.kind, FailureKind::Transport);
                 assert_eq!(event.outcome, PeerOutcome::TlsFailed);
                 assert!(event.tls.is_none());
             } else {

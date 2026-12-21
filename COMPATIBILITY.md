@@ -28,6 +28,14 @@ resolver. A [comparison peer](dev/mock/tests/transport.rs) resumes a session for
 client. The bundled connector performs a fresh handshake on each call. These checks establish no
 support for a CA or profile.
 
+The [bundled connector](dev/certwright/src/https.rs) accepts DER certificates and a caller-prepared
+rustls 0.23 root store. [Loopback tests](dev/certwright/tests/https.rs) check name constraints,
+empty input, malformed DER and an unusable prepared key. An unrelated issuer or a mismatched name
+produces `TlsCertificate`. [Connection tests](dev/certwright/tests/https/connection.rs) distinguish
+this from a dropped handshake and expiry of the connection deadline. The caller chooses and
+maintains the trust set. [Rotation tests](dev/certwright/tests/trust_rotation.rs) exercise both
+input forms.
+
 [Signed exchange checks](TESTING.md#loopback-https-and-worker-loss) exercise ES256 with both account
 key forms, a nested HS256 binding and the exact badNonce replacement over TLS 1.2 and 1.3. The
 independent mock checks each signed request before recording an effect. Both peers use AWS-LC for

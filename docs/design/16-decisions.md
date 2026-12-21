@@ -671,3 +671,22 @@ The inline variants can increase the size of the client and its futures. Measure
 build and collaborators. Callers can pay for a separate allocation with `Box::pin` where needed.
 Existing generic applications need no migration. An application adopting the choice must supply the
 selected adapter's identity and routing policy and rebuild the client to change adapters.
+
+## 16.29 Prepared HTTPS roots and certificate failures
+
+Some trust sources provide
+[anchors](https://docs.rs/rustls-pki-types/latest/rustls_pki_types/struct.TrustAnchor.html) without
+complete issuer certificates. A DER-only constructor cannot represent these inputs. Accept the
+[prepared store](04-transport.md#explicit-https-trust) on the optional rustls connector. This keeps
+name constraints with the selected keys and avoids a second encoding for the anchor fields.
+Accepting a full TLS configuration would also admit unrelated transport settings. Both constructors
+retain the same fixed configuration. Keep the DER entry point for callers that prefer to avoid a
+dependency on the rustls type. A future incompatible rustls upgrade needs explicit migration for
+prepared-store users.
+
+Ordinary connection failure and rejection by the local certificate verifier call for different
+operator decisions. Keep a fieldless `TlsCertificate` category across the adapter boundary. Classify
+only the directly observed verifier error. Retain neither library error chains nor certificate
+contents. A change in the handshake wrapper could hide the typed cause, so repeat the loopback
+checks when updating it. Applications using a catch-all for transport failures should handle the new
+category explicitly. The dispatch and recovery rules stay the same.

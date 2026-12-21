@@ -56,6 +56,14 @@ for each driver. A missing runtime fails closed. A disabled driver can panic in 
 correctly configured runtime for the full lifetime of the operation, including journal commits. The
 client starts no runtime and installs no global provider.
 
+The optional [prepared store constructor](04-transport.md#explicit-https-trust) exposes the rustls
+0.23 `RootCertStore` type. DER input has no such public dependency. The caller chooses the root
+source. No root catalog is a dependency of the client. On a connector upgrade, recheck both input
+paths and the mapping from the
+[handshake error](https://docs.rs/tokio-rustls/0.26.6/src/tokio_rustls/common/mod.rs.html#109-116)
+to the
+[certificate category](https://docs.rs/rustls/latest/rustls/enum.Error.html#variant.InvalidCertificate).
+
 Disable default features in the dependency declarations. Use hyper-util only for the Tokio I/O
 bridge and http-body-util for one-shot request bodies and frame access. Do not select the legacy
 client. Hyper uses httparse internally. No second decoder operates on the response. See the

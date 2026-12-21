@@ -167,6 +167,7 @@ pub enum FailureKind {
     Cancelled,
     Deadline,
     Transport,
+    TlsCertificate,
     Observer,
     InvalidResponse,
     BindingMismatch,
@@ -211,6 +212,7 @@ pub enum Certainty {
 #[non_exhaustive]
 pub enum AdapterError {
     Failed,
+    TlsCertificate,
     InvalidResponse,
     PolicyDenied,
     Deadline,

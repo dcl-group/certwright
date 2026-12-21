@@ -60,12 +60,13 @@ operations use Result. Forbid unsafe code and panicking library paths.
 Use a checked limits builder with the [ceilings in section 4.3](04-transport.md#43-bounds) and
 explicit finite connect and exchange timeouts. Reject inconsistent, overflowing or excessive
 settings. One client covers exactly one immutable scope tuple of provider ID, generation and
-directory URL. Its routing policy selects the trust roots, authorized destinations by purpose,
-resolver and required framing capabilities for that tuple. Reject any scope or transport capability
-mismatch before key access, admission or network use. At local resume, check the connector's framing
-and support for this exact policy. Defer runtime readiness to a network operation. Changing roots,
-provider, directory or policy generation requires a new client and explicit restoration. Fence
-earlier generations in the observer before enabling new work.
+directory URL. Bind the resolver and [trust roots](04-transport.md#explicit-https-trust) to this
+tuple when constructing the connector. The routing policy records authorized destinations by purpose
+and required framing capabilities. Reject any scope or transport capability mismatch before key
+access, admission or network use. At local resume, check the connector's framing and support for
+this exact policy. Defer runtime readiness to a network operation. Changing roots, provider,
+directory or policy generation requires a new client and explicit restoration. Fence earlier
+generations in the observer before enabling new work.
 
 The caller assigns a unique 16-byte ID to each intent. The local identities for provider, operation,
 journal, attempt, registry, account, pin and stored record have separate types. Each reserves the

@@ -417,7 +417,8 @@ impl Observer for Journal<'_> {
             assert_eq!(request.body_charge(), 0);
             assert!(!request.may_have_lost_hold());
         } else if row.status.is_none() {
-            assert_eq!(request.failure(), Some(FailureKind::Transport));
+            assert_eq!(request.failure(), Some(FailureKind::TlsCertificate));
+            assert_eq!(request.body_charge(), request.body_limit());
             assert!(request.may_have_lost_hold());
         } else {
             assert_eq!(request.failure(), None);
