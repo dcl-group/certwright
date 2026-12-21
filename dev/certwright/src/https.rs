@@ -98,13 +98,15 @@ impl<R: Resolver> HttpsTransport<R> {
     /// Binds the resolver and complete set of DER trust roots to one immutable routing policy.
     /// For prepared trust anchors, use [`Self::with_root_store`].
     ///
+    /// Supply only caller-approved trust roots. Import extracts the anchor fields without
+    /// establishing trust in the certificate (RFC 5280 §6.1.1).
     /// Supply the same policy to [`crate::Client::new`]. Change the scope generation when
     /// changing trust or routing. No runtime, operating system roots or global provider are
     /// installed. The client sends its configured [`crate::TransportIdentity`] unchanged.
     ///
     /// # Errors
     ///
-    /// Fails for an empty root set, any invalid anchor or an unsupported TLS configuration.
+    /// Fails for an empty set, any failed anchor import or an unsupported TLS configuration.
     pub fn new(policy: RoutingPolicy, resolver: R, roots: &[&[u8]]) -> Result<Self, HttpsError> {
         let mut trust = RootCertStore::empty();
         for &der in roots {

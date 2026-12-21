@@ -317,12 +317,13 @@ outcomes. Fallible callbacks return bounded categories. No adapter error becomes
 source.
 
 A transport declares its framing policy before admission. The current opaque `Received` carries that
-policy through the original handoff binding on both the accepted and refused paths. The appendix
-illustrates the same requirement with two explicit variants. Reject mismatches. Construct a
-sanitized receipt from the bounded head. A caller adapter gets checked access to plan and dispatch
-fields and can create permits, receipts and proofs only for the corresponding journal, attempt and
-scope. Compare the returned [allocation and proof bindings](05-crypto-jose.md#pin-state-transitions)
-on every pinned attempt. Dispatch success records the byte allowance even if no head arrives. The
-wrapper constructs the pin release proof after it verifies an unsent fence or an acknowledged
-terminal settlement. The observer returns `()` on successful settlement. Accounting for bytes alone
-cannot release an unresolved key pin.
+policy through the original handoff binding on both the accepted and refused paths. Use
+[`Dispatched::respond`, `refuse_local` or `refuse`](04-transport.md#framing-and-recovery). The
+wrapper rejects mismatches and constructs a sanitized receipt from the bounded head. A caller
+adapter gets checked access to plan and dispatch fields and can create permits, receipts and proofs
+only for the corresponding journal, attempt and scope. Compare the returned
+[allocation and proof bindings](05-crypto-jose.md#pin-state-transitions) on every pinned attempt.
+Dispatch success records the byte allowance even if no head arrives. The wrapper constructs the pin
+release proof after it verifies an unsent fence or an acknowledged terminal settlement. The observer
+returns `()` on successful settlement. Accounting for bytes alone cannot release an unresolved key
+pin.

@@ -196,8 +196,11 @@ credentials.
 
 The bundled connector accepts either a nonempty set of DER certificates or a nonempty
 [prepared root store](https://docs.rs/rustls/latest/rustls/struct.RootCertStore.html). A failed DER
-import rejects the entire set. For prepared anchors the caller supplies the complete trusted input,
-including the subject, public key and any constraints. Preserve those fields as supplied. See
+import rejects the entire set.
+[Anchor extraction](https://docs.rs/rustls-webpki/latest/webpki/fn.anchor_from_trusted_cert.html)
+assumes a trusted input. The caller must validate and approve the source in either form. For
+prepared anchors the caller supplies the complete trusted input, including the subject, public key
+and any constraints. Preserve those fields as supplied. See
 [RFC 5280 §6.1.1](https://www.rfc-editor.org/rfc/rfc5280#section-6.1.1) and
 [§6.2](https://www.rfc-editor.org/rfc/rfc5280#section-6.2). Use the same verifier, protocol
 versions, ALPN and connection limits for both forms. Add no ambient roots. The caller must fence
@@ -547,16 +550,17 @@ invisible to the caller.
 | Accepted head with one independent field invalid                                | Keep independently valid facts. Duplicate Location yields no reference. Invalid Retry-After cannot waive a hold. |
 | Accepted head with an incomplete or invalid body                                | Keep provisional Location and holds. No confirmed success, retry from a problem, or promotion of a reference.    |
 
-Use [`Received::FramingRefused`](api-contract.rs) for a complete but refused head with a reliable
-final status. Stop the driver and close without polling the body. If the wrapper detects the
-violation on `Received::Head`, discard the unpolled body and take the same branch. Retain only the
-expected framing policy, status and [clock-independent retry evidence](#44-time-and-retries). The
-wrapper creates a `RefusalReceipt` with the status, policy, UTC receipt time and resolved advice.
-Associate it with the original attempt and scope. A refusal takes the place of the ordinary header
-event. Exclude all URLs, links, nonces, other fields and body data. Await `observe(FramingRefused)`,
-commit the [429 or 503 hold](#44-time-and-retries) and settle usage before returning
-InvalidResponse. Preserve uncertainty of any possible mutation. A failed commit returns Observer and
-blocks progress until recovery.
+Return an opaque [`Received`](../../dev/certwright/src/transport.rs) for a reliable final status.
+Use `Dispatched::respond` to submit the head and suspended stream for the common framing check. If
+the adapter or wrapper rejects a complete head, stop the driver and discard the unpolled body.
+Retain only the expected framing policy, status and
+[clock-independent retry evidence](#44-time-and-retries). The wrapper creates a `RefusalReceipt`
+with the status, policy, UTC receipt time and resolved advice. Associate it with the original
+attempt and scope. A refusal takes the place of the ordinary header event. Exclude all URLs, links,
+nonces, other fields and body data. Await `observe(FramingRefused)`, commit the
+[429 or 503 hold](#44-time-and-retries) and settle usage before returning InvalidResponse. Preserve
+uncertainty of any possible mutation. A failed commit returns Observer and blocks progress until
+recovery.
 
 Use `Dispatched::refuse_local` for a complete head rejected by a stricter adapter rule and
 `Dispatched::refuse` for mandatory field discard. For example, repeated identical Content-Length

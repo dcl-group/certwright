@@ -151,10 +151,11 @@ translation that conceal the ultimate destination.
 
 ## Bundled HTTPS
 
-Enable `https` and supply a bounded resolver. Choose one explicit trust source.
+Enable `https` and supply a bounded resolver. Validate and approve the trust source before use.
 
 - Use `HttpsTransport::new(policy.clone(), resolver, roots)` with a nonempty slice of trusted DER
-  certificates. An invalid certificate rejects the entire input.
+  certificates. If any anchor cannot be imported, construction fails. Import only extracts anchor
+  fields and does not establish that a certificate is trustworthy.
 - Use `HttpsTransport::with_root_store(policy.clone(), resolver, store)` with a nonempty
   `rustls::RootCertStore` from a compatible rustls 0.23 dependency. Supply a complete, validated set
   of anchors. The connector checks that the store is nonempty and preserves the supplied subjects,

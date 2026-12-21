@@ -189,14 +189,18 @@ Run `cargo test -p certwright --features https --locked --test https --test reco
 [dev](dev/Cargo.toml). The HTTPS suite uses an injected resolver, new roots, IPv4 loopback and an
 IPv6 control socket. It installs no trust roots and never consults DNS. Exercise both DER and
 prepared roots. Check that the supplied name constraints apply and that an unusable key, unrelated
-issuer or mismatched name stops before HTTP. Compare the certificate category to a TCP refusal, lost
-handshake, cancellation and timeout. The recovery test starts the same test binary as a worker under
-a separate temporary directory. It kills selected workers, reopens each test journal in a fresh
-process and checks the independent mock's counters. A synchronous test store can demonstrate a crash
-boundary. The nine restart cases include the gap between receiving a hold and saving it. When no
-delay survived the cut, the test store defers a fresh intent for 60 seconds from restart. This
-fixture value is separate from the server's 120-second advice. Deployments need their own recovery
-policy and an authenticated, fenced and nonblocking store.
+issuer or mismatched name stops before HTTP. Compare the certificate category to a resolver's own
+certificate error, TCP refusal, lost handshake, cancellation and timeout. Repeat a peer certificate
+rejection on the nonce and on the registration itself. Check each debit, the unsent or uncertain
+registration effect and the registration pin before considering another request.
+
+The recovery test starts the same test binary as a worker under a separate temporary directory. It
+kills selected workers, reopens each test journal in a fresh process and checks the independent
+mock's counters. A synchronous test store can demonstrate a crash boundary. The nine restart cases
+include the gap between receiving a hold and saving it. When no delay survived the cut, the test
+store defers a fresh intent for 60 seconds from restart. This fixture value is separate from the
+server's 120-second advice. Deployments need their own recovery policy and an authenticated, fenced
+and nonblocking store.
 
 Use the public account and worker suites with the independent verifier on both TLS versions.
 

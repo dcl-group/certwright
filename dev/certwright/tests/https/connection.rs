@@ -161,8 +161,13 @@ fn a_resolver_certificate_error_is_not_an_acme_peer_rejection() {
     }
     let peer = MockServer::start().unwrap();
     let policy = routes(&peer.origin(), &limits());
-    let connector = HttpsTransport::new(policy.clone(), Offline, &[peer.root_der()]).unwrap();
-    let failure = run(connector, policy, limits()).unwrap_err();
+    for connector in [
+        HttpsTransport::new(policy.clone(), Offline, &[peer.root_der()]).unwrap(),
+        HttpsTransport::with_root_store(policy.clone(), Offline, prepared(peer.root_der()))
+            .unwrap(),
+    ] {
+        let failure = run(connector, policy.clone(), limits()).unwrap_err();
+        check_failure(&failure, FailureKind::Transport);
+    }
     assert_eq!(peer.shutdown().unwrap().connections, 0);
-    check_failure(&failure, FailureKind::Transport);
 }

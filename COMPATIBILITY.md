@@ -33,7 +33,9 @@ rustls 0.23 root store. [Loopback tests](dev/certwright/tests/https.rs) check na
 empty input, malformed DER and an unusable prepared key. An unrelated issuer or a mismatched name
 produces `TlsCertificate`. [Connection tests](dev/certwright/tests/https/connection.rs) distinguish
 this from a resolver's own certificate failure, a dropped handshake and expiry of the connection
-deadline. The caller chooses and maintains the trust set.
+deadline. [Registration tests](dev/certwright/tests/https/registration.rs) check that failure on a
+nonce leaves the parent unsent. Failure on the registration retains the unresolved pin and prevents
+a second registration. The caller chooses and maintains the trust set.
 [Rotation tests](dev/certwright/tests/trust_rotation.rs) exercise both input forms.
 
 [Signed exchange checks](TESTING.md#loopback-https-and-worker-loss) exercise ES256 with both account

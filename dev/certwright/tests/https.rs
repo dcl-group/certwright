@@ -31,6 +31,8 @@ mod connection;
 mod directory;
 #[path = "support/directory_cases.rs"]
 mod directory_cases;
+#[path = "https/registration.rs"]
+mod registration;
 #[path = "https/suspension.rs"]
 mod suspension;
 
