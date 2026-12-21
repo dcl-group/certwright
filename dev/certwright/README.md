@@ -296,6 +296,11 @@ several DNS-01 entries or a DNS-01 URL shared with another type requires a fresh
 that observation. Keep those results unresolved. An invalid authorization or a single unambiguous
 failed DNS-01 on a pending authorization continues to block that member.
 
+A journal can receive the earlier result after a newer refresh has already completed. Apply a
+shorter deadline or suspension to outstanding work as well. Use each nonce request's parent ID to
+check the original operation at admission and dispatch. The nonce request itself has no issuance
+action. Keep a recorded debit if the operation stops before handoff.
+
 ### Select an alternate chain
 
 For `Formats::PemChain`, inspect `primary.paths()` and choose a `PathRef`. Each `download_alternate`

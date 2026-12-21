@@ -252,14 +252,20 @@ fn check_search(plan: &Plan) {
     assert!(plan.binding().is_none() && plan.download().is_none());
 }
 
+// RFC 8555 §7.2. A nonce child keeps the selected deadline and owns no pin.
+fn check_nonce(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
+    assert!(plan.issuance().is_none() && plan.binding().is_none());
+    assert!(plan.predecessor().is_none());
+    assert!(plan.claim().is_none() && plan.account_url().is_none());
+    if let Some(expected) = sibling_expiry {
+        assert_eq!(plan.expires_at(), Some(expected));
+    }
+}
+
 // Design §§5.5 and 7.4. The parent owns the exact leaf and DER. Nonce children have no pin.
 fn check_plan(plan: &Plan, sibling_expiry: Option<std::time::SystemTime>) {
     match plan.purpose() {
-        Purpose::NewNonce => {
-            assert!(plan.issuance().is_none() && plan.binding().is_none());
-            assert!(plan.predecessor().is_none());
-            assert!(plan.claim().is_none() && plan.account_url().is_none());
-        }
+        Purpose::NewNonce => check_nonce(plan, sibling_expiry),
         Purpose::RenewalInfo => {
             let certificate = plan.predecessor().unwrap();
             assert_eq!(plan.scope(), certificate.account().scope());

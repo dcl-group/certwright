@@ -256,9 +256,14 @@ cargo test --locked -p certwright --features https --test restart --test replace
   direct challenge reads just before and at the retained deadline with and without a nonce. Deliver
   an earlier expiry on both sides of dispatch. Keep any recorded debit without a handoff.
   [Share one authorization](dev/certwright/tests/parallel_orders/membership.rs) between orders that
-  request different names. Learn its wildcard flag after approval or during dispatch. Verify both
-  the matching and incompatible cases. Pause an older inspection on either side of admission and
-  check that the newer valid refresh still permits submission.
+  request different names. Learn its wildcard flag after approval, at admission or during dispatch.
+  Verify both the matching and incompatible cases. Pause an older inspection on either side of
+  admission and check that the newer valid refresh still permits submission. Keep a direct read
+  available when an unrelated sibling expires.
+  [Hold a settlement](dev/certwright/tests/order_concurrency/windows.rs) across a successful active
+  refresh. Apply the earlier expiry or suspension during a challenge read, acknowledgment and
+  finalization. Check both sides of the debit for the signed request, nonce HEAD and fallback GET.
+  Preserve a completed HEAD and any committed debit without transferring a stale request.
   [Replace the parent observation](dev/certwright/tests/order_concurrency/authorization.rs) before
   and after the debit, on both the nonce child and the signed inspection. Preserve any committed
   debit, withhold the stale request and confirm a fresh inspection still works.

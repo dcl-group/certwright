@@ -363,3 +363,6 @@
 - Check each shared member's name and wildcard flag before DNS approval and dispatch. A direct
   challenge read now honors a retained member expiry after an omission. A delayed inspection
   admission can no longer displace a newer valid refresh in the isolated journal.
+- Apply delayed journal restrictions to admitted challenge reads, acknowledgments and finalization
+  through handoff, including nonce HEAD and fallback GET. A stale parent no longer displaces a newer
+  shared member while waiting for the client table.

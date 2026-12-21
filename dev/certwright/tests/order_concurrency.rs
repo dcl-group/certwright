@@ -26,6 +26,8 @@ mod settlement;
 mod sibling;
 #[path = "order_concurrency/staggered.rs"]
 mod staggered;
+#[path = "order_concurrency/windows.rs"]
+mod windows;
 
 use peer::{Bound, CERTIFICATE, Cut, FINALIZE, ORDER, Peer, both};
 

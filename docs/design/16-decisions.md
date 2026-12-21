@@ -532,6 +532,20 @@ spend credit past an earlier deadline after an omission. A caller may need a fre
 read first. The journal must also compare read generations before admitting an older operation that
 waited through a newer refresh. No new v1 fields or automatic reads are required.
 
+The client checks the parent again while holding the member table lock, immediately before starting
+a refresh. A check before waiting for that lock would let a stale parent discard a more recent
+selection. The isolated observer checks the parent again in its own admission transaction.
+
+The client processes a body before the observer commits its settlement. Waiting for all older
+settlements would delay independent work. Relying on the client alone misses a stricter journal
+deadline when two matching responses settle in reverse order. Bind each dependent admission to the
+isolated journal's own window markers. A late reduction or suspension withdraws that admission
+through handoff, even after dispatch. The journal keeps one additional marker per observed member.
+The signed plan shares a bounded list of weak references with its nonce requests and receipts. This
+can require a fresh read or approval, and a recorded debit remains spent. A durable observer uses
+the original parent ID and its own transaction history. The public nonce plan still exposes no
+issuance action, and no marker enters a saved record.
+
 ## 16.21 Ready orders and unread authorizations
 
 Follow the issuer's [order status](https://www.rfc-editor.org/rfc/rfc8555#section-7.1.3) when an

@@ -93,9 +93,10 @@ impl Log {
             assert_eq!(expected.next(), Some(origin));
             if row.purpose == Purpose::NewNonce {
                 assert_eq!(row.parent, Some(evidence.attempts[0].id));
+                let expected = row.dispatched().then_some(0);
                 assert_eq!(
                     (row.method, row.body_grant, row.body_bytes),
-                    (Method::Head, Some(0), Some(0))
+                    (Method::Head, expected, expected)
                 );
                 assert!(row.pin.is_none());
             } else {
@@ -240,15 +241,18 @@ impl Observer for Journal {
         check_pin(plan);
         let id = plan.attempt();
         let fields = (plan.operation(), plan.purpose(), plan.expires_at());
-        let read = plan.purpose() == Purpose::ReadAuthorization;
-        if read {
+        let controlled = matches!(
+            plan.purpose(),
+            Purpose::ReadAuthorization | Purpose::Acknowledge | Purpose::NewNonce
+        );
+        if controlled {
             pause(&self.gates.before_admission).await;
         }
         let admission = self.inner.admit(request).await?;
         if matches!(admission, Admission::Grant(_)) {
             assert!(self.log.lock().unwrap().grants.insert(id, fields).is_none());
         }
-        if read {
+        if controlled {
             pause(&self.gates.after_admission).await;
         }
         Ok(admission)

@@ -55,6 +55,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
 
     /// Reconciles one located order using a signed empty payload (RFC 8555 §§6.3 and 7.4).
     /// The original intent, account and observed immutable coordinates stay bound on every read.
+    /// A well-formed [invalid order](crate::OrderStatus::Invalid) is a successful observation.
+    /// Its current members are available for [diagnosis](Self::inspect_authorization).
     ///
     /// # Cancellation
     ///
@@ -64,7 +66,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// # Errors
     ///
     /// Fails for a missing binding, quarantine, inadmissible route, transport or observer
-    /// failure, or an invalid order. A confirmed conflict withdraws local order permissions.
+    /// failure, or a malformed or inconsistent order. A confirmed conflict withdraws local permissions.
     /// A denied link can still leave [checked evidence](crate::IssuanceEvidence::superseded_order)
     /// that prevents submission. Never follow a link from that evidence.
     pub async fn read_order<S: Signer, G: Registry>(

@@ -19,7 +19,7 @@ mod observation;
 mod operations;
 mod wire;
 
-pub(crate) use book::{AuthorizationExpiry, ValidationBook};
+pub(crate) use book::{AuthorizationExpiry, ValidationBook, ValidationWindow};
 pub use dns::{Acknowledgment, Dns01Material, DnsApproval};
 pub use observation::{
     AuthorizationObservation, AuthorizationSnapshot, AuthorizationStatus, ChallengeDetails,

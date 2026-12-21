@@ -14,6 +14,7 @@ use certwright::{
 
 pub(super) struct Journal {
     pub(super) pause: Arc<AtomicBool>,
+    pub(super) nonce_admission: Arc<AtomicBool>,
     pub(super) before_debit: Arc<AtomicBool>,
     pub(super) after_debit: Arc<AtomicBool>,
     pub(super) inner: VolatileObserver,
@@ -109,6 +110,10 @@ impl Observer for Journal {
 
     async fn admit<'a>(&self, request: AdmissionRequest<'a>) -> AdapterResult<Admission<'a>> {
         let plan = request.plan();
+        if plan.purpose() == Purpose::NewNonce {
+            assert!(plan.issuance().is_none() && plan.binding().is_none());
+            super::peer::pause_once(&self.nonce_admission).await;
+        }
         let read =
             (plan.purpose() == Purpose::ReadOrder).then_some((plan.operation(), plan.attempt()));
         let result = self.inner.admit(request).await?;
@@ -162,8 +167,12 @@ impl Observer for Journal {
             assert_eq!(row.body_bytes, Some(settlement.body_charge()));
             (id, settlement.failure(), row.issuance.clone())
         });
-        // Hold only a locally published order read, before the journal transaction.
-        if facts.is_some() && row.issuance.order().is_some() {
+        // Header-only nonce responses also have a separate settlement
+        // boundary before the fallback GET (RFC 8555 §7.2).
+        if (facts.is_some() && row.issuance.order().is_some())
+            || row.issuance.authorization().is_some()
+            || (row.purpose == Purpose::NewNonce && row.method == certwright::Method::Head)
+        {
             super::peer::pause_once(&self.pause).await;
         }
         self.inner.settle(settlement).await?;

@@ -366,6 +366,60 @@ fn a_missing_optional_expiry_does_not_extend_a_sibling_window_at_dispatch() {
     }
 }
 
+// Design §7.2. The sibling's deadline stops validation work, while a
+// reconciliation read depends on the selected authorization alone.
+#[test]
+fn an_expired_sibling_leaves_the_selected_challenge_readable() {
+    for cached in [false, true] {
+        both(if cached { 8 } else { 9 }, &[3, 5], |p, account| {
+            let order = p.profiled_order(account, "pending");
+            let apex = ORDINARY.observe(p, account, &order, "pending", ("BA", "BQ"));
+            let expired = STAR
+                .authorization_body(p, "valid", &STAR.challenge_body(p, "valid"))
+                .replace("2030-01-03T00:00:00Z", "2030-01-01T00:00:00Z");
+            let reply = Reply::json(200, &expired);
+            let reply = if cached { reply.nonce("Bg") } else { reply };
+            p.queue(p.kid(WILDCARD, "BQ", "", &reply));
+            p.run(
+                p.client
+                    .read_authorization(&p.op(), account, STAR.member(p, &order)),
+            )
+            .unwrap();
+            let denied = p
+                .client
+                .dns01(&p.op(), p.account_key(), &order, &apex)
+                .unwrap_err();
+            local(&denied, FailureKind::Deadline, Certainty::NotApplicable);
+            if !cached {
+                p.nonce("Bg");
+            }
+            let body = ORDINARY.challenge_body(p, "pending");
+            p.queue(p.kid(
+                ORDINARY.challenge,
+                "Bg",
+                "",
+                &ORDINARY.response(&body, "Bw"),
+            ));
+            let read = p
+                .run(
+                    p.client
+                        .read_challenge(&p.op(), account, apex.challenge().unwrap()),
+                )
+                .unwrap();
+            if !cached {
+                cold(&read.evidence);
+            }
+            post(
+                &read.evidence,
+                Purpose::ReadChallenge,
+                200,
+                Certainty::NotApplicable,
+            );
+            assert_eq!(read.value.status(), &ChallengeStatus::Pending);
+        });
+    }
+}
+
 // RFC 8555 §§7.1.5–6 and design §7.2. An unknown direct state also
 // suspends a sibling. Reconcile through the authorization, without replay.
 #[test]

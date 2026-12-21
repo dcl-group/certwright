@@ -68,6 +68,7 @@ pub(super) enum Cut {
     Body,
     Settlement,
     Signature,
+    NonceAdmission,
     BeforeDebit,
     AfterDebit,
 }
@@ -145,6 +146,7 @@ pub(super) struct Peer {
     key: EcdsaKeyPair,
     pause: Arc<AtomicBool>,
     settlement: Arc<AtomicBool>,
+    nonce_admission: Arc<AtomicBool>,
     before_debit: Arc<AtomicBool>,
     after_debit: Arc<AtomicBool>,
     server: MockServer,
@@ -296,10 +298,12 @@ impl Peer {
         );
         let log = Arc::default();
         let settlement = Arc::default();
+        let nonce_admission = Arc::default();
         let before_debit = Arc::default();
         let after_debit = Arc::default();
         let observer = Journal {
             pause: Arc::clone(&settlement),
+            nonce_admission: Arc::clone(&nonce_admission),
             before_debit: Arc::clone(&before_debit),
             after_debit: Arc::clone(&after_debit),
             inner: VolatileObserver::for_account(Arc::clone(&registry)).unwrap(),
@@ -323,6 +327,7 @@ impl Peer {
             key,
             pause,
             settlement,
+            nonce_admission,
             before_debit,
             after_debit,
             server,
@@ -358,6 +363,7 @@ impl Peer {
             Cut::Body => self.pause.as_ref(),
             Cut::Settlement => &self.settlement,
             Cut::Signature => &self.signer.pause,
+            Cut::NonceAdmission => &self.nonce_admission,
             Cut::BeforeDebit => &self.before_debit,
             Cut::AfterDebit => &self.after_debit,
         };
@@ -429,6 +435,12 @@ impl Peer {
                 .expect_body(&[])
                 .unwrap(),
         );
+    }
+
+    // RFC 8555 §7.2 and design §5.2. A successful HEAD can leave the
+    // client without a nonce. The fallback GET needs its own admission.
+    pub(super) fn empty_head(&self) {
+        self.enqueue(self.step("HEAD", NONCE, "", None).expect_body(&[]).unwrap());
     }
 
     // RFC 8555 §§6.2–5. Verify the granted nonce, account, exact target, signature and payload.

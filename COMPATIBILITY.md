@@ -96,7 +96,9 @@ verify the tighter deadline at admission and dispatch for a separately eligible 
 [Shared names](dev/certwright/tests/parallel_orders/membership.rs) are compared with each order's
 requested set before approval and at the debit. An incompatible wildcard withdraws only the affected
 order's permissions. Direct challenge reads keep the selected member's earlier deadline, including
-on the nonce child.
+on the nonce child. [Delayed settlements](dev/certwright/tests/order_concurrency/windows.rs) can
+also tighten the journal's deadline after a newer refresh. The tests cover the original request,
+nonce HEAD and fallback GET through handoff.
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.

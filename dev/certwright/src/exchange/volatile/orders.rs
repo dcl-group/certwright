@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use crate::{
-    AdapterError, AdapterResult, AttemptId, BindingConflict, CheckedCsr, Deferral, Digest,
-    FailureKind, Issuance, KeyFingerprint, ObservationId, OperationId, OrderInput,
+    AdapterError, AdapterResult, AttemptId, AttemptOrigin, BindingConflict, CheckedCsr, Deferral,
+    Digest, FailureKind, Issuance, KeyFingerprint, ObservationId, OperationId, OrderInput,
     OrderObservation, OrderReference, OrderStatus, PinPurpose, Receipt, Rejection, Target,
 };
 
@@ -231,8 +231,12 @@ pub(super) fn allowed(plan: &Plan, action: &Issuance) -> bool {
 }
 
 fn creation(plan: &Plan) -> Option<ObservationId> {
-    match plan.issuance()? {
-        Issuance::Create(_) => Some(ObservationId::new(plan.journal(), plan.attempt())),
+    creation_of(plan, plan.attempt(), plan.issuance()?)
+}
+
+fn creation_of(plan: &Plan, attempt: AttemptId, action: &Issuance) -> Option<ObservationId> {
+    match action {
+        Issuance::Create(_) => Some(ObservationId::new(plan.journal(), attempt)),
         Issuance::ReadOrder(reference) => Some(reference.intent().creation()),
         Issuance::ListOrders(_) | Issuance::InspectOrder(_) => None,
         Issuance::Download(request) => Some(
@@ -284,6 +288,11 @@ impl Orders {
     }
 
     pub(super) fn admit(&mut self, plan: &Plan) -> Result<(), FailureKind> {
+        // RFC 8555 §7.2 and design §10.1. A nonce can use the parent's
+        // existing reservation only. Never begin a second read or take a fence.
+        if matches!(plan.origin(), AttemptOrigin::NonceFor(_)) {
+            return self.check(plan);
+        }
         match plan.issuance() {
             Some(Issuance::Create(input)) => {
                 if self.rows.values().any(|row| {
@@ -351,8 +360,17 @@ impl Orders {
     }
 
     pub(super) fn check(&self, plan: &Plan) -> Result<(), FailureKind> {
-        self.validation.check(plan)?;
-        let Some(id) = creation(plan) else {
+        // The private parent action is shared with the nonce. Its public
+        // projection and all state transitions still belong to the POST.
+        let Some(issue) = &plan.issuance else {
+            return Ok(());
+        };
+        let attempt = match plan.origin() {
+            AttemptOrigin::NonceFor(parent) => parent,
+            _ => plan.attempt(),
+        };
+        self.validation.check(plan, attempt, &issue.action)?;
+        let Some(id) = creation_of(plan, attempt, &issue.action) else {
             return Ok(());
         };
         let row = self
@@ -361,16 +379,16 @@ impl Orders {
             .filter(|row| {
                 !row.quarantined
                     && (row.suspended_through.is_none()
-                        || matches!(plan.issuance(), Some(Issuance::ReadOrder(_))))
+                        || matches!(issue.action, Issuance::ReadOrder(_)))
             })
             .ok_or(FailureKind::PolicyDenied)?;
-        if let Some(Issuance::Finalize { order, csr }) = plan.issuance() {
+        if let Issuance::Finalize { order, csr } = &issue.action {
             row.ready(order.observation(), csr)?;
             if !row
                 .fence
                 .owner
                 .as_ref()
-                .is_some_and(|o| o.attempt == plan.attempt() && !o.recorded)
+                .is_some_and(|o| o.attempt == attempt && !o.recorded)
             {
                 return Err(FailureKind::PolicyDenied);
             }

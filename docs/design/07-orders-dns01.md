@@ -147,6 +147,12 @@ Bound it and its nonce child by the order and the **selected member's** retained
 reductions before handoff and keep an already recorded debit. An omitted expiry never restores
 lifetime. To obtain a later bound, refresh the authorization explicitly.
 
+An observer may settle an earlier response after a newer refresh. A tighter limit or suspension in
+the journal still applies to an admitted read, acknowledgment or finalization. Check each
+[nonce request](https://www.rfc-editor.org/rfc/rfc8555#section-7.2) against its signed parent's
+current restrictions. This includes the fallback GET after a nonce HEAD. Apply the same rule to
+diagnostic evidence about a member shared with another order.
+
 | Authorization                           | Action                                                                               |
 | --------------------------------------- | ------------------------------------------------------------------------------------ |
 | pending                                 | Require one unambiguous DNS-01 choice to present. Ignore unrelated challenge types.  |

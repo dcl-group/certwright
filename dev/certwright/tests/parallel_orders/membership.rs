@@ -236,3 +236,147 @@ fn the_shared_member_must_still_match_at_the_trigger_debit() {
         });
     }
 }
+
+// Design §7.2. The observer may pause immediately before or after committing
+// the grant. At neither point has the operation checked out its nonce.
+#[test]
+fn the_shared_member_must_still_match_at_trigger_admission() {
+    for before in [true, false] {
+        for wildcard in [true, false] {
+            let (requests, effects): (usize, &[usize]) = if wildcard {
+                (10, &[3, 5, 8])
+            } else {
+                (11, &[3, 5, 8, 11])
+            };
+            both(requests, effects, |p, account, _| {
+                let (prior, active) = orders(p, account, true);
+                let bravo = sibling(p, account, &active);
+                let held = p
+                    .client
+                    .dns01(&p.op(1), p.account_key(), &active, &bravo)
+                    .unwrap()
+                    .value;
+                let txt = held.value().to_owned();
+                let proof = held.approve(OWNER, &txt).unwrap();
+                let op = p.op(1);
+                let mut work = pin!(p.client.acknowledge(&op, account, proof));
+                let gate = if before {
+                    &p.gates.before_admission
+                } else {
+                    &p.gates.after_admission
+                };
+                p.park(gate, work.as_mut());
+                p.enqueue(p.post(SHARED, "Bw", "", &member(wildcard), Some("CA"), None));
+                let read = p.op(1);
+                let found = p
+                    .run(
+                        &read,
+                        p.client
+                            .inspect_authorization(&read, account, &prior.authorizations()[0]),
+                    )
+                    .unwrap();
+                assert_eq!(active.identifiers().contains(found.value.name()), !wildcard);
+                if wildcard {
+                    let stopped = p.run(&op, work).unwrap_err();
+                    let expected = if before {
+                        (FailureKind::PolicyDenied, Stage::Allocated)
+                    } else {
+                        (FailureKind::BindingMismatch, Stage::Admitted)
+                    };
+                    assert_eq!((stopped.kind, stopped.stage), expected);
+                    assert_eq!(stopped.effect, Certainty::Unsent);
+                    let row = stopped.evidence.decisive_attempt().unwrap();
+                    assert!(!row.dispatched() && !row.handed_off() && !row.settled);
+                } else {
+                    p.enqueue(
+                        p.post(TARGET, "CA", "{}", &challenge(p, "processing"), None, None)
+                            .effect(),
+                    );
+                    let result = p.run(&op, work).unwrap();
+                    assert_eq!(result.value.status(), &ChallengeStatus::Processing);
+                }
+            });
+        }
+    }
+}
+
+// RFC 8555 §§7.1.4 and 7.2, design §10.1. Hold only the inspection's
+// journal write, then admit a direct challenge read on the other order.
+#[test]
+fn the_nonce_observes_an_earlier_inspection_settled_after_a_refresh() {
+    const PATH: &str = "/challenge/shared";
+    for shorter in [true, false] {
+        let count = if shorter { 11 } else { 13 };
+        both(count, &[3, 5, 8], |p, account, _| {
+            let (prior, active) = orders(p, account, true);
+            let mut first = member(false);
+            if shorter {
+                first = first.replace("2030-01-03T00:00:00Z", "2030-01-01T00:00:00Z");
+            }
+            p.enqueue(p.post(SHARED, "Bg", "", &first, None, None));
+            let old = p.op(1);
+            let mut inspection = pin!(p.client.inspect_authorization(
+                &old,
+                account,
+                &prior.authorizations()[0]
+            ));
+            p.park(&p.gates.settlement, inspection.as_mut());
+            let item = format!(
+                r#"{{"type":"dns-01","url":"{}","status":"pending","token":"synthetic-shared-token_1"}}"#,
+                p.url(PATH)
+            );
+            let pending = format!(
+                r#"{{"identifier":{{"type":"dns","value":"leaf.test"}},"status":"pending","expires":"2030-01-01T00:02:00Z","challenges":[{item}]}}"#
+            );
+            p.nonce("Bw");
+            p.enqueue(p.post(SHARED, "Bw", "", &pending, None, None));
+            let refresh = p.op(2);
+            let current = p
+                .run(
+                    &refresh,
+                    p.client
+                        .read_authorization(&refresh, account, &active.authorizations()[0]),
+                )
+                .unwrap()
+                .value;
+            let op = p.op(2);
+            let mut read = pin!(p.client.read_challenge(
+                &op,
+                account,
+                current.challenge().unwrap()
+            ));
+            p.park(&p.gates.before_admission, read.as_mut());
+            let late = p.run(&old, inspection).unwrap().value;
+            assert_eq!(late.name(), current.observation().name());
+            assert_eq!(
+                late.expires().unwrap() < current.observation().expires().unwrap(),
+                shorter
+            );
+            if shorter {
+                let refused = p.run(&op, read).unwrap_err();
+                assert_eq!(
+                    (refused.kind, refused.effect),
+                    (FailureKind::PolicyDenied, Certainty::NotApplicable)
+                );
+                let step = refused.evidence.decisive_attempt().unwrap();
+                assert_eq!(
+                    (step.purpose, step.stage),
+                    (certwright::Purpose::NewNonce, Stage::Allocated)
+                );
+                assert!(
+                    refused
+                        .evidence
+                        .attempts
+                        .iter()
+                        .all(|row| !row.dispatched())
+                );
+            } else {
+                p.nonce("CA");
+                p.enqueue(p.post(PATH, "CA", "", &item, None, None));
+                let read = p.run(&op, read).unwrap();
+                assert_eq!(read.value.status(), &ChallengeStatus::Pending);
+                p.log().window(&read.evidence, super::peer::instant(120));
+            }
+        });
+    }
+}

@@ -77,7 +77,11 @@ At admission compare each read's generation with the latest start for its accoun
 replacing the journal row. A delayed admission must not discard a newer completed read. At both
 admission and dispatch, check every known required name against the current order before an
 acknowledgment or finalization. A direct challenge read uses the retained cutoff for its own member.
-Carry the applicable checks through an associated nonce request.
+Carry the applicable checks through an associated nonce request. Resolve the parent by attempt ID in
+the admission and dispatch transactions. Check its live reservation without creating a second owner
+or changing its read generation. A late settlement can narrow the journal's window even when the
+client saw the body before a newer refresh. Withdraw outstanding permission through handoff and keep
+any committed debit. A completed HEAD retains its own evidence if the fallback GET stops.
 
 | Last fact                                                       | Next permitted transition                                                                                                                                                  |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

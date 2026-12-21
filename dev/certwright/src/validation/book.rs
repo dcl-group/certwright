@@ -72,19 +72,25 @@ impl AuthorizationExpiry {
 // All live decisions for this member share one marker. Keep only the latest
 // cutoff they might use. A shorter observation invalidates the whole group.
 #[derive(Default)]
-struct ValidationWindow {
+pub(crate) struct ValidationWindow {
     marker: Arc<()>,
     through: Option<SystemTime>,
 }
 
 impl ValidationWindow {
-    fn protect(&mut self, until: SystemTime) -> Weak<()> {
+    pub(crate) fn protect(&mut self, until: SystemTime) -> Weak<()> {
         self.through = Some(if Arc::weak_count(&self.marker) == 0 {
             until
         } else {
             self.through.map_or(until, |prior| prior.max(until))
         });
         Arc::downgrade(&self.marker)
+    }
+
+    pub(crate) fn restrict(&mut self, end: SystemTime) {
+        if self.through.is_some_and(|prior| end < prior) {
+            *self = Self::default();
+        }
     }
 }
 
@@ -181,12 +187,15 @@ impl ValidationBook {
             _ => return Err(FailureKind::BindingMismatch),
         };
         let order = reference.order();
-        if !order.details().authorizations().contains(reference.url())
-            || !reference.view.guard.live()
-        {
+        if !order.details().authorizations().contains(reference.url()) {
             return Err(FailureKind::BindingMismatch);
         }
         let mut rows = self.entries()?;
+        // A newer refresh on a shared member may have completed while we
+        // waited for the table. Check before inserting or replacing anything.
+        if !reference.view.guard.live() {
+            return Err(FailureKind::BindingMismatch);
+        }
         let row = entry(&mut rows, order, reference.url())?;
         if !matches!(row.state, State::Suspended) {
             row.state = State::Ineligible;
@@ -315,10 +324,8 @@ impl Entry {
             *known = end;
             self.authorization = Arc::new(());
         }
-        if let Some(window) = &mut self.eligible
-            && window.through.is_some_and(|prior| end < prior)
-        {
-            *window = ValidationWindow::default();
+        if let Some(window) = &mut self.eligible {
+            window.restrict(end);
         }
     }
 
