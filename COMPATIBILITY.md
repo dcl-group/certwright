@@ -2,8 +2,9 @@
 
 Development status as of 2026-12-21.
 [Account operations](docs/verification/phase-4.md#local-account-interoperation),
-[ordinary issuance](docs/verification/phase-5.md#isolated-dns-01) and
-[renewal, replacement and revocation](docs/verification/phase-6.md#local-issuance-and-renewal) have
+[ordinary issuance](docs/verification/phase-5.md#isolated-dns-01),
+[renewal, replacement and revocation](docs/verification/phase-6.md#local-issuance-and-renewal) and
+[diagnosis after an invalid order](docs/verification/phase-7.md#local-issuance-and-renewal) have
 been exercised with local Pebble v2.10.3 in strict mode. No public CA has been tested.
 
 | Surface                                       | Wire baseline                                                                                                                                                                                          | Client evidence                                                                                                                                    |
@@ -113,14 +114,15 @@ unusable after recovery from a suspension or shorter window.
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.
 The [order-first case](dev/scripts/pebble/diagnosis.rs) checks which member failed when both were
-last observed as pending. It checks five independently generated P-256 requests and chains. Ordinary
-`Formats::PemChain` rejects the
+last observed as pending. Across the successful cases, the harness checks five independently
+generated P-256 requests and chains. Ordinary `Formats::PemChain` rejects the
 [extra charset sent by this build](docs/design/16-decisions.md#1614-isolating-the-local-certificate-media-exception).
 All five successful reads explicitly selected `Formats::LocalPebble`. Do not extrapolate this result
 to other issuers or treat the fixture profile as a production media fallback. See
-[ordinary issuance](docs/verification/phase-5.md) for the initial results and
-[renewal and recovery](docs/verification/phase-6.md) for the current source, extracted packages and
-[worker checks](docs/verification/phase-6.md#worker-loss).
+[ordinary issuance](docs/verification/phase-5.md) and
+[renewal and recovery](docs/verification/phase-6.md) for the earlier results. The
+[current verification record](docs/verification/phase-7.md) covers the source, extracted packages
+and [diagnostic worker checks](docs/verification/phase-7.md#worker-loss).
 
 In the final pair the [host](dev/scripts/pebble/proof.py) checks each certificate before the client
 records its use. One unsigned ARI request precedes the replacement order. The client matches the
@@ -224,8 +226,9 @@ with the checked-in and freshly resolved offline dependency graphs for both work
 The [phase 6 experiment](docs/verification/phase-6.md#dependencies) recorded a Zlib rejection under
 the previous policy. Repeating the [optional JSON check](TESTING.md#dependency-license-checks) with
 the same four additional packages confirmed that cargo-deny 0.20.2 accepted `foldhash 0.2.0` under
-`Zlib`. The same 812 tests passed on each compiler. The client and mock do not enable
-`serde_json/preserve_order` themselves.
+`Zlib`. The original follow-up ran 812 tests on each compiler. The
+[phase 7 repeat](docs/verification/phase-7.md#dependencies) passed the expanded set of 915 tests on
+each compiler. The client and mock do not enable `serde_json/preserve_order` themselves.
 
 ## Provider evidence
 
@@ -233,16 +236,16 @@ Record one row per environment, build, feature set, profile, algorithm and diale
 untested to fixture-tested only when the client passes independent vectors. Mark verified only for a
 named environment with a reproducible [record](docs/verification/README.md).
 
-| Environment             | Intended check                                   | Known difference or gap                                                                                                                                   | Status         |
-| ----------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| Boulder v0.20261214.0   | Account recovery and replacement                 | Source review only. Missing listings and pending order reuse require distinct recovery tests.                                                             | Untested       |
-| Local Pebble v2.10.3    | ES256 accounts, no EAB                           | [Registration, lookup, restore, contact changes](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                  | Fixture-tested |
-| Local Pebble v2.10.3    | ES256 accounts, HS256 EAB required               | [Creation, credential reflection and refresh](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                     | Fixture-tested |
-| Local Pebble v2.10.3    | Default profile, ES256, P-256 CSR                | [Ordinary and combined DNS-01](dev/scripts/pebble/main.rs), strict media rejection, explicit fixture read, wrong-answer control and reuse                 | Fixture-tested |
-| Local Pebble v2.10.3    | Short-lived profile, ES256, HS256 EAB, P-256 CSR | [Wildcard issuance and independent verification](dev/scripts/pebble/proof.py)                                                                             | Fixture-tested |
-| Local Pebble v2.10.3    | Default profile, ES256, P-256 replacement        | [Unsigned ARI, explicit replacement and revocation of the original](dev/scripts/pebble/README.md#renew-and-revoke-the-original)                           | Fixture-tested |
-| Let's Encrypt staging   | Classic issuance only                            | Treat staging as a live CA. Each run requires [explicit authorization and an isolated plan](live/README.md).                                              | Untested       |
-| Independent two-path CA | MTC 09 and TAI 08                                | Require [both representations](docs/design/15-testing.md#153-environment-gates), a pinned server, independent verifier, log and authenticated trust data. | Untested       |
+| Environment             | Intended check                                   | Known difference or gap                                                                                                                                                                                                       | Status         |
+| ----------------------- | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| Boulder v0.20261214.0   | Account recovery and replacement                 | Source review only. Missing listings and pending order reuse require distinct recovery tests.                                                                                                                                 | Untested       |
+| Local Pebble v2.10.3    | ES256 accounts, no EAB                           | [Registration, lookup, restore, contact changes](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                                                                                      | Fixture-tested |
+| Local Pebble v2.10.3    | ES256 accounts, HS256 EAB required               | [Creation, credential reflection and refresh](docs/verification/phase-4.md#local-account-interoperation). No order profile requested.                                                                                         | Fixture-tested |
+| Local Pebble v2.10.3    | Default profile, ES256, P-256 CSR                | [Ordinary and combined DNS-01](dev/scripts/pebble/main.rs), strict media rejection, explicit fixture read, wrong-answer control, [invalid order diagnosis](docs/verification/phase-7.md#local-issuance-and-renewal) and reuse | Fixture-tested |
+| Local Pebble v2.10.3    | Short-lived profile, ES256, HS256 EAB, P-256 CSR | [Wildcard issuance and independent verification](dev/scripts/pebble/proof.py)                                                                                                                                                 | Fixture-tested |
+| Local Pebble v2.10.3    | Default profile, ES256, P-256 replacement        | [Unsigned ARI, explicit replacement and revocation of the original](dev/scripts/pebble/README.md#renew-and-revoke-the-original)                                                                                               | Fixture-tested |
+| Let's Encrypt staging   | Classic issuance only                            | Treat staging as a live CA. Each run requires [explicit authorization and an isolated plan](live/README.md).                                                                                                                  | Untested       |
+| Independent two-path CA | MTC 09 and TAI 08                                | Require [both representations](docs/design/15-testing.md#153-environment-gates), a pinned server, independent verifier, log and authenticated trust data.                                                                     | Untested       |
 
 For MTC 09,
 [compare the authenticated CA and log entry](docs/design/11-mtc.md#issuance-identity-and-path-selection)

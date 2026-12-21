@@ -11,8 +11,9 @@ the exported API. Check that the [verification index](docs/verification/README.m
 tested revision for each claim. Compare its dependency counts, feature selections and package
 inventories with a clean build. Distinguish private test paths from public operations.
 
-See [the phase 6 verification record](docs/verification/phase-6.md) for the measured source
-revision, compiler matrix, local issuer results and worker counts.
+See [the phase 7 verification record](docs/verification/phase-7.md) for the measured source,
+compiler matrix, local issuer results and diagnostic worker counts.
+[Phase 6](docs/verification/phase-6.md#worker-loss) covers the earlier worker schedules.
 
 ## Local checks and CI
 
@@ -182,7 +183,10 @@ serde_json = { workspace = true, features = ["arbitrary_precision", "raw_value",
 In the exported `dev/` directory, run `cargo generate-lockfile` and review the extra packages. Run
 `cargo fetch --locked` and use the advisory database from the main check. Confirm that
 `cargo deny --frozen list` shows `foldhash` under `Zlib` before running `cargo deny --frozen check`.
-Keep this selection outside the checked-in manifests and lockfiles.
+Repeat the two [unified JSON selections](#what-the-verification-script-checks) with defaults
+disabled. Enable `https` for the [paired suites](dev/scripts/verify.py). Compare suite and test
+names with the run without `preserve_order`. Keep this selection outside the checked-in manifests
+and lockfiles.
 
 ## Loopback HTTPS and worker loss
 
