@@ -338,3 +338,5 @@
   identifiers, missing open values and malformed EDI or X.400 fields even when no key is present.
 - Exercise two processes competing for the final 1 MiB of a collection. Reopen the example store
   after losing one worker. Verify one refund, the original deadline and the accepted primary.
+- Share the dependency license allowlist across both Cargo workspaces. Accept Zlib for downstream
+  JSON feature selections and keep the NCSA exception specific to the locked fuzz engine.

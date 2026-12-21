@@ -47,6 +47,7 @@ python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
 python3 -I -B scripts/test_signed_peer.py 1.99.0 --node
 python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint --node
 cargo +1.99.0 deny --locked check
+(cd fuzz && cargo +1.99.0 deny --locked check)
 ```
 
 The standalone rustfmt command names module roots. With these pinned options rustfmt follows the
@@ -90,14 +91,14 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    shares the same parser.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
-3. Enforce the [license gate](dev/deny.toml) against unused exceptions. Check normal, build and
-   development edges across all targets for unexpected cryptography providers. Inspect the minimal
-   client separately for dependencies on the mock, a bundled runtime or TLS. Require both AWS-LC
-   packages in the standalone provider build while excluding the TLS and runtime packages. Require
-   the provider and all transport components for HTTPS. Check exact version restrictions on license
-   exceptions and duplicates at protocol boundaries. As features land, check all targets and run
-   tests for each one alone with defaults disabled and the combined `https,mtc` selection when both
-   exist. Review new feature interactions separately.
+3. Check both workspaces against the [shared license policy](#dependency-license-checks). Check
+   normal, build and development edges across all targets for unexpected cryptography providers.
+   Inspect the minimal client separately for dependencies on the mock, a bundled runtime or TLS.
+   Require both AWS-LC packages in the standalone provider build while excluding the TLS and runtime
+   packages. Require the provider and all transport components for HTTPS. Check exact version
+   restrictions on license exceptions and duplicates at protocol boundaries. As features land, check
+   all targets and run tests for each one alone with defaults disabled and the combined `https,mtc`
+   selection when both exist. Review new feature interactions separately.
 4. Check that both packages use the workspace repository URL. Build both locked packages. Inspect
    the archive allowlist, licenses, manifest, exact source inventory and bytes, generated lockfile
    and example targets. Verify that the repository URL and any publication guard survive packaging.
@@ -160,6 +161,26 @@ For uncommitted local changes only, append `--allow-dirty` to each `verify.py` i
 is a preview. Require a clean checkout for release evidence. The metadata check runs locally.
 Confirm public reachability at the [publication gate](docs/design/17-open-points.md). No check
 publishes a package. Keep [external checks](live/README.md) separate and opt-in.
+
+## Dependency license checks
+
+Run `cargo deny --locked check` separately in [dev](dev/deny.toml) and
+[dev/fuzz](dev/fuzz/deny.toml). The [policy tests](dev/scripts/test_verify.py) check both lists
+against the [approved SPDX terms](docs/design/13-features-dependencies.md#133-dependency-policy) and
+limit the NCSA exception to the locked fuzz engine. An unused exception fails even when all other
+licenses pass. Recheck license changes and bundled notices on each dependency update.
+
+To reproduce the optional JSON check, use a disposable export of the repository. In its
+`dev/certwright/Cargo.toml`, replace `serde_json.workspace = true` with the following declaration.
+
+```toml
+serde_json = { workspace = true, features = ["arbitrary_precision", "raw_value", "float_roundtrip", "preserve_order"] }
+```
+
+In the exported `dev/` directory, run `cargo generate-lockfile` and review the extra packages. Run
+`cargo fetch --locked` and use the advisory database from the main check. Confirm that
+`cargo deny --frozen list` shows `foldhash` under `Zlib` before running `cargo deny --frozen check`.
+Keep this selection outside the checked-in manifests and lockfiles.
 
 ## Loopback HTTPS and worker loss
 

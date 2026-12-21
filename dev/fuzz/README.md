@@ -1,7 +1,10 @@
 # Offline parser fuzzing
 
-This unpublished workspace has its own lockfile and license policy. Its normal client dependency
-uses no optional features. No test starts a socket, resolves a name or loads credentials.
+This unpublished workspace has its own lockfile and shares the
+[dependency license policy](../../docs/design/13-features-dependencies.md#133-dependency-policy)
+with the client and mock. The [NCSA exception](deny.toml) applies only to the pinned fuzz engine.
+The client dependency uses no optional features. No test starts a socket, resolves a name or loads
+credentials.
 
 The [harness](src/lib.rs) also compiles the client's
 [protocol module](../certwright/src/protocol.rs) and

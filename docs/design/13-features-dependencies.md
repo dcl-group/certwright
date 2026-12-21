@@ -78,15 +78,21 @@ target support.
 
 ## 13.3 Dependency policy
 
-Use [cargo-deny](../../dev/deny.toml) with MIT and Apache-2.0 as the general allowlist.
-Version-specific exceptions cover ISC for the AWS-LC and certificate validation stack, BSD-3-Clause
-for native and constant-time dependencies, and Unicode-3.0 for the identifier and IDNA tables. The
-workspace enforces version-specific exceptions against the active graph. Before adoption review SPDX
-expressions, native source and prebuilt object provenance, build scripts and notices. Repeat on each
-bump. The last group in the
+The [client and mock](../../dev/deny.toml) and the [isolated harness](../../dev/fuzz/deny.toml)
+share ten approved SPDX terms. They are `MIT`, `MIT-0`, `Apache-2.0`,
+`Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `Zlib` and
+`BSL-1.0`. The client and mock retain their own `MIT OR Apache-2.0` license.
+
+Review `MPL-2.0`, `CC0-1.0`, `Unlicense`, `CDLA-Permissive-2.0` and `NCSA` individually. Only the
+harness permits `NCSA`, solely for `libfuzzer-sys@=0.4.13`. Keep all other terms outside the
+allowlist pending approval. Each exception must name an exact locked version and be used by that
+workspace. See the [policy decision](16-decisions.md#1626-dependency-license-checks).
+
+Before adoption and on every upgrade, review changes to SPDX expressions, native source and prebuilt
+object provenance, build scripts and notices. Each required group in a license expression must have
+an approved option. The last group in the
 [aws-lc-sys 0.48.0 expression](https://github.com/aws/aws-lc-rs/blob/e322e42f8a70793b80699be5cfba8addb5ab66f1/aws-lc-sys/Cargo.toml#L9)
-allows Apache-2.0, ISC or MIT-0. Apache-2.0 satisfies that group. A separate group requires MIT. The
-workspace denies unused license exceptions. The package check enforces that policy.
+allows Apache-2.0, ISC or MIT-0. Apache-2.0 satisfies that group. A separate group requires MIT.
 
 Reject ring, OpenSSL, native-tls and RustCrypto rsa. Fail on duplicate versions at the cryptography,
 DER and HTTP boundaries. Enforce the named set in both the deny policy and the

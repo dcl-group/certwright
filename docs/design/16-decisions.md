@@ -626,3 +626,18 @@ partial record cannot confer an alternate visit.
 The old collection encoding already has lists of artifact and edge references. A primary-only reader
 rejects nonempty edges or multiple artifacts. Upgrade all readers before recording alternate visits.
 Keep pending work unsupported in this classic profile.
+
+## 16.26 Dependency license checks
+
+Use the [same approved terms](13-features-dependencies.md#133-dependency-policy) in both Cargo
+workspaces. The previous exceptions for ISC, BSD-3-Clause and Unicode-3.0 required edits on routine
+upgrades. The old policy also rejected Zlib in the
+[optional JSON selection](../verification/phase-6.md#dependencies). Adding NCSA to the shared list
+would allow it for unrelated client dependencies. Keep that exception local to the harness and
+review it on each upgrade.
+
+Each workspace must support a direct `cargo deny` invocation. Keep both configuration files
+self-contained and [check their contents together](../../dev/scripts/test_verify.py). An approved
+term may be absent from a particular dependency graph. An unused exception still fails the check.
+Changing the common list requires updating both files and the policy test. Dependency updates still
+require a review of the resolved versions and notices, even when every license is approved.

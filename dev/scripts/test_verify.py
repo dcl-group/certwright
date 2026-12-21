@@ -41,6 +41,39 @@ def package(name):
     return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n'
 
 
+class LicensePolicy(unittest.TestCase):
+    def test_both_workspaces_use_the_approved_licenses(self):
+        approved = {
+            "MIT",
+            "MIT-0",
+            "Apache-2.0",
+            "Apache-2.0 WITH LLVM-exception",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "ISC",
+            "Unicode-3.0",
+            "Zlib",
+            "BSL-1.0",
+        }
+        for root in (WORKSPACE, WORKSPACE / "fuzz"):
+            with self.subTest(workspace=root.name):
+                rules = read_toml(root / "deny.toml")["licenses"]
+                self.assertCountEqual(rules["allow"], approved)
+                self.assertEqual(rules["unused-allowed-license"], "allow")
+                self.assertEqual(rules["unused-license-exception"], "deny")
+
+    def test_only_the_locked_fuzz_engine_has_an_exception(self):
+        main = read_toml(WORKSPACE / "deny.toml")["licenses"]
+        self.assertEqual(main.get("exceptions", []), [])
+        fuzz = WORKSPACE / "fuzz"
+        packages = read_toml(fuzz / "Cargo.lock")["package"]
+        (version,) = [p["version"] for p in packages if p["name"] == "libfuzzer-sys"]
+        self.assertEqual(
+            read_toml(fuzz / "deny.toml")["licenses"]["exceptions"],
+            [{"crate": f"libfuzzer-sys@={version}", "allow": ["NCSA"]}],
+        )
+
+
 class MockPolicy(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="certwright-policy-")
