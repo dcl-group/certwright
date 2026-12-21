@@ -9,7 +9,7 @@ const RATE: &str = "urn:ietf:params:acme:error:rateLimited";
 // RFC 8555 §§6.7–6.7.1. A nested cause never supplies the type for the enclosing problem.
 #[test]
 fn validation_categories_use_only_the_exact_decoded_type_at_each_level() {
-    use crate::ValidationProblemKind as Kind;
+    use crate::protocol::ValidationProblemKind as Kind;
     for (suffix, expected) in [
         ("caa", Kind::Caa),
         ("connection", Kind::Connection),
