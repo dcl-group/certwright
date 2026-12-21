@@ -33,6 +33,18 @@ fn redacted(s: DirectorySnapshot) -> String { format!("{s:?}") }
 
 // Check each borrowed future and its owned outcome without starting a runtime.
 fn send<R: Send + 'static>(_: impl Future<Output = R> + Send) {}
+fn composed<L: Transport, R: Transport, O: Observer, C: Clock>(
+    selected: Result<L, R>, client: &Client<EitherTransport<L, R>, O, C>,
+    op: &OperationContext<'_>,
+) {
+    let adapter = match selected {
+        Ok(left) => EitherTransport::left(left),
+        Err(right) => EitherTransport::right(right),
+    };
+    fn body_type<B: Send>(_: &impl Transport<Body = B>) {}
+    body_type::<EitherBody<L::Body, R::Body>>(&adapter);
+    send::<Outcome<DirectorySnapshot>>(Box::pin(client.directory(op, op.scope.directory())));
+}
 fn accounts<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
     client: &Client<T, O, C, K>, op: &OperationContext<'_>, directory: &DirectorySnapshot,
     signer: &S, registry: &G, claim: &AccountClaim, credential: &EabHandle,
@@ -461,6 +473,7 @@ def invalid_examples():
         "fn invalid(b: BodyLimits) { let _ = b.finish(vec![]); let _ = b.finish(vec![]); }",
         "fn invalid(g: Dispatched<'_>) { let _ = g.refuse::<()>(503); let _ = g.refuse_local::<()>(503, []); }",
         "fn invalid<T: Transport>(t: &T, g: Dispatched<'_>) { drop(t.start(g)); drop(t.start(g)); }",
+        "fn invalid(b: EitherBody<(), ()>) { drop(b); drop(b); }",
     ):
         yield Case(source, "E0382", "moved value")
 
@@ -482,6 +495,7 @@ def invalid_examples():
         "fn invalid(g: BodyLimits) { let _ = g.clone(); }",
         "fn invalid(g: BodyBytes) { let _ = g.clone(); }",
         "fn invalid(g: Received<()>) { let _ = g.clone(); }",
+        "fn invalid(g: EitherBody<(), ()>) { let _ = g.clone(); }",
     ):
         yield Case(source, "E0599", "no method named `clone`")
 
@@ -580,6 +594,22 @@ def invalid_examples():
         "associated function `new` is private",
     )
     yield Case("fn invalid(mut g: BodyLimits) { g.cap += 1; }", "E0616", "field `cap`")
+    for kind in ("EitherTransport", "EitherBody"):
+        yield Case(
+            f"fn invalid(g: {kind}<(), ()>) {{ let _ = g.0; }}",
+            "E0616",
+            "field `0`",
+        )
+    yield Case(
+        "fn invalid(g: Received<EitherBody<(), ()>>) { let _ = g.head; }",
+        "E0616",
+        "field `head`",
+    )
+    yield Case(
+        "fn invalid(g: Received<()>) { let _ = g.map_body(Some); }",
+        "E0599",
+        "no method named `map_body`",
+    )
     yield Case(
         "fn check(mut policy: RoutingPolicy) { policy.framing = FramingPolicy::RawHttp1; }",
         "E0616",
@@ -1621,9 +1651,9 @@ def main():
     examples = [case for group in groups for case in group]
     sources = {"".join(case.source.split()) for case in examples}
     counts = tuple(map(len, groups))
-    if counts != (95, 75, 148, 28, 71, 35, 49, 23, 51) or len(sources) != len(examples):
+    if counts != (101, 75, 148, 28, 71, 35, 49, 23, 51) or len(sources) != len(examples):
         raise SystemExit(
-            "Expected 95 original, 75 account, 148 issuance, 28 record, 71 checkpoint, "
+            "Expected 101 core, 75 account, 148 issuance, 28 record, 71 checkpoint, "
             "35 renewal, 49 revocation, 23 alternate and 51 path recovery cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:

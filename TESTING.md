@@ -125,17 +125,17 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 
 6. Build a separate test application against **both** extracted packages. The main dependency is the
    client with HTTPS. Only its tests depend on the independent mock. Check both local dependency
-   edges, exact source paths, provider selection, registry releases and checksums. Copy the account,
-   order, competing read, parallel order, finalization, revocation, trust rotation and worker suites
-   to that application. Import the worker and supervisor modules directly from the extracted
-   example. Check required names before running the tests, since an unavailable feature could
-   otherwise select zero cases. Subtract the ignored cases from the full listing. A required case
-   must run in a normal invocation.
+   edges, exact source paths, provider selection, registry releases and checksums. Copy the
+   exchange, account, order, competing read, parallel order, finalization, revocation, trust
+   rotation and worker suites to that application. Import the worker and supervisor modules directly
+   from the extracted example. Check required names before running the tests, since an unavailable
+   feature could otherwise select zero cases. Subtract the ignored cases from the full listing. A
+   required case must run in a normal invocation.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
-client and compiles a positive Rust 2024 consumer, including 27 checks for `Send` futures. It then
-compiles 575 distinct invalid examples in isolation. There are 95 core cases, 75 account cases, 148
+client and compiles a positive Rust 2024 consumer, including 28 checks for `Send` futures. It then
+compiles 581 distinct invalid examples in isolation. There are 101 core cases, 75 account cases, 148
 issuance cases, 28 resource record cases, 71 checkpoint cases, 35 renewal cases, 49 revocation
 cases, 23 alternate cases and 51 path recovery cases. Of these, 102 import the locked Serde metadata
 to exclude implicit serialization and deserialization of sensitive records, encoded bytes and active

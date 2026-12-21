@@ -701,6 +701,7 @@ def verify_pair(output, roots, package, cargo, locked):
     tests = consumer / "tests"
     tests.mkdir(parents=True)
     suites = (
+        "exchange",
         "accounts",
         "account_recovery",
         "orders",
@@ -726,11 +727,12 @@ def verify_pair(output, roots, package, cargo, locked):
             target = tests / path.relative_to(directory)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
-    # Forward precisely the shipped client's HTTPS flag. Use the same feature sets
+    # Forward the shipped client's HTTPS and provider flags. Use the same feature sets
     # for the direct test imports, with no ambient development dependencies.
     parts = [
         consumer_header(name, package),
-        f'[features]\nhttps = ["{CLIENT}/https"]\n[dependencies]\n',
+        f'[features]\nhttps = ["{CLIENT}/https", "aws-lc-rs"]\n'
+        f'aws-lc-rs = ["{CLIENT}/aws-lc-rs"]\n[dependencies]\n',
     ]
     for dependency in (CLIENT, MOCK):
         path = roots[dependency].relative_to(output).as_posix()
@@ -769,6 +771,14 @@ def verify_pair(output, roots, package, cargo, locked):
     require(
         {
             "creation_needs_an_explicit_role_commit_before_a_bound_read: test",
+            "either::both_body_types_keep_one_dispatch_and_the_selected_policy: test",
+            "either::either_preflight_can_stop_before_allocation: test",
+            "either::read_uses_the_narrowed_problem_limit_or_no_grant_at_all: test",
+            "either::a_refusal_keeps_only_the_permitted_evidence_and_never_grants_a_read: test",
+            "either::a_lost_header_acknowledgment_drops_the_body_and_blocks_later_work: test",
+            "either::hard_drop_releases_the_suspended_owner_at_each_wait_and_preserves_the_debit: test",
+            "either::start_and_read_failures_are_final_for_the_dispatch: test",
+            "either::a_local_adapter_and_the_https_connector_share_one_client_type: test",
             "binding::a_generic_refusal_and_lookup_miss_leave_the_eab_registration_pending: test",
             "contacts::a_second_omission_leaves_the_last_contact_clear_unconfirmed: test",
             "lookup::an_exact_parent_problem_requires_settlement_and_keeps_the_pending_role: test",
