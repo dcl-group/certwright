@@ -433,7 +433,9 @@ Use the [local Pebble instructions](dev/scripts/pebble/README.md) with preloaded
 source revision. The driver requires a local Docker Engine and an offline build environment. Keep
 this opt-in run separate from CI. It uses no public service or external DNS. Require actual issuer
 TXT lookups, an incorrect-answer rejection, a shared apex and wildcard owner, authorization reuse
-and independent verification of every successful certificate with OpenSSL. The runner also checks
+and independent verification of every successful certificate with OpenSSL. In a separate order, let
+the wildcard fail before either pending member is refreshed. Require three diagnostic reads of the
+invalid order's members, one pending name and one distinct failed wildcard. The runner also checks
 strict rejection of a fixture-specific media parameter before an explicit second read. Check the
 original certificate before an unsigned ARI GET, match each replacement echo, verify the replacement
 independently and check both issuer statuses after revoking the original. Never enable unconditional

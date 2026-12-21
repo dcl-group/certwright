@@ -28,6 +28,7 @@ use certwright::{
 };
 use tokio::runtime::Builder;
 
+mod diagnosis;
 mod dns;
 mod fixture;
 mod history;
@@ -277,6 +278,10 @@ async fn session(port: u16, cases: &[Case]) {
             Purpose::NewOrder,
         );
         previous = case.check_members(&created, &previous);
+        if case.id == 7 {
+            Box::pin(diagnosis::order_first(&c, &account, created, *case)).await;
+            continue;
+        }
         let validated = validate(&c, &account, &created, *case).await;
         assert_eq!(validated, !case.wrong);
         let current = poll_order(
@@ -385,7 +390,12 @@ fn propagate(
     (owner, approvals)
 }
 
-async fn validate(c: &Context, account: &Active<'_>, order: &OrderSnapshot, case: Case) -> bool {
+async fn materials(
+    c: &Context,
+    account: &Active<'_>,
+    order: &OrderSnapshot,
+    case: Case,
+) -> Vec<certwright::Dns01Material> {
     let client = &c.client;
     let mut pending = Vec::new();
     let mut seen = Vec::new();
@@ -413,6 +423,12 @@ async fn validate(c: &Context, account: &Active<'_>, order: &OrderSnapshot, case
         pending.push(local.value);
     }
     assert_eq!(seen.len(), case.names.len());
+    pending
+}
+
+async fn validate(c: &Context, account: &Active<'_>, order: &OrderSnapshot, case: Case) -> bool {
+    let client = &c.client;
+    let pending = materials(c, account, order, case).await;
     if case.reuse {
         assert!(pending.is_empty());
         return true;
@@ -611,6 +627,11 @@ fn real_validation() {
         wrong: true,
         ..ordinary
     };
+    let order_first = Case {
+        id: 7,
+        names: &["inspect.certwright.example", "*.inspect.certwright.example"],
+        ..invalid
+    };
     let first = Case {
         id: 5,
         names: &["reuse.certwright.example"],
@@ -623,7 +644,7 @@ fn real_validation() {
     };
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
-        Box::pin(session(14000, &[ordinary, combined, invalid])).await;
+        Box::pin(session(14000, &[ordinary, combined, invalid, order_first])).await;
         Box::pin(session(14001, &[wildcard])).await;
         Box::pin(session(14002, &[first, reused])).await;
     });

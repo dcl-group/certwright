@@ -67,6 +67,14 @@ The normal system trust store is unchanged.
   with no intervening client queries. Verify removal after all siblings finish. In a separate
   negative case replace the checked answer before acknowledgment and require an invalid
   authorization and order with no CSR submission.
+- [Order-first diagnosis](diagnosis.rs) starts with two pending names. Change the TXT answer and
+  acknowledge only the wildcard. Read the order until invalid before refreshing either member.
+  Pebble
+  [rejects the order when one authorization fails](https://github.com/letsencrypt/pebble/blob/v2.10.3/core/types.go#L59-L68)
+  and
+  [reports a TXT mismatch as unauthorized](https://github.com/letsencrypt/pebble/blob/v2.10.3/va/va.go#L309-L342).
+  Check both members by URL and repeat the failed read. Require three distinct debits, one pending
+  sibling and one distinct failed name. No extra acknowledgment or CSR may follow.
 - [Wire checks](wire.rs) compare the actual request envelope, target and payload with independent
   expectations. Pair each account signature with exactly one POST using a digest of the signing
   input. Match each [receipt](receipts.rs) to its handoff, including the nonce child when present.

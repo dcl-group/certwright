@@ -65,6 +65,8 @@ pub(super) struct Ledger {
     verified: usize,
     committed: usize,
     revoked: usize,
+    pending_members: usize,
+    inspected_members: usize,
 }
 
 fn increment(map: &mut BTreeMap<Purpose, usize>, purpose: Purpose) {
@@ -118,12 +120,39 @@ impl Ledger {
             Purpose::NewOrder | Purpose::ReadOrder | Purpose::Finalize => {
                 self.order_receipt(main, observed);
             }
+            Purpose::ReadAuthorization => {
+                self.member_receipt(main, observed);
+            }
             Purpose::Download if stage == Stage::Validated => {
                 let primary = main.issuance.primary().unwrap();
                 assert_eq!(primary.observed_by(), observed);
                 assert_eq!(Some(primary.pem().len()), main.body_bytes);
             }
             _ => {}
+        }
+    }
+
+    fn member_receipt(&mut self, row: &AttemptSummary, observed: ObservationId) {
+        let Some(Receipt::Headers(head)) = &row.metadata else {
+            panic!("missing authorization head")
+        };
+        let order = self.order.as_ref().unwrap();
+        let facts = row.issuance.authorization().unwrap();
+        assert_eq!(facts.creation(), order.reference().intent().creation());
+        assert_eq!(facts.observed_by(), observed);
+        assert_eq!(facts.observed_at(), head.observed_at());
+        assert_eq!(facts.url(), head.target());
+        assert!(order.details().authorizations().contains(facts.url()));
+        if self.case.unwrap().id == 7 {
+            let count = match order.details().status() {
+                certwright::OrderStatus::Pending => {
+                    assert_eq!(facts.status(), &certwright::AuthorizationStatus::Pending);
+                    &mut self.pending_members
+                }
+                certwright::OrderStatus::Invalid => &mut self.inspected_members,
+                _ => panic!("unexpected diagnostic parent"),
+            };
+            *count = count.checked_add(1).unwrap();
         }
     }
 
@@ -216,8 +245,13 @@ impl Ledger {
         let triggers = cases
             .iter()
             .filter(|case| !case.reuse)
-            .map(|case| case.names.len())
+            .map(|case| if case.id == 7 { 1 } else { case.names.len() })
             .sum::<usize>();
+        let diagnosis = cases.iter().any(|case| case.id == 7);
+        assert_eq!(
+            (self.pending_members, self.inspected_members),
+            if diagnosis { (2, 3) } else { (0, 0) }
+        );
         assert_eq!(count(Purpose::Acknowledge), triggers);
         assert_eq!(count(Purpose::Finalize), successes);
         let control = usize::from(cases.iter().any(|case| case.id == 1));

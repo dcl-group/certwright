@@ -89,8 +89,9 @@ failure on that member. The application decides which proven failures count agai
 
 The [isolated issuance harness](dev/scripts/pebble/README.md) verifies real DNS-01 validation for an
 ordinary name, a wildcard and the combined set, plus a rejected TXT answer and authorization reuse.
-It checks five independently generated P-256 requests and chains. Ordinary `Formats::PemChain`
-rejects the
+The [order-first case](dev/scripts/pebble/diagnosis.rs) checks which member failed when both were
+last observed as pending. It checks five independently generated P-256 requests and chains. Ordinary
+`Formats::PemChain` rejects the
 [extra charset sent by this build](docs/design/16-decisions.md#1614-isolating-the-local-certificate-media-exception).
 All five successful reads explicitly selected `Formats::LocalPebble`. Do not extrapolate this result
 to other issuers or treat the fixture profile as a production media fallback. See
