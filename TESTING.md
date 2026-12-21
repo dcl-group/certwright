@@ -455,7 +455,9 @@ minimized synthetic regression is available. The
 parsers land and longer campaigns before release.
 
 The [order target](dev/fuzz/src/issuance/order.rs) exercises creation, authorization and
-reconciliation over a synthetic in-memory exchange. The
+reconciliation over a synthetic in-memory exchange. Check active and diagnostic reads separately,
+including the exact signed member after a change in list order and the absence of DNS material
+during inspection. Compare validation categories against each decoded problem type. The
 [chain target](dev/fuzz/src/issuance/chain.rs) checks PEM boundaries, ordered DER preservation and a
 generated two-block response. It selects two explicit alternates, checks each source and verifies
 that the exact original leaf survives. The [path target](dev/fuzz/src/issuance/path.rs) checks

@@ -164,6 +164,30 @@ fn no_substitution_for_an_ambiguous_or_ineligible_choice() {
 }
 
 #[test]
+fn inspection_preserves_the_member_without_requiring_a_dns_selection() {
+    let mut body: Value = from_slice(PENDING).unwrap();
+    let dns = body["challenges"][0].clone();
+    let other = json!({"type":"other","url":"https://other.example/check","status":"pending"});
+    for choices in [json!([other]), json!([dns, dns]), json!([])] {
+        body["challenges"] = choices;
+        authorization::diagnosis(&to_vec(&body).unwrap()).unwrap();
+    }
+    body["status"] = json!("invalid");
+    body["challenges"] = json!([dns]);
+    body["challenges"][0]["status"] = json!("invalid");
+    body["challenges"][0]["error"] = json!({
+        "type":"urn:ietf:params:acme:error:incorrectResponse",
+        "subproblems":[{"type":"urn:ietf:params:acme:error:caa"}]
+    });
+    authorization::diagnosis(&to_vec(&body).unwrap()).unwrap();
+    body["identifier"]["value"] = json!("other.example");
+    assert_eq!(
+        authorization::diagnosis(&to_vec(&body).unwrap()),
+        Err(FailureKind::BindingMismatch)
+    );
+}
+
+#[test]
 fn authorization_and_challenge_counts_and_body_ceilings() {
     for count in [127, 128, 129] {
         let mut body = document("ready");
@@ -184,6 +208,10 @@ fn authorization_and_challenge_counts_and_body_ceilings() {
             authorization::raw(&to_vec(&body).unwrap()).is_ok(),
             count <= 32
         );
+        assert_eq!(
+            authorization::diagnosis(&to_vec(&body).unwrap()).is_ok(),
+            count <= 32
+        );
     }
     for len in [MAX_INPUT - 1, MAX_INPUT, MAX_INPUT + 1] {
         let mut order = READY.to_vec();
@@ -192,6 +220,7 @@ fn authorization_and_challenge_counts_and_body_ceilings() {
         auth.resize(len, b' ');
         assert_eq!(creation(&order).is_ok(), len <= MAX_INPUT);
         assert_eq!(authorization::raw(&auth).is_ok(), len <= MAX_INPUT);
+        assert_eq!(authorization::diagnosis(&auth).is_ok(), len <= MAX_INPUT);
     }
 }
 

@@ -78,6 +78,55 @@ pub(super) fn raw(body: &[u8]) -> Result<bool, FailureKind> {
     })
 }
 
+pub(super) fn diagnosis(body: &[u8]) -> Result<(), FailureKind> {
+    let order = to_vec(&document("invalid")).unwrap();
+    let replies = [
+        Reply::new(Purpose::NewOrder, &order),
+        Reply::new(Purpose::ReadAuthorization, body),
+    ];
+    issuance(&replies, |s| {
+        let parent = super::created(&replies[0], super::create(s)).unwrap();
+        inspect(s, &parent, &replies[1])
+    })
+}
+
+// RFC 8555 §§6.3 and 7.5. The most recent order can reverse the URL list. A diagnostic
+// read needs no DNS-01 choice or challenge route and must never compute a TXT value.
+pub(super) fn inspect(
+    s: &Session<'_>,
+    parent: &OrderSnapshot,
+    response: &Reply<'_>,
+) -> Result<(), FailureKind> {
+    let member = parent
+        .authorizations()
+        .iter()
+        .find(|r| r.url().as_str() == AUTH)
+        .unwrap();
+    let reply = measured(|| {
+        run(s
+            .client
+            .inspect_authorization(&s.op(7, 1), &s.account, member))
+    });
+    let id = response.check(&reply);
+    s.check_digest(None);
+    assert!(parent.ready().is_none() && parent.certificate().is_none());
+    let facts = reply
+        .map_err(|e| {
+            assert!(matches!(
+                e.kind,
+                FailureKind::InvalidResponse | FailureKind::BindingMismatch
+            ));
+            e.kind
+        })?
+        .value;
+    assert_eq!(facts.observed_by(), id);
+    assert_eq!(facts.observed_at(), Frozen.utc());
+    assert_eq!(facts.creation(), parent.reference().intent().creation());
+    assert_eq!(facts.url(), member.url());
+    compare_facts(&facts, &from_slice(response.body).unwrap());
+    Ok(())
+}
+
 pub(super) fn read(
     s: &Session<'_>,
     parent: &OrderSnapshot,

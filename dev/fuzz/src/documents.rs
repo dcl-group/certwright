@@ -175,8 +175,27 @@ fn details(
     display(instance, text(source, "instance"));
 }
 
+// RFC 8555 §§6.7 and 6.7.1. Use the independent tree's exact type, including for children.
+fn category(source: &Object) -> certwright::ValidationProblemKind {
+    use certwright::ValidationProblemKind as Kind;
+    match text(source, "type")
+        .unwrap()
+        .strip_prefix("urn:ietf:params:acme:error:")
+    {
+        Some("caa") => Kind::Caa,
+        Some("connection") => Kind::Connection,
+        Some("dns") => Kind::Dns,
+        Some("incorrectResponse") => Kind::IncorrectResponse,
+        Some("rejectedIdentifier") => Kind::RejectedIdentifier,
+        Some("tls") => Kind::Tls,
+        Some("unauthorized") => Kind::Unauthorized,
+        _ => Kind::Other,
+    }
+}
+
 pub(crate) fn problem(problem: &Problem, source: &Object) -> bool {
     assert!(!source.contains_key("identifier"));
+    assert_eq!(problem.validation_kind(), category(source));
     details(
         source,
         problem.problem_type(),
@@ -193,6 +212,7 @@ pub(crate) fn problem(problem: &Problem, source: &Object) -> bool {
     for (raw, child) in nested.iter().zip(problem.subproblems()) {
         let fields = raw.as_object().unwrap();
         assert!(!fields.contains_key("subproblems"));
+        assert_eq!(child.validation_kind(), category(fields));
         details(
             fields,
             child.problem_type(),

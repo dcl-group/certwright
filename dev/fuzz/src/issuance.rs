@@ -84,7 +84,10 @@ impl<'a> Reply<'a> {
         let accept =
             (self.purpose == Purpose::Download).then_some("application/pem-certificate-chain");
         assert_eq!(request.accept(), accept);
-        if self.replaces.is_some() || self.alternate.is_some() {
+        if self.replaces.is_some()
+            || self.alternate.is_some()
+            || self.purpose == Purpose::ReadAuthorization
+        {
             self.check_request(request.payload(), expected);
         }
         let length = self.body.len().to_string();
@@ -132,7 +135,7 @@ impl<'a> Reply<'a> {
                 "different replacement intent on the wire"
             );
         } else {
-            assert!(payload.is_empty(), "alternate requires POST-as-GET");
+            assert!(payload.is_empty(), "read requires POST-as-GET");
         }
     }
 

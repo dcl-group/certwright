@@ -36,6 +36,7 @@ pub fn order(input: &[u8]) {
     }
     let _ = creation(input);
     let _ = authorization::raw(input);
+    let _ = authorization::diagnosis(input);
     generated(input);
 }
 
@@ -243,11 +244,14 @@ fn generated(input: &[u8]) {
     let first = to_vec(&initial).unwrap();
     let auth = authorization::example(input);
     let last = to_vec(&next).unwrap();
-    let replies = [
+    let mut replies = vec![
         Reply::new(Purpose::NewOrder, &first),
         Reply::new(Purpose::ReadAuthorization, &auth),
         Reply::new(Purpose::ReadOrder, &last),
     ];
+    if expected == OrderStatus::Invalid && expected_conflict.is_none() {
+        replies.push(Reply::new(Purpose::ReadAuthorization, &auth));
+    }
     issuance(&replies, |s| {
         let parent = pending(s, &replies[0]);
         let creation = parent.observation().observed_by();
@@ -272,6 +276,9 @@ fn generated(input: &[u8]) {
             compare(&current, &next, creation, id, None);
             assert_eq!(current.status(), &expected);
             assert!(current.observation().revision() > parent.observation().revision());
+            if expected == OrderStatus::Invalid {
+                authorization::inspect(s, &current, &replies[3]).unwrap();
+            }
         }
     });
 }
