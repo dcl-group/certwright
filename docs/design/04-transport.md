@@ -81,6 +81,16 @@ request has an automatic retry, including GET and POST-as-GET, except for
 [confirmed badNonce](05-crypto-jose.md#52-replay-protection) on a signed attempt. The specified
 newNonce method fallback is a distinct exchange.
 
+### Choosing an adapter
+
+Select one transport at construction. The choice is fixed for the lifetime of the client. Forward
+the selected adapter's framing policy, route check and preflight, then its single start and any
+authorized read. Preserve the binding, head fields, refusal, retry evidence and grant unchanged.
+Keep the suspended body opaque until the matching read after header acknowledgment. A refusal never
+reaches a reader. Dropping the outer future drops the inner work. Never start the other adapter on
+an error or interruption. See the
+[composition decision](16-decisions.md#1628-transport-composition).
+
 ### Nonce exchanges
 
 A HEAD and a permitted fallback GET are separate unsigned exchanges under

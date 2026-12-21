@@ -36,6 +36,10 @@ those exchanges. The [fixed vectors](docs/vectors/README.md) and
 [signing record](docs/verification/phase-3.md#implementation-measurements) identifies the tested
 source, toolchains and package contents.
 
+[Transport choice tests](dev/certwright/tests/exchange/either.rs) use a synthetic adapter and the
+bundled connector with the same client type. They check preflight, different suspended body types,
+refusal evidence and interruption before the body is available. The choice has no fallback.
+
 [Account tests](dev/certwright/tests/accounts.rs) distinguish a verified new external binding from
 an existing account. A lookup miss after a lost registration cannot safely authorize another
 creation. The [worker tests](dev/certwright/tests/account_recovery.rs) model delayed acceptance and

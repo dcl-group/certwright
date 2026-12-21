@@ -103,6 +103,39 @@ and supply the latest original challenge and a fresh approval to `confirm_operat
 incomplete challenge cannot be approved through this method. Record withdrawal and resolution in
 your shared policy. Start any newly approved operation with a fresh admission.
 
+## Choose a transport
+
+Use a generic function when each client can keep its own transport type. When configuration must
+select one of two adapters for a single client type, use `EitherTransport<L, R>`. Construct only the
+chosen adapter with `EitherTransport::left(local)` or `EitherTransport::right(https)`. Use that
+adapter's routing policy and connector identity. A failure ends the exchange. There is no fallback.
+To switch adapters, construct a new client and fence any change in policy or trust with a new
+generation.
+
+The adapter and suspended body are stored inline. Measure the future in your application with its
+actual adapters, target and build profile. If a nested operation makes its caller too large,
+consider boxing just that operation. For example, the following function borrows any configured
+client and returns all evidence to its caller.
+
+```rust
+use certwright::{
+    Account, Client, Clock, Crypto, Observer, OperationContext, OrderInput, OrderSnapshot,
+    Outcome, Registry, Signer, Transport,
+};
+
+async fn submit<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
+    client: &Client<T, O, C, K>,
+    op: &OperationContext<'_>,
+    account: &Account<'_, S, G>,
+    input: OrderInput,
+) -> Outcome<OrderSnapshot> {
+    Box::pin(client.new_order(op, account, input)).await
+}
+```
+
+Boxing adds a heap allocation. It does not start a task or change cancellation. If the future is
+dropped, reconcile the original operation through the journal before authorizing more work.
+
 ## Address policy
 
 Construct a `DirectoryUrl` with the active `Limits` and bind it to a provider ID and generation with

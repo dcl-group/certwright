@@ -13,9 +13,11 @@ use self::fields::{Framing, Refusal};
 pub(crate) use fields::transient;
 use zeroize::Zeroizing;
 
+mod either;
 mod fields;
 mod receipt;
 
+pub use either::{EitherBody, EitherTransport};
 pub(crate) use fields::{ResponseFields, RetryEvidence, RetryField, bodyless};
 pub use receipt::{Receipt, ReceiptMetadata, RefusalReceipt};
 
@@ -26,6 +28,8 @@ pub use receipt::{Receipt, ReceiptMetadata, RefusalReceipt};
 /// redirects, proxies, upgrades and automatic decoding.
 /// Limit all wire reads, including informational heads, read-ahead and TLS handshakes. Never
 /// forward a response. Do not retain a running driver, socket or task when a future is dropped.
+///
+/// To choose between two adapters with different body types, use [`EitherTransport`].
 pub trait Transport: Send + Sync {
     /// Suspended message and connection. Dropping this value must close the exchange.
     type Body: Send;

@@ -43,6 +43,9 @@ request and effect counters. Keep the CA alive while restarting the worker.
 
 Additional negative cases for the same checks follow.
 
+- EXCHANGE uses [two adapter types](../../dev/certwright/tests/exchange/either.rs) with different
+  suspended bodies. Check both choices, preflight, framing, one dispatch, refusal, narrower grants
+  and drop during start, acknowledgment or read. Require zero body reads before acknowledgment.
 - DNS checks a terminal order with a valid apex and an invalid wildcard. Repeat the
   [inspection](../../dev/certwright/tests/orders/dns/inspection.rs) and count one failed name.
   Exercise CAA, expiry, an unavailable member, conflicting bindings, a stale order, a foreign

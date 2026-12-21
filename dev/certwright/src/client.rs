@@ -23,6 +23,31 @@ use crate::{
 /// Share the client across calls to share its clock, publication order and exchange slots.
 /// To change a trust root, routing rule or directory, fence old work in the observer and
 /// create a new client with a new generation.
+///
+/// # Using different adapters
+///
+/// A generic application function accepts clients with different transports. To store one
+/// concrete client type for two possible adapters, choose an [`EitherTransport`](crate::EitherTransport)
+/// at construction. Measure your caller's future with its actual types, profile and target.
+/// A deeply nested caller can put one large operation on the heap with `Box::pin`. This still
+/// borrows the client and waits for the same operation. Dropping it still requires recovery
+/// of any outstanding dispatch.
+///
+/// ```
+/// use certwright::{
+///     Account, Client, Clock, Crypto, Observer, OperationContext, OrderInput, OrderSnapshot,
+///     Outcome, Registry, Signer, Transport,
+/// };
+///
+/// async fn submit<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>(
+///     client: &Client<T, O, C, K>,
+///     op: &OperationContext<'_>,
+///     account: &Account<'_, S, G>,
+///     input: OrderInput,
+/// ) -> Outcome<OrderSnapshot> {
+///     Box::pin(client.new_order(op, account, input)).await
+/// }
+/// ```
 pub struct Client<T: Transport, O: Observer, C: Clock, K = ()> {
     crypto: K,
     pub(crate) transport: T,

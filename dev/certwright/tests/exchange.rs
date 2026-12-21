@@ -26,6 +26,9 @@ use certwright::{
     VolatileObserver,
 };
 
+#[path = "exchange/either.rs"]
+mod either;
+
 const SECOND: Duration = Duration::from_secs(1);
 const MARKER: &str = "private-marker";
 const DIRECTORY: &[u8] = br#"{
@@ -227,15 +230,17 @@ fn volatile(script: &Script, slots: usize) -> TestClient<'_, VolatileObserver> {
     client(script, VolatileObserver::new(journal(), scope()), slots)
 }
 
-async fn fetch<O: Observer, K: Send + Sync>(
-    client: &Client<Wire<'_>, O, Frozen<'_>, K>,
+async fn fetch<T: Transport, O: Observer, C: Clock, K: Send + Sync>(
+    client: &Client<T, O, C, K>,
     id: u128,
 ) -> Outcome<DirectorySnapshot> {
     let op = OperationContext {
         scope: client.scope(),
         operation: OperationId::new(id.to_be_bytes()).unwrap(),
         correlation: &CorrelationToken::new(MARKER).unwrap(),
-        deadline: client.deadline_after(SECOND).unwrap(),
+        deadline: client
+            .deadline_after(client.limits().exchange_timeout())
+            .unwrap(),
         cancellation: &NeverCancel,
         attempt_limit: 1,
         commit_timeout: SECOND,
@@ -726,6 +731,7 @@ enum Lost {
     None,
     Dispatch,
     Headers,
+    DelayedHeaders,
     BodyLimit,
     Settlement,
 }
@@ -773,6 +779,19 @@ impl Observer for Journal<'_> {
         redacted(&event);
         let kind = event.kind();
         self.storage.observe(event).await?;
+        if self.lost == Lost::DelayedHeaders && kind == ObservationKind::Headers {
+            // Return the acknowledgment on the next poll, after the test checks ownership.
+            let mut delayed = false;
+            poll_fn(|cx| {
+                if delayed {
+                    return Poll::Ready(());
+                }
+                delayed = true;
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            })
+            .await;
+        }
         if matches!(
             (self.lost, kind),
             (Lost::Headers, ObservationKind::Headers)

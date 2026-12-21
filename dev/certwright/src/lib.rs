@@ -105,7 +105,7 @@ pub use renewal::{EligiblePredecessor, Predecessor};
 pub use resume::*;
 pub use routing::*;
 pub use transport::{
-    BodyBytes, BodyLimits, Dispatched, Receipt, ReceiptMetadata, Received, RefusalReceipt,
-    Transport,
+    BodyBytes, BodyLimits, Dispatched, EitherBody, EitherTransport, Receipt, ReceiptMetadata,
+    Received, RefusalReceipt, Transport,
 };
 pub use validation::*;

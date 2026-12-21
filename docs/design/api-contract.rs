@@ -814,16 +814,18 @@ pub struct RefusalReceipt {
     pub advice: RetryAdvice,
 }
 
-/// An error from start means there was no reliable final head.
-#[non_exhaustive]
-pub enum Received<B> {
-    Head(Head<B>),
-    FramingRefused(RefusedHead),
+/// Opaque to the adapter. An error from start means there was no reliable final head.
+pub struct Received<B> {
+    _result: Result<Head<B>, RefusedHead>,
 }
 
 pub trait Transport: Send + Sync {
     type Body: Send;
     fn framing_policy(&self) -> FramingPolicy;
+    fn supports(&self, routing: &RoutingPolicy) -> bool;
+    fn preflight(&self) -> AdapterResult<()> {
+        Ok(())
+    }
     fn start(
         &self,
         request: Dispatched,

@@ -347,3 +347,5 @@
   Keep any shared terminal restriction and return only token-free observations.
 - Extend the offline account example with an unresolved contact clear and a refused registration
   followed by a lookup miss. Show how to retain evidence and stop without a second write.
+- Select one of two adapters with `EitherTransport`. Preserve the suspended body and the header
+  acknowledgment boundary. Show generic use and selective boxing of a nested operation.

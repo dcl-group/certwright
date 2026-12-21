@@ -657,3 +657,17 @@ inspection action before enabling this operation. Compare the latest parent and 
 and dispatch, and persist the attempt independently of any per-name decision. A shared URL may
 require a new active refresh before a different order can progress. Each explicit inspection and any
 nonce acquisition spend HTTP credit. Saved v1 records need no new fields.
+
+## 16.28 Transport composition
+
+Generic functions already accept different clients. Applications that select an adapter from
+configuration may also need one concrete client type even when the suspended bodies differ. Keep
+`Received` opaque. A public body mapper would let application code touch the suspended stream before
+the journal acknowledged the head. Choose [one adapter](04-transport.md#choosing-an-adapter) at
+construction and tag its suspended body privately. No caller callback, heap allocation or second
+dispatch is needed for the choice.
+
+The inline variants can increase the size of the client and its futures. Measure with the actual
+build and collaborators. Callers can pay for a separate allocation with `Box::pin` where needed.
+Existing generic applications need no migration. An application adopting the choice must supply the
+selected adapter's identity and routing policy and rebuild the client to change adapters.

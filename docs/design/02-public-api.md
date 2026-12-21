@@ -33,6 +33,14 @@ acknowledgment. The transport must consume the corresponding `BodyLimits` in `fi
 message. A receipt or completed body from another exchange fails even if the target, status and
 length match. The client exposes no raw request interface.
 
+Use a generic function over `Transport` to accept different client types. For a single concrete type
+the [closed choice](../../dev/certwright/src/transport/either.rs) exposes
+`EitherTransport<L, R>::left(L)` and `EitherTransport<L, R>::right(R)` with the associated body
+`EitherBody<L::Body, R::Body>`. The observer and client retain the
+[exchange contract](04-transport.md#choosing-an-adapter). See the
+[application example](../../dev/certwright/README.md#choose-a-transport) for a generic function that
+boxes a single nested call.
+
 ## 2.1 Construction
 
 Pass a transport, observer, clock, validated `Limits`, explicit `RoutingPolicy` and a
