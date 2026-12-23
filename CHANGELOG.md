@@ -2,8 +2,21 @@
 
 ## Unreleased
 
-- Set up a Rust 2024 workspace. Version 0.1.0 is unpublished with no API compatibility promise.
-  Select the first public version at release review.
+### Initial 0.1.0 release candidate
+
+- `certwright` supports account registration and lookup, external account binding, DNS-01 orders,
+  certificate downloads, renewal information, replacement and issuing-account revocation.
+  Applications control DNS, storage, trust, scheduling and permission to send each request.
+- The default client uses caller-supplied adapters. Enable `aws-lc-rs` for the bundled provider or
+  `https` for both the provider and a Tokio-based HTTP/1.1 connector with explicit trust roots.
+- `certwright-mock` provides a separate loopback HTTPS test server with scripted replies, request
+  checks, synchronization points and a redacted journal.
+- Both packages target Rust 1.99.0 or newer. The client handles ordinary certificate chains. See
+  [compatibility](COMPATIBILITY.md) for tested environments and limitations.
+
+### Development history
+
+- Set up a Rust 2024 workspace.
 - Set the shared GitHub repository in both manifests. Planned separate crates.io releases for the
   client and the mock. Publication remains disabled for both packages.
 - Prepared a shared private vulnerability report form and checks for reporter access and maintainer

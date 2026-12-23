@@ -3,12 +3,13 @@
 An asynchronous Rust ACME client for DNS identifiers. Register or recover an account, order a
 certificate, validate names with DNS-01 and download the ordinary certificate chain. Check renewal
 timing, request a replacement and revoke the old certificate. The application controls each network
-operation, DNS changes and certificate verification. The API is provisional. There is no release to
-install.
+operation, DNS changes and certificate verification.
 
-The workspace has two packages planned for separate publication on crates.io.
+Version 0.1.0 is under review for an initial release. Both packages remain unpublished.
 [certwright](dev/certwright/README.md) is the client and [certwright-mock](dev/mock/README.md) is
-the independent test server. Applications can use the client without installing the mock.
+the independent test server. Applications can use the client without installing the mock. The
+package guides show the intended dependency declarations for crates.io. Until publication, use the
+workspace examples below.
 
 ## Try directory discovery
 

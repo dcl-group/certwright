@@ -1,6 +1,9 @@
 [package]
 name = "certwright"
-description = "Asynchronous ACME client for DNS identifiers."
+description = "Async ACME client for DNS-01 issuance, renewal information and certificate revocation."
+keywords = ["acme", "dns-01", "tls", "certificates", "pki"]
+categories = ["asynchronous", "network-programming", "web-programming::http-client"]
+documentation = "https://docs.rs/certwright"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +13,10 @@ publish.workspace = true
 readme = "README.md"
 # Integration tests are repository-only. Package standalone examples.
 include = ["src/**", "examples/**", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
+
+[package.metadata.docs.rs]
+# Document the optional connector and provider without enabling them for users.
+all-features = true
 
 [features]
 default = []

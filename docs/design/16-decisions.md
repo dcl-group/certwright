@@ -95,8 +95,8 @@ the
 [repository setting, reporter access and notification delivery](../../TESTING.md#private-reporting-check)
 separately. Keep vulnerability details out of public issues and CI logs.
 
-The unpublished 0.1.0 workspace has no API compatibility promise. Select the first public version
-during release review. An unpublished number alone does not establish a release line. For published
+The first release candidate keeps version 0.1.0. The number alone does not establish a release line.
+Review the client and test server independently. Neither needs the other at runtime. For published
 versions use [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html). Before 1.0
 reserve minor increments for breaking changes and preserve compatibility within a minor line. Review
 public types, feature implications, MSRV and resume schemas separately. Synchronize package versions

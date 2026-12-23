@@ -1,6 +1,9 @@
 [package]
 name = "certwright-mock"
 description = "Scriptable loopback HTTPS peer for ACME client tests."
+keywords = ["acme", "mock", "testing", "https", "tls"]
+categories = ["development-tools::testing", "network-programming"]
+documentation = "https://docs.rs/certwright-mock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

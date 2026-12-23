@@ -6,6 +6,23 @@ ordinary certificate chain at a time. Request renewal information, specify an ex
 and revoke with the issuing account. Account keys, DNS, scheduling, storage and certificate
 verification belong to your application.
 
+## Add the client
+
+For the bundled HTTPS connector, use the following dependency declaration.
+
+```toml
+[dependencies]
+certwright = { version = "0.1.0", features = ["https"] }
+```
+
+The `https` feature includes the `aws-lc-rs` provider. Supply a Tokio runtime, a resolver and
+explicitly approved roots. The connector does not load system roots. See
+[Bundled HTTPS](#bundled-https) before sending a request.
+
+The default configuration has no optional features. Supply your own transport and, for signed
+operations, a cryptography provider. Enable only `aws-lc-rs` to use the bundled provider with your
+transport. Applications do not need the test server.
+
 ## Read a directory
 
 Run `cargo run --example directory` in this package. The [example](examples/directory.rs) implements
@@ -460,8 +477,8 @@ acceptance are outside this scope.
 Rust 2024, MSRV 1.99.0. The `https` feature includes `aws-lc-rs`. Both require native build tools.
 Tracing and Merkle Tree Certificate parsing are planned separately. No public CA has been qualified.
 
-Version 0.1.0 is unpublished and carries no API compatibility promise. The default client requires
-no bundled runtime or TLS stack. See `docs/design/README.md` at the repository root for proposed
-operations. The design is outside the crate archive.
+Review API and recovery format changes before adopting a new minor version. The default client
+requires no bundled runtime or TLS stack. See `docs/design/README.md` at the repository root for
+proposed operations. The design is outside the crate archive.
 
 Licensed under MIT OR Apache-2.0.

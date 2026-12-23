@@ -5,6 +5,16 @@ offsets and compare the server's counters with a client's journal. Each instance
 root, an ephemeral loopback port and one joined worker. It serves one request per connection. Use a
 separate instance for each independent scenario.
 
+## Add the test dependency
+
+```toml
+[dev-dependencies]
+certwright-mock = "0.1.0"
+```
+
+Use the server only with synthetic requests and test keys. It has no dependency on the `certwright`
+client and does not issue trusted certificates.
+
 ## First script
 
 ```rust
@@ -104,8 +114,6 @@ The wire rules follow
   to 60 seconds. The default is 10 seconds. An encoded JWS must fit the whole body limit. Nonce
   grants and spent values share a ledger of at most 128 entries per worker.
 
-Rust 2024, MSRV 1.99.0. Building the explicit AWS-LC provider requires a native toolchain. This
-library is independent of the client. Version 0.1.0 is unpublished and carries no API compatibility
-promise.
+Rust 2024, MSRV 1.99.0. Building the explicit AWS-LC provider requires a native toolchain.
 
 Licensed under MIT OR Apache-2.0.
