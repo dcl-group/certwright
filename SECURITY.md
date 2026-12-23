@@ -2,14 +2,11 @@
 
 ## Report a vulnerability
 
-The planned channel for both `certwright` and `certwright-mock` is
-[GitHub Private Vulnerability Reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/report-privately).
-**Reporting is deferred while the repository is private.** Keep findings confidential until a
-verified channel is available.
-
-Once enabled, sign in to GitHub and select **Security → Advisories → Report a vulnerability** in
-`dcl-group/certwright`. Confirm that you are using the private form for this repository before
-entering any details. Use it if you are unsure whether a bug has security implications.
+For both `certwright` and `certwright-mock`, sign in to GitHub and open the
+[private reporting form](https://github.com/dcl-group/certwright/security/advisories/new). You can
+also select **Security → Advisories → Report a vulnerability** in `dcl-group/certwright`. Confirm
+that the form is private and names this repository before entering any details. Use it if you are
+unsure whether a bug has security implications.
 
 Never use a public issue, pull request, discussion or comment to describe a vulnerability or ask for
 a private contact.
@@ -30,9 +27,9 @@ finding.
 
 ## Scope and support
 
-Both crates are unpublished. **There are no supported releases.** Reports about the current design,
-source tree, build process or mock isolation are welcome. Examples include an unapproved request,
-disclosure of sensitive data, a repeated operation after interruption or a limit bypass. See the
+The supported version of each crate is **0.1.0**. Reports about the current source tree, build
+process or mock isolation are also welcome. Examples include an unapproved request, disclosure of
+sensitive data or a repeated operation after interruption. See the
 [threat model](docs/design/12-security.md).
 
 Maintainers review reports privately, reproduce findings with synthetic inputs and coordinate

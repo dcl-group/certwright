@@ -129,6 +129,14 @@ def read_toml(path):
         return tomllib.load(file)
 
 
+def verify_publication(package):
+    """Require the same explicit destination in Cargo metadata and in the archive."""
+    require(
+        package["name"] in (CLIENT, MOCK) and package.get("publish") == ["crates-io"],
+        "Only the client and mock may target crates.io, with no other registry allowed",
+    )
+
+
 def metadata(cargo, cwd, *flags, lock="--frozen"):
     return json.loads(
         cargo("metadata", lock, "--format-version=1", *flags, cwd=cwd, capture=True)
@@ -646,10 +654,7 @@ def verify_archive(archive, package, output, cargo, workspace_lock):
         manifest["package"].get("repository") == package["repository"],
         f"Repository URL changed during packaging of {name}",
     )
-    require(
-        manifest["package"].get("publish") in (False, []),
-        f"Publication guard lost during packaging of {name}",
-    )
+    verify_publication(manifest["package"])
     require("workspace" not in manifest, "Expected a standalone normalized manifest")
     require(manifest["features"] == package["features"], f"Features changed in {name}")
     require(
@@ -1187,12 +1192,15 @@ def main():
             repository and all(p["repository"] == repository for p in packages),
             "Both packages must use the workspace repository URL",
         )
+        for package in packages:
+            verify_publication(package)
+            require(
+                package["features"].get("default") == [],
+                "Both packages must have empty default features",
+            )
         require(
-            all(
-                p["publish"] == [] and p["features"].get("default") == []
-                for p in packages
-            ),
-            "Both packages must disable publication and have empty default features",
+            read_toml(WORKSPACE / "fuzz/Cargo.toml")["package"].get("publish") is False,
+            "The isolated test workspace must disable publication",
         )
         mock_edge = verify_declarations(packages, WORKSPACE)
         for package in packages:

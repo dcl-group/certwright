@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-### Initial 0.1.0 release candidate
+## 0.1.0 - 2026-12-24
+
+### Added
 
 - `certwright` supports account registration and lookup, external account binding, DNS-01 orders,
   certificate downloads, renewal information, replacement and issuing-account revocation.
@@ -17,8 +19,8 @@
 ### Development history
 
 - Set up a Rust 2024 workspace.
-- Set the shared GitHub repository in both manifests. Planned separate crates.io releases for the
-  client and the mock. Publication remains disabled for both packages.
+- Set the shared GitHub repository in both manifests. Restricted the client and mock to crates.io
+  and kept the isolated test workspace unpublished.
 - Prepared a shared private vulnerability report form and checks for reporter access and maintainer
   notifications.
 - Documented the proposed API, consent, key separation, recovery records, verification

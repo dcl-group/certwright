@@ -29,6 +29,7 @@ from verify import (
     verify_declarations,
     verify_lock,
     verify_policy,
+    verify_publication,
     verify_resolution,
     verify_tree,
     verify_workflows,
@@ -40,6 +41,20 @@ VALID = "[dev-dependencies]\n" + EDGE
 
 def package(name):
     return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n'
+
+
+class RegistryPolicy(unittest.TestCase):
+    def test_only_the_two_release_packages_target_crates_io(self):
+        for name in (CLIENT, MOCK):
+            verify_publication({"name": name, "publish": ["crates-io"]})
+            for value in (None, True, False, [], ["other"], ["crates-io", "other"]):
+                with self.subTest(name=name, publish=value), self.assertRaises(ValueError):
+                    verify_publication({"name": name, "publish": value})
+            with self.assertRaises(ValueError):
+                verify_publication({"name": name})
+        with self.assertRaises(ValueError):
+            verify_publication({"name": "certwright-fuzz", "publish": ["crates-io"]})
+        self.assertIs(read_toml(WORKSPACE / "fuzz/Cargo.toml")["package"]["publish"], False)
 
 
 class LicensePolicy(unittest.TestCase):

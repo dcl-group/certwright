@@ -5,11 +5,24 @@ certificate, validate names with DNS-01 and download the ordinary certificate ch
 timing, request a replacement and revoke the old certificate. The application controls each network
 operation, DNS changes and certificate verification.
 
-Version 0.1.0 is under review for an initial release. Both packages remain unpublished.
-[certwright](dev/certwright/README.md) is the client and [certwright-mock](dev/mock/README.md) is
-the independent test server. Applications can use the client without installing the mock. The
-package guides show the intended dependency declarations for crates.io. Until publication, use the
-workspace examples below.
+## Install
+
+Use [certwright](https://crates.io/crates/certwright) with the bundled HTTPS connector on Rust
+1.99.0 or newer. Add [certwright-mock](https://crates.io/crates/certwright-mock) only if your tests
+need a scripted loopback server.
+
+```toml
+[dependencies]
+certwright = { version = "0.1.0", features = ["https"] }
+
+[dev-dependencies]
+certwright-mock = "0.1.0"
+```
+
+The [client guide](dev/certwright/README.md) explains the transport and signing choices. See the
+[client API](https://docs.rs/certwright/0.1.0/certwright/), the
+[test server guide](dev/mock/README.md) and the
+[test server API](https://docs.rs/certwright-mock/0.1.0/certwright_mock/).
 
 ## Try directory discovery
 

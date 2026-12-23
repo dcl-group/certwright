@@ -100,16 +100,17 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    restrictions on license exceptions and duplicates at protocol boundaries. As features land, check
    all targets and run tests for each one alone with defaults disabled and the combined `https,mtc`
    selection when both exist. Review new feature interactions separately.
-4. Check that both packages use the workspace repository URL. Build both locked packages. Inspect
-   the archive allowlist, licenses, manifest, exact source inventory and bytes, generated lockfile
-   and example targets. Verify that the repository URL and any publication guard survive packaging.
-   Extract to a temporary directory outside the workspace. Repeat all applicable feature selections
-   there. Reject additional local packages and registry versions outside the workspace lock. Build
-   and run a [separate offline consumer](dev/scripts/consumer.rs) against the extracted client with
-   all five selections. The consumer must resolve without the mock or any path into the workspace.
-   Override both Cargo output and intermediate build directories for each isolated build. A shared
-   intermediate directory can otherwise supply artifacts from a different source tree. The mock
-   archive contains no integration tests. Copy the repository's Rust test sources into a second
+4. Require the workspace repository URL and an explicit `["crates-io"]` publication list on both
+   packages. Keep publication disabled for the isolated test workspace. Build both locked packages.
+   Inspect the archive allowlist, licenses, manifest, exact source inventory and bytes, generated
+   lockfile and example targets. Verify that the repository URL and registry restriction survive
+   packaging. Extract to a temporary directory outside the workspace. Repeat all applicable feature
+   selections there. Reject additional local packages and registry versions outside the workspace
+   lock. Build and run a [separate offline consumer](dev/scripts/consumer.rs) against the extracted
+   client with all five selections. The consumer must resolve without the mock or any path into the
+   workspace. Override both Cargo output and intermediate build directories for each isolated build.
+   A shared intermediate directory can otherwise supply artifacts from a different source tree. The
+   mock archive contains no integration tests. Copy the repository's Rust test sources into a second
    external consumer that imports only the extracted mock and the matching rustls configuration.
    Verify the resolved paths and registry versions. Run the limits, transport and signed integration
    targets offline and leave the extracted package unchanged.
@@ -560,12 +561,10 @@ encoding is supported.
 
 ## Private reporting check
 
-The [security policy](SECURITY.md) covers both packages. Defer these checks while the repository is
-private. Run them outside CI and record the date and outcome of each check separately, without
-names, private links or report contents.
+The [security policy](SECURITY.md) covers both packages. Run these checks outside CI and record the
+date and outcome of each check separately, without names, private links or report contents.
 
-1. **If the repository becomes public**, confirm the visibility of `dcl-group/certwright` before
-   enabling
+1. Confirm public visibility of `dcl-group/certwright` before enabling
    [private vulnerability reporting](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository)
    for that repository and
    [read the setting back](https://docs.github.com/en/rest/repos/repos#check-if-private-vulnerability-reporting-is-enabled-for-a-repository).
@@ -575,7 +574,9 @@ names, private links or report contents.
    security privileges, open **Security → Advisories → Report a vulnerability**. Verify the
    repository, synthetic-data warning and affected component field. These distinguish the intended
    form from GitHub's default. No submission is needed to check the form.
-3. **Before the first release**, verify that a designated maintainer has security notifications
-   enabled. Coordinate an explicitly authorized delivery test with that maintainer. Use a harmless
-   synthetic report labeled as a channel test. Confirm private receipt and close it privately. Never
-   publish a test advisory or request a CVE for it. List supported versions in the policy.
+3. **Delivery check.** Verify that a designated maintainer has security notifications enabled.
+   Coordinate an explicitly authorized delivery test with that maintainer. Use a harmless synthetic
+   report labeled as a channel test. Confirm private receipt and close it privately. Never publish a
+   test advisory or request a CVE for it. List supported versions in the policy. For 0.1.0 the
+   maintainer scheduled the reporter and delivery checks after publication. Enabling the channel
+   alone does not demonstrate delivery.

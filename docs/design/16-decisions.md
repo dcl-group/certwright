@@ -89,25 +89,27 @@ crates.io owners for each are the user `dmitrybikman` and the team `github:dcl-g
 Recheck the intended accounts before registration and verify both owner lists after assignment.
 Repository metadata alone provides no evidence of hosting, registration or ownership.
 
-Defer GitHub Private Vulnerability Reporting while the repository is private. A single
+Use GitHub Private Vulnerability Reporting for the public repository. A single
 [policy](../../SECURITY.md) and form let a reporter name either crate or a shared component. Verify
 the
 [repository setting, reporter access and notification delivery](../../TESTING.md#private-reporting-check)
 separately. Keep vulnerability details out of public issues and CI logs.
 
-The first release candidate keeps version 0.1.0. The number alone does not establish a release line.
-Review the client and test server independently. Neither needs the other at runtime. For published
-versions use [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html). Before 1.0
-reserve minor increments for breaking changes and preserve compatibility within a minor line. Review
-public types, feature implications, MSRV and resume schemas separately. Synchronize package versions
-while the mock and client share a release. Record behavior changes in the changelog.
+The first release uses version 0.1.0 for both packages. The number alone does not establish a
+release line. Review the client and test server independently. Neither needs the other at runtime.
+For published versions use [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html).
+Before 1.0 reserve minor increments for breaking changes and preserve compatibility within a minor
+line. Review public types, feature implications, MSRV and resume schemas separately. Synchronize
+package versions while the mock and client share a release. Record behavior changes in the
+changelog.
 
 Before release recheck standards, errata, CA documentation, dependencies, licenses, provenance and
 advisories. Record feature and CA evidence, toolchains and limits. Run formatting, strict Clippy,
 tests, rustdoc with examples, dependency checks and clean package verification. Check the private
 reporting channel. Confirm both package names and ownership immediately before registration. Remove
-the publication guard only for an authorized release. Registration, publication, pushing and tagging
-each require explicit authorization.
+the development publication block only for an authorized release. Restrict both release packages to
+crates.io and keep the isolated test workspace unpublished. Registration, publication, pushing and
+tagging each require explicit authorization.
 
 ## 16.3 HTTP connector
 
