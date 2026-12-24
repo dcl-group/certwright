@@ -221,7 +221,7 @@ persist those nonce bytes. A process restart invalidates all checkouts.
 The first end-to-end wire check uses a [repository test](../../dev/scripts/test_signed_peer.py) in a
 temporary copy. It adds a test module declaration to the private unit test tree. Exporting an
 untyped signing function would bypass operation-specific controls. Adding a regular dependency on
-the unpublished mock would prevent an isolated client package. The temporary test has a maintenance
+the mock would bring test infrastructure into client builds. The temporary test has a maintenance
 cost because its module path and exact test inventory must follow the executor. Replace it with
 public operation tests when they cover the same grants, signatures, transport and recovery cases.
 

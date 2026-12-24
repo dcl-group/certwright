@@ -19,7 +19,8 @@ certwright = { version = "0.1.0", features = ["https"] }
 certwright-mock = "0.1.0"
 ```
 
-The [client guide](dev/certwright/README.md) explains the transport and signing choices. See the
+The [client guide](dev/certwright/README.md) explains the transport and signing choices. The
+[0.1.0 verification record](docs/verification/0.1.0.md) lists both archive checksums. See the
 [client API](https://docs.rs/certwright/0.1.0/certwright/), the
 [test server guide](dev/mock/README.md) and the
 [test server API](https://docs.rs/certwright-mock/0.1.0/certwright_mock/).
