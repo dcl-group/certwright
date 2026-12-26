@@ -1,7 +1,7 @@
 //! Polling is an explicit caller decision. An optional 202 never starts a timer or a request.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, SystemTime},
 };
 
@@ -10,20 +10,20 @@ use crate::{CollectionBudget, FailureKind, ObservationId, PendingPoll, Target};
 // Each order lineage belongs to one client clock domain. Retain the first mapping for
 // a 202 across account and order refreshes, even if the caller decodes the record again.
 // The collection has at most one current 202 per destination (design §§8.2–8.3).
-type Origin = (SystemTime, Duration);
+pub(crate) type PollOrigin = (SystemTime, Duration);
 
 #[derive(Default)]
-pub(crate) struct PollOrigins(Mutex<Vec<(Target, ObservationId, Origin)>>);
+pub(crate) struct PollOrigins(Vec<(Target, ObservationId, PollOrigin)>);
 
 impl PollOrigins {
-    fn bind(
-        &self,
+    pub(crate) fn bind(
+        &mut self,
         target: &Target,
         attempt: ObservationId,
-        sample: Origin,
+        sample: PollOrigin,
         budget: CollectionBudget,
-    ) -> Result<Arc<Origin>, FailureKind> {
-        let mut rows = self.0.lock().map_err(|_| FailureKind::Observer)?;
+    ) -> Result<Arc<PollOrigin>, FailureKind> {
+        let rows = &mut self.0;
         if let Some((_, id, origin)) = rows.iter_mut().find(|(url, ..)| url == target) {
             if *id != attempt {
                 // A new 202 supersedes the old one. The observer authenticates that order.
@@ -54,7 +54,7 @@ pub struct PollSchedule {
     pub(super) next_poll: Option<SystemTime>,
     // Samples can have the same numeric values across independent rebinds. Only clones
     // of this live timer share its origin. Never serialize that authority.
-    origin: Arc<Origin>,
+    origin: Arc<PollOrigin>,
 }
 
 redacted!(PollSchedule);
@@ -63,8 +63,9 @@ impl PollSchedule {
     pub(super) fn restored(
         poll: &PendingPoll,
         budget: CollectionBudget,
-        sample: Origin,
-        origins: &PollOrigins,
+        sample: PollOrigin,
+        orders: &crate::order::OrderBook,
+        guard: &crate::order::Guard,
     ) -> Result<Self, FailureKind> {
         Ok(Self {
             target: poll.target().clone(),
@@ -72,7 +73,7 @@ impl PollSchedule {
             attempt: poll.observed_by(),
             observed_at: poll.observed_at(),
             next_poll: poll.next_poll(),
-            origin: origins.bind(poll.target(), poll.observed_by(), sample, budget)?,
+            origin: orders.poll_origin(guard, poll.target(), poll.observed_by(), sample, budget)?,
         })
     }
 
@@ -210,6 +211,7 @@ struct PendingResponse {
 
 impl PendingDownload {
     pub(super) fn new(
+        orders: &crate::order::OrderBook,
         path: &super::PathRef,
         attempt: ObservationId,
         head: &crate::ReceiptMetadata,
@@ -232,7 +234,8 @@ impl PendingDownload {
             attempt,
             observed_at: head.observed_at(),
             next_poll: head.advice().earliest(),
-            origin: path.primary().certificate.view.guard.poll_origins.bind(
+            origin: orders.poll_origin(
+                &path.primary().certificate.view.guard,
                 path.url(),
                 attempt,
                 (head.observed_at(), received),

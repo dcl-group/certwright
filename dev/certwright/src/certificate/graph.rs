@@ -254,6 +254,7 @@ pub(crate) fn restore<'a>(
     sources: impl Iterator<Item = Committed<'a>>,
     #[cfg(feature = "mtc")] pending: &[crate::PendingPoll],
     #[cfg(feature = "mtc")] clock: &impl crate::Clock,
+    #[cfg(feature = "mtc")] orders: &crate::order::OrderBook,
 ) -> Result<Vec<PathRef>, FailureKind> {
     #[cfg(feature = "mtc")]
     let timers = if pending.is_empty() {
@@ -263,12 +264,7 @@ pub(crate) fn restore<'a>(
         pending
             .iter()
             .map(|poll| {
-                super::PollSchedule::restored(
-                    poll,
-                    budget,
-                    origin,
-                    &certificate.view.guard.poll_origins,
-                )
+                super::PollSchedule::restored(poll, budget, origin, orders, &certificate.view.guard)
             })
             .collect::<Result<Vec<_>, _>>()?
     };

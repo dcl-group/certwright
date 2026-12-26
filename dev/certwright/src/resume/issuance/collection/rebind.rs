@@ -106,6 +106,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             self.crypto(),
             #[cfg(feature = "mtc")]
             self.time.clock(),
+            #[cfg(feature = "mtc")]
+            &self.orders,
         )?;
         #[cfg(feature = "mtc")]
         paths.retain(|path| !history.nonce_leases.contains(path.url()));
@@ -137,6 +139,7 @@ impl Restored {
         root: &Material,
         crypto: &impl Crypto,
         #[cfg(feature = "mtc")] clock: &impl Clock,
+        #[cfg(feature = "mtc")] orders: &crate::order::OrderBook,
     ) -> Result<Vec<PathRef>, FailureKind> {
         let materials =
             std::iter::once(root).chain(self.alternates.iter().map(|row| &row.material));
@@ -163,6 +166,8 @@ impl Restored {
             collection.pending(),
             #[cfg(feature = "mtc")]
             clock,
+            #[cfg(feature = "mtc")]
+            orders,
         )
     }
 }

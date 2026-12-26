@@ -25,7 +25,7 @@ struct Table {
 
 struct Entry {
     #[cfg(feature = "mtc")]
-    poll_origins: Arc<crate::certificate::PollOrigins>,
+    poll_origins: crate::certificate::PollOrigins,
     // Comparison baseline only. A slower response may tighten these restrictions
     // without publishing a revision or renewing the permission in current.
     known: OrderReference,
@@ -99,8 +99,6 @@ impl Dependency {
 /// An in-process observation cannot outlive a new observation, its account or its client.
 #[derive(Clone)]
 pub(crate) struct Guard {
-    #[cfg(feature = "mtc")]
-    pub(crate) poll_origins: Arc<crate::certificate::PollOrigins>,
     owner: Weak<()>,
     account: AccountGuard,
     order: Weak<()>,
@@ -145,8 +143,6 @@ impl OrderBook {
 
     fn guard(&self, row: &Entry, account: &AccountGuard) -> Guard {
         Guard {
-            #[cfg(feature = "mtc")]
-            poll_origins: Arc::clone(&row.poll_origins),
             owner: Arc::downgrade(&self.owner),
             account: account.clone(),
             order: Arc::downgrade(&row.current),
@@ -160,6 +156,27 @@ impl OrderBook {
         } else {
             Err(FailureKind::BindingMismatch)
         }
+    }
+
+    // Keep timing data on its order row. No clock or external callback runs under
+    // this lock and no temporary strong reference can extend the order permission.
+    #[cfg(feature = "mtc")]
+    pub(crate) fn poll_origin(
+        &self,
+        guard: &Guard,
+        target: &crate::Target,
+        attempt: ObservationId,
+        sample: crate::certificate::PollOrigin,
+        budget: crate::CollectionBudget,
+    ) -> Result<Arc<crate::certificate::PollOrigin>, FailureKind> {
+        let mut table = self.table()?;
+        self.current(guard)?;
+        let row = table
+            .entries
+            .iter_mut()
+            .find(|row| guard.order.ptr_eq(&Arc::downgrade(&row.current)))
+            .ok_or(FailureKind::BindingMismatch)?;
+        row.poll_origins.bind(target, attempt, sample, budget)
     }
 
     pub(super) fn begin(
@@ -310,7 +327,7 @@ impl Table {
             .map_err(|_| FailureKind::BudgetExhausted)?;
         self.entries.push(Entry {
             #[cfg(feature = "mtc")]
-            poll_origins: Arc::default(),
+            poll_origins: crate::certificate::PollOrigins::default(),
             known: reference.clone(),
             current: Arc::new(()),
             revision: 0,

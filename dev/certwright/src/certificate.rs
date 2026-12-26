@@ -721,14 +721,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                     plan.check(reply.head.observed_at())?;
                 }
                 let result = DownloadEvidence::decode(
+                    self,
                     &request,
                     reply.id,
                     reply.head,
                     reply.body,
                     #[cfg(feature = "mtc")]
                     reply.received,
-                    self.crypto(),
-                    &self.limits,
                 )?;
                 reply.facts.download = Some(result.clone());
                 Ok(Decoded::confirmed(result))
@@ -755,21 +754,28 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
 
 impl DownloadEvidence {
     fn decode(
+        client: &Client<impl Transport, impl Observer, impl Clock, impl Crypto>,
         request: &Download,
         id: ObservationId,
         head: &ReceiptMetadata,
         body: &[u8],
         #[cfg(feature = "mtc")] received: std::time::Duration,
-        crypto: &impl Crypto,
-        limits: &Limits,
     ) -> Result<Self, FailureKind> {
         #[cfg(feature = "mtc")]
         if head.status() == 202 {
             let path = request.path().ok_or(FailureKind::InvalidResponse)?;
-            return PendingDownload::new(path, id, head, received, body.len()).map(Self::Pending);
+            return PendingDownload::new(&client.orders, path, id, head, received, body.len())
+                .map(Self::Pending);
         }
         let chain = Chain {
-            candidate: Candidate::from_response(request, id, head, body, crypto, limits)?,
+            candidate: Candidate::from_response(
+                request,
+                id,
+                head,
+                body,
+                client.crypto(),
+                &client.limits,
+            )?,
             paths: Arc::default(),
         };
         Ok(match request.path() {
