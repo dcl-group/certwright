@@ -11,7 +11,7 @@ use std::{
     task::Poll,
 };
 
-use certwright::{FailureKind, Formats, Method, MtcPath, Purpose, Stage};
+use certwright::{FailureKind, Formats, HttpWrite, Method, MtcPath, Purpose, Stage};
 
 use super::{
     FLEXIBLE, LATER, NOW, OPTIONAL, ORDINARY, Reply, SIDE, at, body, get, grant, mtc, pending,
@@ -136,6 +136,16 @@ fn extend_after_dispatch(method: Method, resolving: bool) {
         assert_eq!((attempt.purpose, attempt.method), (purpose, method));
         assert!(attempt.dispatched() && attempt.settled);
         assert_eq!(attempt.handed_off(), resolving);
+        // The timing adapter wraps HTTPS. After handoff its own activity is
+        // unknown to the client even though the peer sees no request.
+        assert_eq!(
+            attempt.http_write(),
+            if resolving {
+                HttpWrite::Possible
+            } else {
+                HttpWrite::NotStarted
+            }
+        );
         assert_eq!(
             attempt.stage,
             if resolving {

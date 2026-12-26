@@ -146,7 +146,7 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
 client and compiles a positive Rust 2024 consumer, including 28 checks for `Send` futures. It then
-compiles 581 distinct invalid examples in isolation. There are 101 core cases, 75 account cases, 148
+compiles 582 distinct invalid examples in isolation. There are 102 core cases, 75 account cases, 148
 issuance cases, 28 resource record cases, 71 checkpoint cases, 35 renewal cases, 49 revocation
 cases, 23 alternate cases and 51 path recovery cases. Of these, 102 import the locked Serde metadata
 to exclude implicit serialization and deserialization of sensitive records, encoded bytes and active
@@ -207,6 +207,14 @@ issuer or mismatched name stops before HTTP. Compare the certificate category to
 certificate error, TCP refusal, lost handshake, cancellation and timeout. Repeat a peer certificate
 rejection on the nonce and on the registration itself. Check each debit, the unsent or uncertain
 registration effect and the registration pin before considering another request.
+
+Use the [shared directory test](dev/certwright/tests/https/tls.rs) to compare a strict TLS refusal
+with a different provider's compatible request on the same origin. Check the observer and final
+evidence for the bundled and forwarding branches. Verify that a missing final head after a request
+still requires hold recovery. Test a completed handshake with no ALPN choice, a pending
+[lookup](dev/certwright/tests/https/connection.rs), a
+[canceled handshake and a hard drop](dev/certwright/tests/https/cancellation.rs). A fresh read after
+a stop before HTTP requires settled evidence. An abandoned debit remains fenced.
 
 Compare the [client TLS report](dev/certwright/tests/https/tls.rs) to the mock's own handshake
 observation. Check the actual offered groups. Require an authenticated hybrid peer to work with

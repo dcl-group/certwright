@@ -12,8 +12,8 @@ use std::{
 };
 
 use certwright::{
-    AdapterResult, Certainty, Failure, FailureKind, HttpsTransport, Limits, Method, Purpose,
-    ResolvedAddresses, Resolver, Stage,
+    AdapterResult, Certainty, Failure, FailureKind, HttpWrite, HttpsTransport, Limits, Method,
+    Purpose, ResolvedAddresses, Resolver, Stage,
 };
 use certwright_mock::{Barrier, MockServer, Outcome};
 use tokio::{io::AsyncReadExt, net::TcpListener, runtime::Builder, time::timeout};
@@ -80,6 +80,10 @@ fn the_connection_deadline_drops_the_lookup_without_a_socket() {
     let transport = HttpsTransport::new(policy.clone(), resolver, &[peer.root_der()]).unwrap();
     let error = run(transport, policy, short_connect()).unwrap_err();
     check_failure(&error, FailureKind::Deadline);
+    assert_eq!(
+        error.evidence.attempts[0].http_write(),
+        HttpWrite::NotStarted
+    );
     assert_eq!(count.load(SeqCst), 2);
     assert_eq!(peer.shutdown().unwrap().connections, 0);
 }
@@ -97,6 +101,10 @@ fn an_unresponsive_handshake_never_reaches_http() {
         HttpsTransport::new(policy.clone(), resolver.clone(), &[peer.root_der()]).unwrap();
     let error = run(transport, policy, short_connect()).unwrap_err();
     check_failure(&error, FailureKind::Deadline);
+    assert_eq!(
+        error.evidence.attempts[0].http_write(),
+        HttpWrite::NotStarted
+    );
     peer.wait_paused(id, at, TIMEOUT).unwrap();
     peer.release(id, at).unwrap();
     let event = peer.wait_done(id, TIMEOUT).unwrap();
@@ -142,6 +150,10 @@ fn a_dropped_handshake_is_a_transport_failure() {
         client.join().unwrap().unwrap_err()
     });
     check_failure(&error, FailureKind::Transport);
+    assert_eq!(
+        error.evidence.attempts[0].http_write(),
+        HttpWrite::NotStarted
+    );
     assert_eq!(resolver.calls.load(SeqCst), 1);
     assert_eq!(issuer.shutdown().unwrap().connections, 0);
 }
@@ -168,6 +180,10 @@ fn a_resolver_certificate_error_is_not_an_acme_peer_rejection() {
     ] {
         let failure = run(connector, policy.clone(), limits()).unwrap_err();
         check_failure(&failure, FailureKind::Transport);
+        assert_eq!(
+            failure.evidence.attempts[0].http_write(),
+            HttpWrite::NotStarted
+        );
     }
     assert_eq!(peer.shutdown().unwrap().connections, 0);
 }

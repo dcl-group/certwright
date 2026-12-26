@@ -1,15 +1,15 @@
 //! Both trust constructors must apply the same connection policy before HTTP.
 
 use certwright::{
-    AdapterError, AttemptSummary, BodyBytes, BodyLimits, Dispatched, EitherTransport,
-    NegotiatedTls, Received, TlsGroup, TlsPolicy, TlsVersion as Version, Transport,
+    AdapterError, AttemptSummary, BodyBytes, BodyLimits, Dispatched, EitherTransport, HttpWrite,
+    NegotiatedTls, ProviderId, Received, TlsGroup, TlsPolicy, TlsVersion as Version, Transport,
 };
 use certwright_mock::{Event, TlsGroup as Group};
 
 use super::{
     AdapterResult, FailureKind, FramingPolicy, HttpsTransport, LOOPBACK, MockServer, PeerOutcome,
-    Pinned, RoutingPolicy, SeqCst, TIMEOUT, TlsVersion, connection, data, fixed, limits, prepared,
-    routes, run, script,
+    Pinned, RoutingPolicy, SeqCst, TIMEOUT, TlsVersion, cancellation, connection, data, fixed,
+    limits, prepared, routes, routes_for, run, script, suspension,
 };
 
 const HYBRID: NegotiatedTls = NegotiatedTls::new(Version::Tls13, TlsGroup::X25519MLKEM768);
@@ -88,6 +88,22 @@ fn preference_allows_compatible_peers_and_reports_the_actual_selection() {
     }
 }
 
+fn strict_refusal(
+    peer: &MockServer,
+    policy: &RoutingPolicy,
+    adapter: impl Transport,
+    write: HttpWrite,
+) {
+    let id = peer.enqueue(script(peer, b"", b"")).unwrap();
+    let failure = suspension::missing_head(adapter, policy, FailureKind::Transport, write, None);
+    let event = peer.wait_done(id, TIMEOUT).unwrap();
+    assert_eq!(event.outcome, PeerOutcome::TlsFailed);
+    assert_eq!((event.request_bytes, event.request), (0, false));
+    assert!(event.tls.is_none() && event.group.is_none());
+    compare(&event, failure.evidence.decisive_attempt().unwrap());
+    assert_eq!(peer.journal().connections, id);
+}
+
 #[test]
 fn required_hybrid_stops_incompatible_peers_before_http_without_reconnecting() {
     for peer in [
@@ -96,23 +112,69 @@ fn required_hybrid_stops_incompatible_peers_before_http_without_reconnecting() {
     ] {
         let policy = routes(&peer.origin(), &limits()).with_tls_policy(TlsPolicy::RequireHybrid);
         for store in [false, true] {
-            let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
             let pinned = Pinned::new(vec![LOOPBACK]);
             let adapter = connector(&peer, &policy, store, &pinned);
-            let failure = run(adapter, policy.clone(), limits()).unwrap_err();
-            connection::check_failure(&failure, FailureKind::Transport);
-            let event = peer.wait_done(id, TIMEOUT).unwrap();
-            assert_eq!(event.outcome, PeerOutcome::TlsFailed);
-            assert_eq!((event.request_bytes, event.request), (0, false));
-            assert!(event.tls.is_none() && event.group.is_none());
-            compare(&event, failure.evidence.decisive_attempt().unwrap());
-            assert_eq!(
-                (pinned.calls.load(SeqCst), peer.journal().connections),
-                (1, id)
-            );
+            strict_refusal(&peer, &policy, adapter, HttpWrite::NotStarted);
+            assert_eq!(pinned.calls.load(SeqCst), 1);
         }
         assert_eq!(peer.shutdown().unwrap().requests, 0);
     }
+}
+
+#[test]
+fn http_write_evidence_follows_the_selected_adapter_and_provider() {
+    let peer = MockServer::start_with_group(Group::X25519).unwrap();
+    let strict = routes(&peer.origin(), &limits()).with_tls_policy(TlsPolicy::RequireHybrid);
+    let pinned = Pinned::new(vec![LOOPBACK]);
+    // Both branches reach the same connector. Only the bundled branch can prove no HTTP write.
+    for write in [HttpWrite::NotStarted, HttpWrite::Possible] {
+        let adapter = connector(&peer, &strict, false, &pinned);
+        let selected = if write == HttpWrite::Possible {
+            EitherTransport::left(cancellation::forwarding(adapter))
+        } else {
+            EitherTransport::right(adapter)
+        };
+        strict_refusal(&peer, &strict, selected, write);
+    }
+    assert_eq!(peer.journal().requests, 0);
+
+    // Same directory, peer and root. This is a separate provider, never a fallback.
+    let compatible = routes_for(
+        ProviderId::new([2; 16]).unwrap(),
+        strict.scope().directory(),
+        LOOPBACK,
+    );
+    assert_ne!(compatible.scope().provider(), strict.scope().provider());
+    let tls = NegotiatedTls::new(Version::Tls13, TlsGroup::X25519);
+    let body = data(&peer);
+    let id = peer
+        .enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
+        .unwrap();
+    let adapter = connector(&peer, &compatible, false, &pinned);
+    let result = run(adapter, compatible.clone(), limits()).unwrap();
+    let row = result.evidence.decisive_attempt().unwrap();
+    compare(&peer.wait_done(id, TIMEOUT).unwrap(), row);
+    assert_eq!(
+        (row.http_write(), row.tls),
+        (HttpWrite::Possible, Some(tls))
+    );
+
+    let id = peer.enqueue(script(&peer, b"", b"").abrupt()).unwrap();
+    let adapter = connector(&peer, &compatible, false, &pinned);
+    let failure = suspension::missing_head(
+        adapter,
+        &compatible,
+        FailureKind::InvalidResponse,
+        HttpWrite::Possible,
+        Some(tls),
+    );
+    let event = peer.wait_done(id, TIMEOUT).unwrap();
+    compare(&event, failure.evidence.decisive_attempt().unwrap());
+    assert_eq!(event.outcome, PeerOutcome::Abrupt);
+    assert!(event.request && event.request_bytes > 0 && event.response_bytes == 0);
+    assert_eq!(pinned.calls.load(SeqCst), 4);
+    let journal = peer.shutdown().unwrap();
+    assert_eq!((journal.connections, journal.requests), (4, 2));
 }
 
 #[test]
@@ -223,6 +285,10 @@ fn strict_custom_adapters_must_report_the_exact_pair_once() {
     ] {
         let failure = run(Reporter(reported), strict.clone(), limits()).unwrap_err();
         connection::check_failure(&failure, FailureKind::PolicyDenied);
+        assert_eq!(
+            failure.evidence.attempts[0].http_write(),
+            HttpWrite::Possible
+        );
         assert_eq!(failure.evidence.attempts[0].tls, reported);
     }
 }

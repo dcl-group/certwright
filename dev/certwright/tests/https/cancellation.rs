@@ -14,14 +14,14 @@ use std::{
 
 use certwright::{
     AdapterResult, BodyBytes, BodyLimits, CancelSignal, Client, CorrelationToken, Dispatched,
-    FailureKind, FramingPolicy, HttpsBody, HttpsTransport, JournalId, NeverCancel,
+    FailureKind, FramingPolicy, HttpWrite, HttpsBody, HttpsTransport, JournalId, NeverCancel,
     OperationContext, OperationId, ProductVersion, Received, RoutingPolicy, TokioClock, Transport,
     TransportIdentity, VolatileObserver,
 };
 use certwright_mock::{Barrier, MockServer, Outcome, TlsVersion};
 use tokio::{runtime::Builder, task, time};
 
-use super::{LOOPBACK, Pinned, TIMEOUT, connection, limits, routes, script};
+use super::{LOOPBACK, Pinned, TIMEOUT, connection, data, fixed, limits, routes, script};
 
 #[derive(Default)]
 struct Signal {
@@ -59,11 +59,22 @@ struct ReadProbe {
     reading: Arc<AtomicBool>,
 }
 
+pub(super) fn forwarding(transport: HttpsTransport<Pinned>) -> impl Transport {
+    ReadProbe {
+        transport,
+        reading: Arc::default(),
+    }
+}
+
 impl Transport for ReadProbe {
     type Body = HttpsBody;
 
     fn framing_policy(&self) -> FramingPolicy {
         self.transport.framing_policy()
+    }
+
+    fn tls_policy(&self) -> certwright::TlsPolicy {
+        self.transport.tls_policy()
     }
 
     fn supports(&self, routing: &RoutingPolicy) -> bool {
@@ -129,8 +140,15 @@ fn probed(
             .unwrap(),
         reading: Arc::clone(&reading),
     };
+    (client(connector, policy), resolver, reading)
+}
+
+fn client<T: Transport>(
+    connector: T,
+    policy: RoutingPolicy,
+) -> Client<T, VolatileObserver, TokioClock> {
     let observer = VolatileObserver::new(JournalId::new([2; 16]).unwrap(), policy.scope().clone());
-    let client = Client::new(
+    Client::new(
         connector,
         observer,
         TokioClock::new(),
@@ -140,8 +158,7 @@ fn probed(
             ProductVersion::new("hyper/1.13.1").unwrap(),
             Some(ProductVersion::new("socket-tests/1").unwrap()),
         ),
-    );
-    (client, resolver, reading)
+    )
 }
 
 async fn check_stop(peer: &Arc<MockServer>, body: bool, stop: Stop) {
@@ -199,6 +216,7 @@ async fn check_stop(peer: &Arc<MockServer>, body: bool, stop: Stop) {
             );
             let attempt = failure.evidence.decisive_attempt().unwrap();
             assert!(attempt.handed_off() && attempt.settled);
+            assert_eq!(attempt.http_write(), HttpWrite::Possible);
             assert!(attempt.tls.is_some());
             assert_eq!(attempt.headers_recorded, body);
             assert_eq!(attempt.status, body.then_some(429));
@@ -297,6 +315,10 @@ fn canceling_a_pending_handshake_preserves_the_debit() {
     });
     connection::check_failure(&failure, FailureKind::Cancelled);
     assert!(failure.evidence.attempts[0].tls.is_none());
+    assert_eq!(
+        failure.evidence.attempts[0].http_write(),
+        HttpWrite::Possible
+    );
     peer.release(id, at).unwrap();
     let event = peer.wait_done(id, TIMEOUT).unwrap();
     assert_eq!(event.outcome, Outcome::TlsFailed);
@@ -305,6 +327,89 @@ fn canceling_a_pending_handshake_preserves_the_debit() {
     assert_eq!(resolver.calls.load(SeqCst), 1);
     let journal = peer.shutdown().unwrap();
     assert_eq!((journal.connections, journal.requests), (1, 0));
+}
+
+#[test]
+fn only_a_settled_pre_http_stop_allows_a_fresh_directory_read() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    for stop in [Stop::Signal, Stop::HardDrop] {
+        let peer = Arc::new(MockServer::start().unwrap());
+        let at = Barrier::BeforeHandshake;
+        let id = peer
+            .enqueue(script(&peer, b"", b"").pause_at(at).unwrap())
+            .unwrap();
+        let policy = routes(&peer.origin(), &limits());
+        let resolver = Pinned::new(vec![LOOPBACK]);
+        let connector =
+            HttpsTransport::new(policy.clone(), resolver.clone(), &[peer.root_der()]).unwrap();
+        let client = client(connector, policy);
+        let signal = Signal::default();
+        let directory = client.scope().directory();
+        let op = OperationContext {
+            scope: client.scope(),
+            operation: OperationId::new([1; 16]).unwrap(),
+            correlation: &CorrelationToken::new("handshake").unwrap(),
+            deadline: client.deadline_after(TIMEOUT).unwrap(),
+            cancellation: &signal,
+            attempt_limit: 1,
+            commit_timeout: Duration::from_secs(1),
+        };
+        runtime.block_on(async {
+            let observed = Arc::clone(&peer);
+            let mut paused = task::spawn_blocking(move || observed.wait_paused(id, at, TIMEOUT));
+            let mut call = Box::pin(client.directory(&op, directory));
+            poll_fn(|cx| {
+                assert!(call.as_mut().poll(cx).is_pending());
+                Pin::new(&mut paused).poll(cx)
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            if stop == Stop::Signal {
+                signal.stop();
+                let failure = call.await.unwrap_err();
+                connection::check_failure(&failure, FailureKind::Cancelled);
+                assert_eq!(
+                    failure.evidence.attempts[0].http_write(),
+                    HttpWrite::NotStarted
+                );
+            }
+        });
+        peer.release(id, at).unwrap();
+        let event = peer.wait_done(id, TIMEOUT).unwrap();
+        assert_eq!(
+            (event.outcome, event.request_bytes),
+            (Outcome::TlsFailed, 0)
+        );
+        assert_eq!(peer.journal().connections, 1);
+        let next = OperationContext {
+            operation: OperationId::new([2; 16]).unwrap(),
+            cancellation: &NeverCancel,
+            deadline: client.deadline_after(TIMEOUT).unwrap(),
+            ..op
+        };
+        if stop == Stop::Signal {
+            let body = data(&peer);
+            peer.enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
+                .unwrap();
+            let response = runtime
+                .block_on(client.directory(&next, directory))
+                .unwrap();
+            assert_eq!(
+                response.evidence.attempts[0].http_write(),
+                HttpWrite::Possible
+            );
+            assert_eq!(resolver.calls.load(SeqCst), 2);
+        } else {
+            let failure = runtime
+                .block_on(client.directory(&next, directory))
+                .unwrap_err();
+            assert_eq!(failure.kind, FailureKind::PolicyDenied);
+            assert_eq!(resolver.calls.load(SeqCst), 1);
+        }
+        let journal = Arc::try_unwrap(peer).unwrap().shutdown().unwrap();
+        assert_eq!(journal.requests, usize::from(stop == Stop::Signal));
+    }
 }
 
 #[test]

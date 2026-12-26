@@ -6,10 +6,10 @@ use std::{error::Error as _, sync::Arc, time::Duration};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use certwright::{
     AccountClaim, AccountId, AccountIdentity, AccountRole, AwsLcCrypto, AwsLcSigner, Certainty,
-    Client, CorrelationToken, Deferral, Failure, FailureKind, HttpsTransport, IsolatedRegistry,
-    JournalId, NeverCancel, OperationContext, OperationId, PendingAccount, ProductVersion, Purpose,
-    Registration, Registry, RegistryId, ReleaseKind, RoutingPolicy, Signer, Stage, Target,
-    TokioClock, TransportIdentity, VolatileObserver,
+    Client, CorrelationToken, Deferral, Failure, FailureKind, HttpWrite, HttpsTransport,
+    IsolatedRegistry, JournalId, NeverCancel, OperationContext, OperationId, PendingAccount,
+    ProductVersion, Purpose, Registration, Registry, RegistryId, ReleaseKind, RoutingPolicy,
+    Signer, Stage, Target, TokioClock, TransportIdentity, VolatileObserver,
 };
 use certwright_mock::{MockServer, Outcome, Step, TlsVersion};
 use tokio::runtime::Builder;
@@ -82,13 +82,16 @@ fn check_debits(failure: &Failure, denied: Purpose) {
     assert_eq!(child.status, sent.then_some(200));
     assert_eq!(parent.dispatched(), sent);
     assert_eq!(parent.handed_off(), sent);
+    assert_eq!(parent.http_write(), HttpWrite::NotStarted);
     assert_eq!(parent.settled, sent);
     assert!(!parent.headers_recorded && parent.status.is_none() && parent.rejection.is_none());
     let pin = parent.pin.as_ref().unwrap();
     assert!(pin.id.is_some());
     if sent {
+        assert_eq!(child.http_write(), HttpWrite::Possible);
         assert_eq!((failure.effect, pin.released), (Certainty::Unknown, None));
     } else {
+        assert_eq!(child.http_write(), HttpWrite::NotStarted);
         assert_eq!(
             (failure.effect, pin.released),
             (Certainty::Unsent, Some(ReleaseKind::Fenced))

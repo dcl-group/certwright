@@ -1,10 +1,10 @@
-//! Accepted heads without read grants must retain transport ownership through observation.
+//! Check settlement before a final head and while withholding a body grant.
 
 use std::{
     future::poll_fn,
     pin::pin,
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicBool, Ordering::SeqCst},
     },
     task::{Poll, Waker},
@@ -13,22 +13,53 @@ use std::{
 
 use certwright::{
     AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, Client,
-    CloseRequest, CorrelationToken, Dispatch, DispatchRequest, FailureKind, HttpsTransport,
-    JournalId, NeverCancel, Observation, ObservationKind, Observer, OperationContext, OperationId,
-    ProductVersion, Settlement, TokioClock, TransportIdentity, UnsentProof, VolatileObserver,
+    CloseRequest, CorrelationToken, Dispatch, DispatchRequest, Failure, FailureKind, HttpWrite,
+    HttpsTransport, JournalId, NegotiatedTls, NeverCancel, Observation, ObservationKind, Observer,
+    OperationContext, OperationId, ProductVersion, RoutingPolicy, Settlement, TokioClock,
+    Transport, TransportIdentity, UnsentProof, VolatileObserver,
 };
 use certwright_mock::{MockError, MockServer, Outcome, TlsVersion};
 use tokio::runtime::Builder;
 
-use super::{LOOPBACK, Pinned, TIMEOUT, limits, routes, script};
+use super::{LOOPBACK, Pinned, TIMEOUT, connection, limits, routes, run_observed, script};
 
-struct Paused<'a> {
+struct Probe<'a> {
     inner: VolatileObserver,
-    waiter: &'a Mutex<Option<Waker>>,
-    released: &'a AtomicBool,
+    check: Check<'a>,
 }
 
-impl Observer for Paused<'_> {
+enum Check<'a> {
+    Paused {
+        waiter: &'a Mutex<Option<Waker>>,
+        released: &'a AtomicBool,
+    },
+    MissingHead(&'a OnceLock<(HttpWrite, Option<NegotiatedTls>, bool)>),
+}
+
+pub(super) fn missing_head(
+    adapter: impl Transport,
+    policy: &RoutingPolicy,
+    kind: FailureKind,
+    write: HttpWrite,
+    tls: Option<NegotiatedTls>,
+) -> Failure {
+    let settlement = OnceLock::new();
+    let observer = Probe {
+        inner: VolatileObserver::new(JournalId::new([2; 16]).unwrap(), policy.scope().clone()),
+        check: Check::MissingHead(&settlement),
+    };
+    let failure = run_observed(adapter, policy.clone(), limits(), observer).unwrap_err();
+    connection::check_failure(&failure, kind);
+    let row = failure.evidence.decisive_attempt().unwrap();
+    assert_eq!((row.http_write(), row.tls), (write, tls));
+    assert_eq!(
+        settlement.into_inner(),
+        Some((write, tls, write == HttpWrite::Possible))
+    );
+    failure
+}
+
+impl Observer for Probe<'_> {
     fn namespace(&self) -> JournalId {
         self.inner.namespace()
     }
@@ -50,11 +81,14 @@ impl Observer for Paused<'_> {
     }
 
     async fn observe(&self, event: Observation<'_>) -> AdapterResult<()> {
+        let Check::Paused { waiter, released } = &self.check else {
+            panic!("unexpected response observation");
+        };
         assert_eq!(event.kind(), ObservationKind::Headers);
         self.inner.observe(event).await?;
         poll_fn(|cx| {
-            let mut slot = self.waiter.lock().unwrap();
-            if self.released.load(SeqCst) {
+            let mut slot = waiter.lock().unwrap();
+            if released.load(SeqCst) {
                 Poll::Ready(())
             } else {
                 *slot = Some(cx.waker().clone());
@@ -66,9 +100,20 @@ impl Observer for Paused<'_> {
     }
 
     async fn settle(&self, request: Settlement<'_>) -> AdapterResult<()> {
-        assert!(self.released.load(SeqCst));
-        let bodyless = matches!(request.attempt().status, Some(204 | 304));
-        assert_eq!(request.attempt().body_bytes, bodyless.then_some(0));
+        let row = request.attempt();
+        match &self.check {
+            Check::Paused { released, .. } => assert!(released.load(SeqCst)),
+            Check::MissingHead(settlement) => {
+                assert!(row.dispatched() && row.handed_off() && !row.headers_recorded);
+                assert!(row.status.is_none() && row.metadata.is_none());
+                assert_eq!(request.body_limit(), limits().directory_body_bytes());
+                settlement
+                    .set((row.http_write(), row.tls, request.may_have_lost_hold()))
+                    .unwrap();
+            }
+        }
+        let bodyless = matches!(row.status, Some(204 | 304));
+        assert_eq!(row.body_bytes, bodyless.then_some(0));
         assert_eq!(
             request.body_charge(),
             if bodyless { 0 } else { request.body_limit() }
@@ -100,13 +145,15 @@ fn the_peer_observes_closure_only_after_acknowledgment_even_without_a_body_grant
             .unwrap();
             let released = AtomicBool::new(false);
             let waiter = Mutex::new(None);
-            let observer = Paused {
+            let observer = Probe {
                 inner: VolatileObserver::new(
                     JournalId::new([2; 16]).unwrap(),
                     policy.scope().clone(),
                 ),
-                waiter: &waiter,
-                released: &released,
+                check: Check::Paused {
+                    waiter: &waiter,
+                    released: &released,
+                },
             };
             let identity = TransportIdentity::new(
                 ProductVersion::new("hyper/1.13.1").unwrap(),

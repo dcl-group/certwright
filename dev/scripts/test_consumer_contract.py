@@ -89,6 +89,8 @@ fn journal(observer: &impl Observer, event: Observation<'_>, settlement: Settlem
         (plan.journal(), plan.attempt(), plan.claim());
     let _: (Option<&TermsConsent>, bool) = (plan.terms_consent(), plan.uses_external_binding());
     let _: Certainty = settlement.attempt().effect;
+    let _: HttpWrite = settlement.attempt().http_write();
+    let _: bool = settlement.may_have_lost_hold();
     let _: Option<&AccountStatus> = settlement.attempt().account_status.as_deref();
     send::<AdapterResult<()>>(observer.observe(event));
     send::<AdapterResult<()>>(observer.settle(settlement));
@@ -603,6 +605,11 @@ def invalid_examples():
         "associated function `new` is private",
     )
     yield Case("fn invalid(mut g: BodyLimits) { g.cap += 1; }", "E0616", "field `cap`")
+    yield Case(
+        "fn invalid(mut a: AttemptSummary) { a.http_write = HttpWrite::NotStarted; }",
+        "E0616",
+        "field `http_write`",
+    )
     for kind in ("EitherTransport", "EitherBody"):
         yield Case(
             f"fn invalid(g: {kind}<(), ()>) {{ let _ = g.0; }}",
@@ -1660,9 +1667,9 @@ def main():
     examples = [case for group in groups for case in group]
     sources = {"".join(case.source.split()) for case in examples}
     counts = tuple(map(len, groups))
-    if counts != (101, 75, 148, 28, 71, 35, 49, 23, 51) or len(sources) != len(examples):
+    if counts != (102, 75, 148, 28, 71, 35, 49, 23, 51) or len(sources) != len(examples):
         raise SystemExit(
-            "Expected 101 core, 75 account, 148 issuance, 28 record, 71 checkpoint, "
+            "Expected 102 core, 75 account, 148 issuance, 28 record, 71 checkpoint, "
             "35 renewal, 49 revocation, 23 alternate and 51 path recovery cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:

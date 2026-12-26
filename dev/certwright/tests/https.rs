@@ -14,10 +14,10 @@ use std::{
 
 use certwright::{
     AdapterResult, Certainty, Client, CorrelationToken, DirectorySnapshot, DirectoryUrl,
-    FailureKind, FramingPolicy, HttpsError, HttpsTransport, JournalId, Limits, NeverCancel,
-    OperationContext, OperationId, Outcome, ProductVersion, ProviderId, Purpose, Receipt,
-    ResolvedAddresses, Resolver, RetryStatus, RoutingPolicy, Scope, TokioClock, TransportIdentity,
-    VolatileObserver,
+    FailureKind, FramingPolicy, HttpWrite, HttpsError, HttpsTransport, JournalId, Limits,
+    NeverCancel, OperationContext, OperationId, Outcome, ProductVersion, ProviderId, Purpose,
+    Receipt, ResolvedAddresses, Resolver, RetryStatus, RoutingPolicy, Scope, TokioClock,
+    TransportIdentity, VolatileObserver,
 };
 use certwright_mock::{Alpn, MockServer, Outcome as PeerOutcome, Step, TlsVersion};
 use rustls::{RootCertStore, pki_types::CertificateDer};
@@ -89,7 +89,11 @@ fn routes(origin: &str, limits: &Limits) -> RoutingPolicy {
 
 fn routes_at(origin: &str, limits: &Limits, address: IpAddr) -> RoutingPolicy {
     let directory = DirectoryUrl::new(&format!("{origin}{TARGET}"), limits).unwrap();
-    let scope = Scope::new(ProviderId::new([1; 16]).unwrap(), 1, directory.clone());
+    routes_for(ProviderId::new([1; 16]).unwrap(), &directory, address)
+}
+
+fn routes_for(provider: ProviderId, directory: &DirectoryUrl, address: IpAddr) -> RoutingPolicy {
+    let scope = Scope::new(provider, 1, directory.clone());
     let mut policy = RoutingPolicy::new(scope);
     for purpose in [
         Purpose::Directory,
@@ -134,8 +138,17 @@ fn run(
     policy: RoutingPolicy,
     limits: Limits,
 ) -> Outcome<DirectorySnapshot> {
-    let timeout = limits.exchange_timeout();
     let observer = VolatileObserver::new(JournalId::new([2; 16]).unwrap(), policy.scope().clone());
+    run_observed(connector, policy, limits, observer)
+}
+
+fn run_observed(
+    connector: impl certwright::Transport,
+    policy: RoutingPolicy,
+    limits: Limits,
+    observer: impl certwright::Observer,
+) -> Outcome<DirectorySnapshot> {
+    let timeout = limits.exchange_timeout();
     let identity = TransportIdentity::new(
         ProductVersion::new("hyper/1.13.1").unwrap(),
         Some(ProductVersion::new("socket-tests/1").unwrap()),
@@ -894,6 +907,8 @@ fn explicit_http11_selection_is_required_before_writing_a_request() {
             let error = run(connector, policy, limits()).unwrap_err();
             let attempt = error.evidence.decisive_attempt().unwrap();
             assert!(attempt.handed_off() && attempt.settled && attempt.status.is_none());
+            // A successful handshake with no ALPN choice also stops before HTTP.
+            assert_eq!(attempt.http_write(), HttpWrite::NotStarted);
             let event = peer.wait_done(id, TIMEOUT).unwrap();
             tls::compare(&event, attempt);
             assert_eq!(event.request_bytes, 0);
