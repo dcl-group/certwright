@@ -304,7 +304,7 @@ impl RoutingPolicy {
         }
         // RFC 9773 §§3 and 4.1. The certificate ID is a path component.
         // Apply the same rule to a caller-supplied base on a TLS-only check.
-        if purpose == Purpose::RenewalInfo && target.has_query() {
+        if purpose == Purpose::RenewalInfo && !crate::protocol::valid_renewal_target(target) {
             return Err(RouteError::InvalidUrl);
         }
         let pins = self.pins(purpose, target)?;

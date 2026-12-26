@@ -42,7 +42,7 @@ pub use link::{IndexStatus, Link, LinkStatus, Relation};
 pub use problem::{Problem, ProblemIdentifier, Subproblem, ValidationProblemKind};
 pub use retry::{DateStatus, RetryAdvice, RetrySource, RetryStatus};
 
-pub(crate) use directory::{directory, valid_profile_name};
+pub(crate) use directory::{directory, valid_profile_name, valid_renewal_target};
 pub(crate) use fields::inspect;
 pub(crate) use problem::problem;
 pub(crate) use retry::date::{civil, system_time};

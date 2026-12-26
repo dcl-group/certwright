@@ -248,7 +248,7 @@ fn renewal_target(
     id: &AriIdentifier,
     limits: &Limits,
 ) -> Result<Target, FailureKind> {
-    if base.has_query() {
+    if !crate::protocol::valid_renewal_target(base) {
         return Err(FailureKind::InvalidInput);
     }
     let length = base

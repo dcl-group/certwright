@@ -58,12 +58,6 @@ enum Host {
 }
 
 impl Target {
-    // Include a trailing empty query. The validated origin form retains the
-    // literal separator independently of percent-encoded bytes.
-    pub(crate) fn has_query(&self) -> bool {
-        self.origin_form().contains('?')
-    }
-
     /// Validates an absolute HTTPS endpoint under the non-directory URL ceiling.
     ///
     /// # Errors

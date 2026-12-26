@@ -197,6 +197,12 @@ pub(crate) fn directory(
     Ok(data)
 }
 
+// RFC 9773 §§3 and 4.1. The certificate ID is appended to the path. Reject
+// even a trailing empty query. Target parsing already excludes fragments.
+pub(crate) fn valid_renewal_target(target: &Target) -> bool {
+    !target.as_str().contains('?')
+}
+
 fn endpoint<'de, M: MapAccess<'de>>(map: &mut M, limits: &Limits) -> Result<Target, M::Error> {
     Target::parse(&map.next_value_seed(Text(limits.url_bytes()))?, limits)
         .map_err(|_| M::Error::custom("invalid endpoint"))
@@ -220,7 +226,7 @@ impl Object for DirectoryData {
                 // RFC 9773 §§3 and 4.1 concatenate a path suffix to the exact base.
                 "renewalInfo" => {
                     let base = endpoint(&mut map, limits)?;
-                    if base.has_query() {
+                    if !valid_renewal_target(&base) {
                         return Err(M::Error::custom("invalid renewal base"));
                     }
                     renewal = Some(base);
