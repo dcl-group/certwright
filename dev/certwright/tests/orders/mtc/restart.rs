@@ -262,6 +262,15 @@ fn read(
     client: &Host<'_>,
     saved: &Saved,
 ) -> (DirectorySnapshot, AccountSnapshot, OrderSnapshot) {
+    read_with_nonces(p, client, saved, ("Cg", "Cw"))
+}
+
+fn read_with_nonces(
+    p: &Peer,
+    client: &Host<'_>,
+    saved: &Saved,
+    (first, second): (&'static str, &'static str),
+) -> (DirectorySnapshot, AccountSnapshot, OrderSnapshot) {
     let reference = saved.order.reference();
     let local = client
         .resume_account(
@@ -285,12 +294,12 @@ fn read(
         .unwrap()
         .value;
     let identity = p.identity(&directory);
-    p.nonce("Cg");
+    p.nonce(first);
     p.queue(p.kid(
         ACCOUNT,
-        "Cg",
+        first,
         "",
-        &Reply::json(200, r#"{"status":"valid"}"#).nonce("Cw"),
+        &Reply::json(200, r#"{"status":"valid"}"#).nonce(second),
     ));
     let account = p
         .runtime
@@ -299,7 +308,7 @@ fn read(
         .value;
     let active = Account::new(&identity, account.usable().unwrap());
     // No nonce on this head. The eventual poll needs a new, separately charged HEAD.
-    p.queue(p.kid(ORDER, "Cw", "", &Reply::json(200, &order_body(p, true))));
+    p.queue(p.kid(ORDER, second, "", &Reply::json(200, &order_body(p, true))));
     let order = p
         .runtime
         .block_on(client.read_order(&op(p, client), &active, reference))
@@ -369,6 +378,16 @@ fn checkpoint(
     capability: &MtcCapability,
     pair: Pair<'_>,
 ) -> (Saved, CollectionRecord) {
+    grant_for_replay(p, account, capability, pair, false)
+}
+
+fn grant_for_replay(
+    p: &Peer,
+    account: &Bound<'_>,
+    capability: &MtcCapability,
+    pair: Pair<'_>,
+    spare: bool,
+) -> (Saved, CollectionRecord) {
     let (bytes, next) = (pair.primary, pair.extra);
     let spent = bytes.len().checked_add(DISCARDED.len()).unwrap();
     let limits = p
@@ -377,13 +396,19 @@ fn checkpoint(
         .clone()
         .with_collection_paths(2)
         .unwrap()
-        .with_collection_bytes(spent.checked_add(next.len()).unwrap())
+        .with_collection_bytes(
+            spent
+                .checked_add(next.len())
+                .unwrap()
+                .checked_add(usize::from(spare))
+                .unwrap(),
+        )
         .unwrap();
     let budget = CollectionBudget::new(
         RecordId::new([81; 16]).unwrap(),
         RecordId::new([82; 16]).unwrap(),
         at(3600),
-        4,
+        if spare { 5 } else { 4 },
         &limits,
     )
     .unwrap();
@@ -514,10 +539,22 @@ fn check_rebound_floor(p: &Peer, client: &Host<'_>, account: &Bound<'_>, path: &
     assert_eq!(p.signatures(), before);
 }
 
-fn check_completed(prior: &CollectionRecord, after: &CollectionRecord, pair: Pair<'_>) {
+fn check_completed(
+    prior: &CollectionRecord,
+    after: &CollectionRecord,
+    pair: Pair<'_>,
+    spare: bool,
+) {
     let budget = prior.budget();
-    assert_eq!(after.spent_bytes(), budget.byte_limit());
-    assert_eq!(after.attempts_used(), budget.attempt_limit());
+    assert_eq!(after.budget(), budget);
+    assert_eq!(
+        after.spent_bytes().checked_add(usize::from(spare)),
+        Some(budget.byte_limit())
+    );
+    assert_eq!(
+        after.attempts_used().checked_add(u32::from(spare)),
+        Some(budget.attempt_limit())
+    );
     assert_eq!(after.targets(), prior.targets());
     assert!(after.pending().is_empty());
     assert!(after.alternates()[0].properties().is_some());
@@ -526,16 +563,45 @@ fn check_completed(prior: &CollectionRecord, after: &CollectionRecord, pair: Pai
 }
 
 fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
+    replay(pair, false, check);
+}
+
+#[test]
+fn a_fresh_client_recovers_both_completed_artifacts_without_refetching() {
+    let extra = format!("{EMPTY}{}", mtc_fixture::LEAF);
+    replay(synthetic(&extra), true, |record| {
+        assert_eq!(record.parent().revision(), 3);
+        assert_eq!(record.attempts_used(), 4);
+    });
+}
+
+fn committed_debits(
+    p: &Peer,
+    log: &std::sync::Mutex<journal::Log>,
+    size: usize,
+) -> Vec<certwright::CollectionDebit> {
+    let journal = log.lock().unwrap();
+    assert_eq!(journal.completed, 6);
+    assert_eq!(journal.debits.len(), 2);
+    assert_eq!(journal.debits[0].charge, CollectionCharge::Settled(0));
+    assert_eq!(journal.debits[1].charge, CollectionCharge::Settled(size));
+    p.debits
+        .set(p.debits.get().checked_add(journal.completed).unwrap());
+    journal.debits.clone()
+}
+
+fn replay(pair: Pair<'_>, spare: bool, check: impl Fn(&CollectionRecord)) {
     let next = pair.extra;
     // Exactly one registration, creation and finalization. Eight original exchanges,
     // four fresh reads (including the account nonce), then HEAD and one due poll.
+    // With spare credit a third client spends four fresh reads on revalidation.
     crate::peer::mtc_script(
         Formats::MtcFlexible,
-        14,
+        if spare { 18 } else { 14 },
         &[3, 5, 6],
         NOW,
         |p, account, capability| {
-            let (saved, prior) = checkpoint(p, account, &capability, pair);
+            let (saved, prior) = grant_for_replay(p, account, &capability, pair, spare);
             let (client, log) = restart(p, &prior);
             p.utc.store(NOW + 30, Relaxed);
             let (directory, user, order) = read(p, &client, &saved);
@@ -587,7 +653,7 @@ fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
                 .unwrap();
             cold(&result.evidence);
             let row = post(&result.evidence, Purpose::Download, 200, NotApplicable);
-            assert_eq!(row.body_grant, Some(next.len()));
+            assert_eq!(row.body_grant, next.len().checked_add(usize::from(spare)));
             let MtcPath::Complete(alternate) = &result.value else {
                 panic!("expected completion")
             };
@@ -595,28 +661,26 @@ fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
             assert!(alternate.properties().is_some());
             assert_eq!(path.fetched_by().unwrap(), Some(alternate.observed_by()));
             assert!(path.pending().unwrap().is_none());
-            let journal = log.lock().unwrap();
-            assert_eq!(journal.completed, 6);
-            assert_eq!(journal.debits.len(), 2);
-            assert_eq!(journal.debits[0].charge, CollectionCharge::Settled(0));
-            assert_eq!(
-                journal.debits[1].charge,
-                CollectionCharge::Settled(next.len())
-            );
+            let debits = committed_debits(p, &log, next.len());
+            let owner = if spare {
+                drop(client);
+                None
+            } else {
+                Some(client)
+            };
             let after = saved.project(
                 p,
                 &parent,
                 &edge,
                 Some(Completion {
                     result: &result,
-                    debits: &journal.debits,
+                    debits: &debits,
+                    restart: spare,
                 }),
             );
-            p.debits
-                .set(p.debits.get().checked_add(journal.completed).unwrap());
-            drop(journal);
-            check_completed(&prior, &after, pair);
+            check_completed(&prior, &after, pair, spare);
             check(&after);
+            let Some(client) = owner else { return };
             assert_eq!(
                 client.resume_paths(&user, cert, &after).unwrap_err(),
                 FailureKind::BudgetExhausted

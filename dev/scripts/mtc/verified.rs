@@ -4,7 +4,7 @@
 
 use std::{fs::File, io::Read, path::PathBuf, time::Duration};
 
-use base64ct::{Base64UrlUnpadded, Encoding};
+use base64ct::{Base64, Base64UrlUnpadded, Encoding};
 use certwright::{
     AwsLcCrypto, CertificateProperties, CheckedCsr, CollectionRecord, Crypto, Digest, DnsNames,
     FailureKind, KeyAlgorithm, KeyFingerprint, Limits, MtcIdentity, MtcProof, MtcVerification,
@@ -15,7 +15,7 @@ use der::{
     asn1::{AnyRef, BitStringRef},
 };
 
-use super::{CERTIFICATE, EXTENDED, LATER, ORDINARY, Pair, at, replay_pair};
+use super::{CERTIFICATE, EXTENDED, LATER, ORDINARY, Pair, at, replay};
 
 // MTC draft 09 §§5.1–5.2 and 8.2.1. The verifier selected entry 66 in log 8 of
 // CA 32473.100. The two anchor hints and the group ID have distinct meanings.
@@ -136,6 +136,16 @@ fn identity(der: &[u8], expected: &[u8], entry: Digest, request: &CheckedCsr) ->
     MtcIdentity::new(issuer, LOG, INDEX, entry, digest(tbs), key).unwrap()
 }
 
+fn selects(properties: &CertificateProperties, expected: &[u8], group: &[u8]) -> bool {
+    let id = TrustAnchorId::parse(group).unwrap();
+    properties
+        .trust_anchor_id()
+        .is_some_and(|value| value.as_bytes() == expected)
+        && properties
+            .trust_anchor_groups()
+            .any(|pattern| pattern.contains(id))
+}
+
 fn check_hints(properties: &CertificateProperties, bytes: &[u8], proof: MtcProof) {
     // MTC draft 09 §§8.1–8.2.1 and Trust Anchor IDs draft 08 §§5.3.1 and 7.
     assert!(properties.as_bytes() == bytes);
@@ -143,19 +153,14 @@ fn check_hints(properties: &CertificateProperties, bytes: &[u8], proof: MtcProof
     let anchor = if standalone { CA } else { LANDMARK };
     // Both genuine paths advertise the same matching group. The caller must
     // independently require the specific anchor authenticated for this path.
-    let matches = |expected: &[u8], group: &[u8]| {
-        let id = TrustAnchorId::parse(group).unwrap();
-        properties
-            .trust_anchor_id()
-            .is_some_and(|value| value.as_bytes() == expected)
-            && properties
-                .trust_anchor_groups()
-                .any(|pattern| pattern.contains(id))
-    };
-    assert!(matches(anchor, GROUP));
-    assert!(!matches(if standalone { LANDMARK } else { CA }, GROUP));
-    assert!(!matches(anchor, FOREIGN_GROUP));
-    assert_eq!(matches(anchor, EARLIER), standalone);
+    assert!(selects(properties, anchor, GROUP));
+    assert!(!selects(
+        properties,
+        if standalone { LANDMARK } else { CA },
+        GROUP
+    ));
+    assert!(!selects(properties, anchor, FOREIGN_GROUP));
+    assert_eq!(selects(properties, anchor, EARLIER), standalone);
     let mut patterns = properties.trust_anchor_groups();
     let pattern = patterns.next().unwrap();
     assert!(patterns.next().is_none() && properties.opaque_properties().next().is_none());
@@ -269,6 +274,61 @@ fn controls(record: &CollectionRecord, primary: &MtcVerification, other: &MtcVer
     assert_eq!(record.compare_mtc(primary, other), Ok(()));
 }
 
+// TAI-08 §§5.3.1 and 7.3. Only the public hint in a separate control response
+// varies. Neither control is a verified representation. The caller must decline
+// selection even with unchanged certificate DER, retaining the original primary.
+fn inconsistent_hints(pair: Pair<'_>, relative: &[u8], landmark: &[u8], standalone: &[u8]) {
+    let mut buffer = [0; 64];
+    let genuine = Base64::encode(relative, &mut buffer).unwrap();
+    assert_eq!(pair.extra.matches(genuine).count(), 1);
+    for wrong_anchor in [true, false] {
+        let mut changed = relative.to_vec();
+        if wrong_anchor {
+            // The first list element in this profile is the anchor for landmark 42.
+            let property = changed.get_mut(6..13).unwrap();
+            assert!(property == LANDMARK);
+            *property.last_mut().unwrap() = 41;
+        } else {
+            // Change the single-log group range from 8 to 9, retaining landmark 42.
+            let [.., low, high, 42, 0x80] = changed.as_mut_slice() else {
+                panic!("unexpected group layout")
+            };
+            assert_eq!((*low, *high), (8, 8));
+            *low = 9;
+            *high = 9;
+        }
+        let extra =
+            pair.extra
+                .replacen(genuine, Base64::encode(&changed, &mut [0; 64]).unwrap(), 1);
+        let control = Pair {
+            extra: &extra,
+            ..pair
+        };
+        replay(control, true, |record| {
+            let (primary, alternate) = recovered(record, control);
+            assert!(alternate.certificates().eq([landmark]));
+            let properties = alternate.properties().unwrap();
+            assert!(properties.as_bytes() == changed);
+            assert_eq!(
+                properties.trust_anchor_id().unwrap().as_bytes() == LANDMARK,
+                !wrong_anchor
+            );
+            assert_eq!(
+                properties
+                    .trust_anchor_groups()
+                    .next()
+                    .unwrap()
+                    .contains(TrustAnchorId::parse(GROUP).unwrap()),
+                wrong_anchor
+            );
+            assert!(!selects(properties, LANDMARK, GROUP));
+            assert!(primary.certificates().eq([standalone]));
+            assert!(primary.pem() == pair.primary.as_bytes());
+            assert_eq!(primary.artifact().digest, digest(pair.primary.as_bytes()));
+        });
+    }
+}
+
 #[test]
 fn paired_primary_and_landmark_survive_authenticated_restart() {
     let inputs = Inputs(PathBuf::from(std::env::var_os("CERTWRIGHT_PAIR").unwrap()));
@@ -292,6 +352,7 @@ fn paired_primary_and_landmark_survive_authenticated_restart() {
             primary: &primary,
             extra: &extra,
         };
+        inconsistent_hints(pair, &relative, &landmark, &standalone);
         let check_primary = |root: &RecoveredPrimary| {
             assert!(root.certificates().eq([standalone.as_slice()]));
             if media == EXTENDED {
@@ -305,7 +366,8 @@ fn paired_primary_and_landmark_survive_authenticated_restart() {
             check_primary(root);
             Some(first.clone())
         });
-        replay_pair(pair, |after| {
+        replay(pair, true, |after| {
+            assert_eq!(after.parent().revision(), 3);
             let (root, other) = recovered(after, pair);
             check_primary(root);
             assert!(other.certificates().eq([landmark.as_slice()]));

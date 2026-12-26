@@ -73,12 +73,19 @@ Group `32473.100.2.8.42` matches both under
 An older group must not match the landmark path. Reject the other path's anchor even with a matching
 group and reject the same group coordinates under another issuer. Reconstruct the client without
 enabling new MTC orders. Poll after the original delay. Require an authenticated 200 to attach the
-optional representation. In a separate run, authenticate a caller decision for the standalone
-primary before restart. After the optional request is refused and the grant is exhausted, select the
-original primary under the same policy. Require rejection under a changed generation. The decision
-key remains with the surviving test supervisor. The driver reports a single named test. It runs both
-representations over each transport profile and compares successful pairs with nine controls that
-vary one binding or proof role at a time.
+optional representation. Retire that client and revalidate the completed collection with a third
+client. Rebuild the graph with one byte and one attempt left. Check both original fetches, exact
+bytes, proof roles and identity agreement. No destination remains to fetch. In separate loopback
+responses, change just the advertised landmark from 42 to 41 or the group range from log 8 to 9. The
+caller declines each changed hint after decoding and recovery. The original primary remains
+unchanged. These are selection controls on unverified data.
+
+In another run, authenticate a caller decision for the standalone primary before restart. After the
+optional request is refused and the grant is exhausted, select the original primary under the same
+policy. Require rejection under a changed generation. The decision key remains with the surviving
+test supervisor. The driver reports a single named test. It runs both representations over each
+transport profile and compares successful pairs with nine controls that vary one binding or proof
+role at a time.
 
 The ACME transport's key exchange is a separate [phase 8](phase-8.md) check. For end-to-end TLS
 credential selection, use

@@ -54,6 +54,7 @@ pub(super) struct Log {
     permits: BTreeSet<AttemptId>,
     active: Option<AttemptId>,
     observed: Option<u16>,
+    tls: Option<certwright::NegotiatedTls>,
     rejection: Option<(OperationId, AttemptId)>,
     successor: Option<AttemptId>,
     pub(super) pause_allocation: bool,
@@ -68,6 +69,7 @@ pub(super) struct Log {
 
 pub(super) struct Store<'a> {
     before: &'a CollectionRecord,
+    policy: certwright::TlsPolicy,
     log: Arc<Mutex<Log>>,
     utc: Arc<AtomicU64>,
 }
@@ -272,11 +274,22 @@ impl Observer for Store<'_> {
         let mut log = self.log.lock().unwrap();
         assert_eq!(log.active, Some(observation.plan().attempt()));
         let status = observation.receipt().status();
+        let tls = observation
+            .receipt()
+            .tls()
+            .expect("authenticated loopback head");
+        if self.policy == certwright::TlsPolicy::RequireHybrid {
+            assert_eq!(tls.version(), certwright::TlsVersion::Tls13);
+            assert_eq!(tls.group(), certwright::TlsGroup::X25519MLKEM768);
+        } else {
+            assert_eq!(tls.version(), certwright::TlsVersion::Tls12);
+        }
         if observation.kind() == ObservationKind::Rejected(Rejection::BadNonce) {
             let plan = observation.plan();
             assert_eq!(plan.purpose(), Purpose::Download);
             assert_eq!(plan.origin(), AttemptOrigin::Initial);
             assert_eq!((status, log.observed), (400, Some(400)));
+            assert_eq!(log.tls, Some(tls));
             assert!(
                 log.rejection
                     .replace((plan.operation(), plan.attempt()))
@@ -285,6 +298,7 @@ impl Observer for Store<'_> {
         } else {
             assert_eq!(observation.kind(), ObservationKind::Headers);
             assert!(log.observed.replace(status).is_none());
+            assert!(log.tls.replace(tls).is_none());
         }
         ready(Ok(()))
     }
@@ -293,6 +307,7 @@ impl Observer for Store<'_> {
         let mut log = self.log.lock().unwrap();
         assert_eq!(log.active.take(), Some(settlement.attempt().id));
         let status = log.observed.take().unwrap();
+        assert_eq!(settlement.attempt().tls, log.tls.take());
         assert_eq!(settlement.attempt().status, Some(status));
         log.completed = log.completed.checked_add(1).unwrap();
         if settlement.plan().download().is_some() {
@@ -365,11 +380,16 @@ pub(super) type Host<'a> = Client<HttpsTransport<Loopback>, Store<'a>, Fixed, Ch
 
 pub(super) fn restart<'a>(p: &Peer, before: &'a CollectionRecord) -> (Host<'a>, Arc<Mutex<Log>>) {
     let log = Arc::new(Mutex::new(Log {
-        next: 195,
+        next: if before.alternates().is_empty() {
+            195
+        } else {
+            210
+        },
         ..Log::default()
     }));
     let store = Store {
         before,
+        policy: p.routes.tls_policy(),
         log: Arc::clone(&log),
         utc: Arc::clone(&p.utc),
     };

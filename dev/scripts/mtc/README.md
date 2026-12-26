@@ -49,6 +49,13 @@ without building the client. Each command has a 15-minute timeout. The driver ca
 at 32 MiB and other command output at 64 KiB. It closes the private process group on exit. Run only
 trusted tools that keep their children in that group.
 
+The first restart uses a stored primary and a pending poll. Once the second path arrives, a third
+client revalidates the completed pair against new account and order observations. It has unused
+credit, but the reconstructed graph has no unfetched destination. The replay compares both stored
+bodies, their original fetch identities and the caller's verification reports. Separate test
+responses change only the landmark hint or only the advertised group. In those cases the caller
+declines the additional path and the primary bytes stay unchanged.
+
 The same approved inputs drive the
 [retry fixture](../../certwright/tests/orders/mtc/restart/retry.rs) for each primary representation.
 A definitive rejection on the due poll exhausts the original attempt grant. The test checks that no

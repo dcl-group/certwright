@@ -20,6 +20,9 @@ use crate::{Peer, head, peer::NONCE, records::version};
 
 use super::at;
 
+#[path = "state/completed.rs"]
+mod completed;
+
 // Each sealed item has a separate ephemeral verification key held by the test supervisor.
 // Use an independently changed packet to exercise rejection before parsing (RFC 2104 §2).
 struct Sealed {
@@ -347,10 +350,22 @@ impl Saved {
         user: &certwright::AccountSnapshot,
         order: &OrderSnapshot,
     ) -> (CertificateRecord, PathRecord) {
+        self.refresh_at(p, user, order, 2)
+    }
+
+    fn refresh_at(
+        &self,
+        p: &Peer,
+        user: &certwright::AccountSnapshot,
+        order: &OrderSnapshot,
+        revision: u64,
+    ) -> (CertificateRecord, PathRecord) {
         let (routes, limits) = (&p.routes, p.client.limits());
-        let account = user.mtc_record(version(90, 2), routes, limits).unwrap();
+        let account = user
+            .mtc_record(version(90, revision), routes, limits)
+            .unwrap();
         let fresh = OrderRecord::from_observation(
-            version(91, 2),
+            version(91, revision),
             &account,
             order.observation(),
             routes,
@@ -358,7 +373,7 @@ impl Saved {
         )
         .unwrap();
         let parent = CertificateRecord::from_reference(
-            version(95, 2),
+            version(95, revision),
             &fresh,
             order.certificate().unwrap(),
             self.budget.issuance(),
@@ -366,8 +381,14 @@ impl Saved {
             limits,
         )
         .unwrap();
-        let edge =
-            PathRecord::new(version(96, 2), &parent, fields(&self.path), routes, limits).unwrap();
+        let edge = PathRecord::new(
+            version(96, revision),
+            &parent,
+            fields(&self.path),
+            routes,
+            limits,
+        )
+        .unwrap();
         (parent, edge)
     }
 }
@@ -375,6 +396,7 @@ impl Saved {
 pub(super) struct Completion<'a> {
     pub(super) result: &'a Observed<MtcPath>,
     pub(super) debits: &'a [CollectionDebit],
+    pub(super) restart: bool,
 }
 
 #[derive(Default)]
@@ -474,7 +496,21 @@ impl Saved {
             .iter()
             .map(|row| Exchange::capture(&done.result.evidence, row))
             .collect::<Vec<_>>();
-        self.project_poll(p, parent, path, &exchanges, done.debits, Some(candidate))
+        self.with_snapshot(
+            parent,
+            path,
+            &exchanges,
+            done.debits,
+            Some(candidate),
+            |revision, snapshot| {
+                let record = self.round_trip(p, parent, revision, snapshot);
+                if done.restart {
+                    self.reopen_pair(p, &record, snapshot)
+                } else {
+                    record
+                }
+            },
+        )
     }
 
     // Another writer reserved the remaining bytes for the same pending destination.
@@ -521,6 +557,25 @@ impl Saved {
         exchanges: &[Exchange],
         debits: &[CollectionDebit],
         candidate: Option<&Alternate>,
+    ) -> CollectionRecord {
+        self.with_snapshot(
+            parent,
+            path,
+            exchanges,
+            debits,
+            candidate,
+            |revision, snapshot| self.round_trip(p, parent, revision, snapshot),
+        )
+    }
+
+    fn with_snapshot(
+        &self,
+        parent: &CertificateRecord,
+        path: &PathRecord,
+        exchanges: &[Exchange],
+        debits: &[CollectionDebit],
+        candidate: Option<&Alternate>,
+        consume: impl FnOnce(u64, &MtcSnapshot<'_>) -> CollectionRecord,
     ) -> CollectionRecord {
         let edges = [self.path.version()];
         let primary = self.publication(&edges);
@@ -620,7 +675,7 @@ impl Saved {
             visits: &visits,
             pending: &pending,
         };
-        self.round_trip(p, parent, revision, &snapshot)
+        consume(revision, &snapshot)
     }
 
     fn round_trip(

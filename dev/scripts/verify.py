@@ -838,6 +838,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "graph::stores::two_stores_recover_on_both_sides_of_the_shared_path_commit: test",
             "mtc::one_optional_timer_spends_exact_bytes_and_no_additional_path_slot: test",
             "mtc::restart::fresh_client_recovers_the_original_timer_and_polls_once_on_the_same_slot: test",
+            "mtc::restart::a_fresh_client_recovers_both_completed_artifacts_without_refetching: test",
             "mtc::restart::retry::one_due_poll_retries_only_after_acknowledged_rejection_and_settlement: test",
             "mtc::races::a_new_ordinary_constraint_withdraws_an_in_flight_signature_before_debit: test",
             "mtc::races::an_edge_rejected_only_after_settlement_does_not_claim_a_completed_target: test",
