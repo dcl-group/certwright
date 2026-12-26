@@ -837,6 +837,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "tls::probe::local_checks_and_every_resolved_address_still_govern_the_probe: test",
             "tls::probe::cancellation_during_the_handshake_settles_without_http: test",
             "tls::probe::journal::admission_debit_and_settlement_remain_distinct_without_http: test",
+            "tls::probe::journal::a_waiter_can_cancel_probe_delivery_during_slot_release: test",
             "tls::probe::journal::probes_neither_publish_a_directory_nor_bypass_an_existing_hold: test",
             "dropping_a_tls_probe_releases_the_lookup_but_keeps_the_unsettled_debit: test",
             "suspension::origin::a_late_tls_refusal_preserves_the_other_providers_hold: test",

@@ -288,8 +288,10 @@ Cancellation stops further network work. Drop the stream before settlement.
 At connector handoff record `Stage::TlsProbe`. Keep `HttpWrite::NotStarted` and
 `Certainty::NotApplicable` throughout. Preserve the authenticated TLS pair in the attempt even if
 ALPN, shutdown, cancellation or settlement prevents delivery. Success requires acknowledged
-settlement and a live operation. The result describes one connection only. A later ACME call
-requires its own authorization, resolution and handshake.
+settlement and a live operation. For each single unsigned operation, recheck the operation after
+returning the slot, since waking a queued task can cancel delivery or advance the clock. The result
+describes one connection only. A later ACME call requires its own authorization, resolution and
+handshake.
 
 ### Targets and links
 

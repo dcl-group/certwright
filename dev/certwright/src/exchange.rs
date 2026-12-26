@@ -204,7 +204,7 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
     let (exchange, evidence) = single(client, op, &spec, conditions, effect).await?;
     let mut attempt = Attempt::new(&exchange.plan, effect);
     let result = exchange.run(&mut attempt, spec.payload, decode).await;
-    finish(op, evidence, attempt, result)
+    exchange.finish(evidence, attempt, result)
 }
 
 // An unsigned operation has exactly one attempt. A TLS check uses the same
@@ -232,21 +232,27 @@ async fn single<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
     Ok((exchange, evidence))
 }
 
-fn finish<R>(
-    op: &OperationContext<'_>,
-    mut evidence: Evidence,
-    attempt: Attempt,
-    result: Result<R, FailureKind>,
-) -> Outcome<R> {
-    evidence.attempts.push(attempt.summary);
-    evidence.sample_stop(op);
-    match result {
-        Ok(value) => Ok(Observed { value, evidence }),
-        Err(kind) => Err(evidence.failure(kind)),
-    }
-}
-
 impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O, C, K> {
+    fn finish<R>(
+        &self,
+        mut evidence: Evidence,
+        attempt: Attempt,
+        result: Result<R, FailureKind>,
+    ) -> Outcome<R> {
+        evidence.attempts.push(attempt.summary);
+        // Returning the slot can synchronously wake a waiter after settlement.
+        // Recheck delivery after that callback, preserving any earlier failure.
+        let result = result.and_then(|value| self.check().map(|()| value));
+        evidence.sample_stop(self.op);
+        match result {
+            Ok(_) if evidence.cancellation_requested => {
+                Err(evidence.failure(FailureKind::Cancelled))
+            }
+            Ok(value) => Ok(Observed { value, evidence }),
+            Err(kind) => Err(evidence.failure(kind)),
+        }
+    }
+
     // Keep parent and auxiliary requests bound to the same selection and withdrawal handles.
     fn directory_guard(
         client: &Client<T, O, C, K>,

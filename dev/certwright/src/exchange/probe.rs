@@ -8,7 +8,7 @@ use crate::{
     transport::{self, RequestSpec},
 };
 
-use super::{Attempt, Conditions, Exchange, finish, single};
+use super::{Attempt, Conditions, Exchange, single};
 
 impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     /// Checks one authorized ACME route with the configured HTTPS connector.
@@ -84,7 +84,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
         .await?;
         let mut attempt = Attempt::new(&exchange.plan, Certainty::NotApplicable);
         let result = exchange.probe(&mut attempt).await;
-        finish(op, evidence, attempt, result)
+        exchange.finish(evidence, attempt, result)
     }
 }
 

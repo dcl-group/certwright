@@ -1,6 +1,11 @@
 //! A TLS-only dispatch uses the ordinary journal even when no HTTP resource is read.
 
-use std::{sync::Mutex, time::Duration};
+use std::{
+    future::poll_fn,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Wake, Waker},
+    time::Duration,
+};
 
 use certwright::{
     AdapterError, AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest,
@@ -9,7 +14,7 @@ use certwright::{
     OperationId, ProductVersion, Purpose, Settlement, Stage, TokioClock, TransportIdentity,
     UnsentProof, VolatileObserver,
 };
-use certwright_mock::MockServer;
+use certwright_mock::{Barrier, MockServer};
 use tokio::runtime::Builder;
 
 use super::{HYBRID, connector};
@@ -240,4 +245,76 @@ fn probes_neither_publish_a_directory_nor_bypass_an_existing_hold() {
     let journal = peer.shutdown().unwrap();
     assert_eq!((journal.connections, journal.requests), (3, 2));
     assert_eq!(journal.events[1].request_bytes, 0);
+}
+
+// The waiting operation can stop its predecessor synchronously when the
+// predecessor returns its slot, after the settlement callback has completed.
+struct CancelOnWake(Arc<cancellation::Signal>);
+
+impl Wake for CancelOnWake {
+    fn wake(self: Arc<Self>) {
+        self.0.stop();
+    }
+}
+
+#[test]
+fn a_waiter_can_cancel_probe_delivery_during_slot_release() {
+    let peer = MockServer::start().unwrap();
+    let at = Barrier::BeforeHandshake;
+    let id = peer
+        .enqueue(script(&peer, b"", b"").pause_at(at).unwrap())
+        .unwrap();
+    let route = routes(&peer.origin(), &limits());
+    let pinned = Pinned::new(vec![LOOPBACK]);
+    let client = cancellation::client(connector(&peer, &route, false, &pinned), route);
+    let signal = Arc::new(cancellation::Signal::default());
+    let active = OperationContext {
+        scope: client.scope(),
+        operation: OperationId::new([1; 16]).unwrap(),
+        correlation: &CorrelationToken::new("probe").unwrap(),
+        deadline: client.deadline_after(TIMEOUT).unwrap(),
+        cancellation: &*signal,
+        attempt_limit: 1,
+        commit_timeout: Duration::from_secs(1),
+    };
+    let waiting = OperationContext {
+        operation: OperationId::new([2; 16]).unwrap(),
+        cancellation: &NeverCancel,
+        deadline: active.deadline.clone(),
+        ..active
+    };
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let failure = rt.block_on(async {
+        let directory = client.scope().directory();
+        let mut probe = Box::pin(client.probe_tls(&active, Purpose::Directory, directory.target()));
+        poll_fn(|cx| {
+            assert!(probe.as_mut().poll(cx).is_pending());
+            if pinned.calls.load(SeqCst) == 1 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        peer.wait_paused(id, at, TIMEOUT).unwrap();
+        let waker = Waker::from(Arc::new(CancelOnWake(Arc::clone(&signal))));
+        let mut waiter = Box::pin(client.directory(&waiting, directory));
+        assert!(
+            waiter
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert!(!active.cancellation.is_cancelled());
+        peer.release(id, at).unwrap();
+        probe.await.unwrap_err()
+    });
+    assert_eq!(failure.kind, FailureKind::Cancelled);
+    assert!(failure.evidence.cancellation_requested);
+    let row = failure.evidence.decisive_attempt().unwrap();
+    assert!(row.settled && row.handed_off() && row.dispatched());
+    assert_eq!(row.http_write(), HttpWrite::NotStarted);
+    assert_eq!(row.tls, Some(HYBRID));
+    assert_eq!(peer.wait_done(id, TIMEOUT).unwrap().request_bytes, 0);
+    assert_eq!(peer.shutdown().unwrap().connections, 1);
 }
