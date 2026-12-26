@@ -48,7 +48,7 @@ fn tls_shutdown_failure_and_slot_expiry_preserve_the_settled_selection() {
         ));
         assert!(poll(call.as_mut()).is_pending());
         assert_eq!(f.control.count(Before(Settle)), 1);
-        let mut waiter = pin!(f.client.slots.acquire());
+        let mut waiter = Box::pin(f.client.slots.acquire());
         if !shutdown_error {
             let waker = Waker::from(Arc::new(Advance(Arc::clone(&f.control))));
             assert!(
@@ -82,6 +82,8 @@ fn tls_shutdown_failure_and_slot_expiry_preserve_the_settled_selection() {
         assert_eq!(f.control.count(Event::TlsShutdown), 1);
         assert_eq!(f.control.count(Event::Write), 0);
         assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+        drop(waiter);
+        f.idle();
     }
 }
 

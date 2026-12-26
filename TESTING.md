@@ -204,9 +204,11 @@ peer's selection with the exact attempt. Require one connection, zero HTTP bytes
 TLS refusal. Check the original connection budget during resolution and allow a refused TCP
 candidate to advance within that lookup. Check both policies, a separate renewal origin, an
 unauthorized purpose, mixed addresses, a foreign root, missing ALPN and a selected custom wrapper.
-At the [observer boundary](dev/certwright/tests/https/probe_journal.rs) verify the method, one
-debit, zero grant, no header transaction, a stop after debit, lost settlement and a real hold. Force
-a queued waiter to cancel delivery when the first probe releases its slot. Require an authenticated
+Check SNI on authenticated DNS connections, including an ALPN refusal. With IPv4 and IPv6 literals,
+require no resolver calls and no SNI. At the
+[observer boundary](dev/certwright/tests/https/probe_journal.rs) verify the method, one debit, zero
+grant, no header transaction, a stop after debit, lost settlement and a real hold. Force a queued
+waiter to cancel delivery when the first probe releases its slot. Require an authenticated
 [TLS close](dev/mock/tests/transport.rs) before any request byte on success. Drop a
 [pending lookup](dev/certwright/tests/https/connection.rs) and confirm that the next operation
 cannot spend another credit on an unreconciled volatile journal.
@@ -214,9 +216,10 @@ cannot spend another credit on an unreconciled volatile journal.
 Use the [exchange clock](dev/certwright/src/exchange/tests/cuts.rs) to expire the operation as the
 slot is returned and inject a close failure after recording the TLS selection. Retain the negotiated
 pair and debit in both cases. For an [ARI GET](dev/certwright/tests/orders/renewal.rs), have a
-queued waiter withdraw the predecessor or advance UTC to its expiry. Require the validated and
-settled evidence without delivering the window. Reject both empty and nonempty queries on a renewal
-base before a connection check.
+queued waiter withdraw the predecessor or advance UTC to its expiry. Repeat both changes from a
+signal that reports no cancellation. At handoff, require a settled debit without a request. At
+delivery, require the validated and settled evidence without returning the window. Reject both empty
+and nonempty queries on a renewal base before a connection check.
 
 Run `cargo test -p certwright --features https --locked --test https --test recovery` from
 [dev](dev/Cargo.toml). The HTTPS suite uses an injected resolver, new roots, IPv4 loopback and an
