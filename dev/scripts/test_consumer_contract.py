@@ -1675,9 +1675,9 @@ def main():
     examples = [case for group in groups for case in group]
     sources = {"".join(case.source.split()) for case in examples}
     counts = tuple(map(len, groups))
-    if counts != (102, 75, 148, 28, 71, 35, 49, 23, 51) or len(sources) != len(examples):
+    if counts != (103, 75, 148, 28, 71, 35, 49, 23, 51) or len(sources) != len(examples):
         raise SystemExit(
-            "Expected 102 core, 75 account, 148 issuance, 28 record, 71 checkpoint, "
+            "Expected 103 core, 75 account, 148 issuance, 28 record, 71 checkpoint, "
             "35 renewal, 49 revocation, 23 alternate and 51 path recovery cases, all distinct"
         )
     with tempfile.TemporaryDirectory(prefix="certwright-contract-") as work:

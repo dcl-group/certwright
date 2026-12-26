@@ -146,7 +146,7 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
 client and compiles a positive Rust 2024 consumer, including 28 checks for `Send` futures. It then
-compiles 582 distinct invalid examples in isolation. There are 102 core cases, 75 account cases, 148
+compiles 583 distinct invalid examples in isolation. There are 103 core cases, 75 account cases, 148
 issuance cases, 28 resource record cases, 71 checkpoint cases, 35 renewal cases, 49 revocation
 cases, 23 alternate cases and 51 path recovery cases. Of these, 102 import the locked Serde metadata
 to exclude implicit serialization and deserialization of sensitive records, encoded bytes and active
