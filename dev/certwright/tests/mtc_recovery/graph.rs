@@ -633,6 +633,8 @@ fn later_ordinary_source_keeps_the_timer_but_a_new_202_must_fail_and_retire_it()
 
 #[path = "reject.rs"]
 mod reject;
+#[path = "stores.rs"]
+mod stores;
 
 #[test]
 fn completed_repoll_replaces_the_pending_row_and_reuses_the_existing_slot() {
