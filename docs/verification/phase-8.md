@@ -1,21 +1,25 @@
 # Optional MTC and HTTPS policy checks
 
 The December 26, 2026 local functional checks cover source revision
-`00dda520b195d3813922a635283c8db03ce86aba`, tree `50ab7bd416f68218baeb9f99923a77157902d5d0`. The
-SHA-256 of the sorted list of 576 tracked file digests is
-`3e591ec032cd5c3bd964e4c558450e49e6a65f75035bb941ec58093f674ae028`. This was a development snapshot
+`f0bcbc043fe3f575a80c96515e85f4a3ab128a13`, tree `640e5d3f24481a484acb0754d7b8a7f600355c33`. The
+SHA-256 of the sorted list of 577 tracked file digests is
+`e55fd2cc5ca56a9c37f5e3c40f25c3400eeec6de7725f1478f66132e28983052`. This was a development snapshot
 before the package version change. The published 0.1.0 archives do not include these additions.
 
 ## Local checks
 
-On macOS arm64, Rust 1.99.0 ran 1,222 workspace cases including doctests with all features. Rust
-1.101.0 checked all targets with strict Clippy for the workspace and the HTTPS client without MTC.
-Reproduce in a clean checkout from the repository root.
+On macOS arm64, Rust 1.99.0 and 1.101.0 passed the same 1,225 workspace cases including doctests
+with all features. The 20 dependency and package guard tests passed on each compiler. Rust 1.101.0
+checked all targets with strict Clippy for the workspace and the HTTPS client without MTC. Reproduce
+in a clean checkout from the repository root.
 
 ```sh
 git ls-files -z | LC_ALL=C sort -z | xargs -0 shasum -a 256 | shasum -a 256
 cd dev
-cargo +1.99.0 test --locked --workspace --all-features
+for toolchain in 1.99.0 1.101.0; do
+  cargo +"$toolchain" test --locked --workspace --all-features
+  RUSTUP_TOOLCHAIN="$toolchain" python3 -B scripts/test_verify.py
+done
 cargo +1.101.0 clippy --locked --workspace --all-features --all-targets -- -D warnings
 cargo +1.101.0 clippy --locked -p certwright --no-default-features --features https --all-targets -- -D warnings
 ```
@@ -57,6 +61,20 @@ refusal, full and exhausted credit and lost settlement acknowledgments. A comple
 without a profile change. [Worker tests](../../dev/certwright/tests/mtc_recovery/stores.rs)
 interrupt two synthetic store layouts around the shared destination commit. The tests rely on the
 application for authenticated chronology and fencing.
+
+A separate rebind test stops an operation during allocation. A rejected snapshot preserves the live
+path. A successful rebind with all remaining bytes reserved returns no paths and retires the old
+approval before admission. [Interruption tests](../../dev/certwright/tests/orders/mtc/visits.rs)
+check cancellation and deadline expiry after a 202 head through two aliases. An
+[independent destination](../../dev/certwright/tests/orders/alternates/ledger.rs) can still spend
+the exact remaining grant after a failed ordinary visit.
+
+The paired consumer ran all 535 selected cases against the two extracted development archives on the
+minimum compiler. With optimizations enabled, both compilers ran the 219 order tests at 1, 4 and 12
+test threads. Each new empty-rebind, alias and expiry case also passed in 16 separate processes per
+compiler. An initial cache reuse returned the old 216-case suite on Rust 1.101.0. Test name
+comparison detected the omission. Both compilers rebuilt the library and test executable before the
+reported runs.
 
 ## Scope
 
