@@ -6,7 +6,7 @@ use std::time::Duration;
 use certwright::{
     AttemptSummary, Certainty, ContentCoding, Dispatched, IndexStatus, MediaType, Method,
     NonceStatus, Purpose, Receipt, ReceiptMetadata, ReleaseKind, RetrySource, RetryStatus, Scope,
-    Stage, Target,
+    Stage, Target, TlsGroup, TlsPolicy, TlsVersion,
 };
 
 pub(super) struct Handoff {
@@ -18,6 +18,12 @@ pub(super) struct Handoff {
 
 impl Handoff {
     pub(super) fn new(request: &Dispatched<'_>) -> Self {
+        let expected = match request.target().port() {
+            14001 => TlsPolicy::PreferHybrid,
+            14000 | 14002 => TlsPolicy::RequireHybrid,
+            _ => panic!("unexpected local fixture"),
+        };
+        assert_eq!(request.routing().tls_policy(), expected);
         Self {
             method: request.method(),
             purpose: request.purpose(),
@@ -37,6 +43,14 @@ impl Handoff {
             panic!("missing accepted response head")
         };
         assert!(head.scope() == scope && head.target() == &self.target);
+        let negotiated = row.tls.expect("completed HTTPS exchange");
+        assert_eq!(head.tls(), Some(negotiated));
+        if self.target.port() != 14001 {
+            // RFC 8446 §4.2 and RFC 10024 §7.1. Check the actual selection on
+            // every request, including nonce children and the unsigned ARI GET.
+            assert_eq!(negotiated.version(), TlsVersion::Tls13);
+            assert_eq!(negotiated.group(), TlsGroup::X25519MLKEM768);
+        }
         // RFC 8555 §§7.2–7.6 and RFC 9773 §4.1.
         let (status, effect) = match self.purpose {
             Purpose::NewAccount | Purpose::NewOrder => (201, Certainty::Confirmed),

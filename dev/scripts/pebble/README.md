@@ -55,6 +55,11 @@ root from the separate
 [management listener](https://github.com/letsencrypt/pebble/blob/v2.10.3/README.md#management-interface).
 The normal system trust store is unchanged.
 
+- The [connector wrapper](wire.rs) forwards the chosen TLS policy. The ordinary, combined, failure,
+  reuse and renewal cases require TLS 1.3 with X25519MLKEM768. The short-lived EAB case uses the
+  compatible default. Check the actual version and group in every
+  [receipt and attempt](receipts.rs), including nonce acquisition and the unsigned ARI request. An
+  incompatible handshake ends the test without changing policy.
 - [Ordinary and combined](main.rs) orders use the default profile. A wildcard-only order requires
   EAB and selects the short-lived profile. The final pair shares a valid authorization and uses
   distinct leaf keys under the same account. The [local settings](../../../docs/vectors/pebble.json)

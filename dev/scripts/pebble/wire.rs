@@ -456,6 +456,9 @@ impl Transport for Peer {
     fn supports(&self, policy: &RoutingPolicy) -> bool {
         self.connector.supports(policy)
     }
+    fn tls_policy(&self) -> certwright::TlsPolicy {
+        self.connector.tls_policy()
+    }
     fn framing_policy(&self) -> FramingPolicy {
         self.connector.framing_policy()
     }

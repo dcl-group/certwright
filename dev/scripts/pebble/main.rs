@@ -24,7 +24,7 @@ use certwright::{
     OperationContext, OperationId, OrderInput, OrderSnapshot, OrderStatus, Outcome, PendingAccount,
     Primary, ProductVersion, ProviderId, Purpose, RecordId, Registration, RegistryId,
     ResolvedAddresses, Resolver, RoutingPolicy, Scope, Signer, Stage, Target, TermsConsent,
-    TokioClock, TransportIdentity, VolatileObserver,
+    TlsPolicy, TokioClock, TransportIdentity, VolatileObserver,
 };
 use tokio::runtime::Builder;
 
@@ -79,6 +79,11 @@ impl Context {
         let url = DirectoryUrl::new(&format!("https://localhost:{port}/dir"), &limits).unwrap();
         let scope = Scope::new(ProviderId::new([id; 16]).unwrap(), 1, url.clone());
         let mut routes = RoutingPolicy::new(scope.clone());
+        // Keep the short-lived EAB case on the default. Exercise required
+        // hybrid transport on the issuance, diagnosis and renewal fixtures.
+        if matches!(port, 14000 | 14002) {
+            routes = routes.with_tls_policy(TlsPolicy::RequireHybrid);
+        }
         for purpose in [
             Purpose::Directory,
             Purpose::NewNonce,
