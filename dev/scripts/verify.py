@@ -809,6 +809,11 @@ def verify_pair(output, roots, package, cargo, locked):
         names,
         (
             "creation_needs_an_explicit_role_commit_before_a_bound_read: test",
+            "either::a_scope_only_adapter_cannot_opt_in_to_required_hybrid_by_accident: test",
+            "creation::profile_refusal_requires_the_profiled_request_and_a_matching_problem: test",
+            "finalize::invalid_profile_settles_the_pin_but_never_supplies_a_fallback: test",
+            "mtc::restart::invalid_profile_stops_mtc_creation_and_finalization_without_downgrade: test",
+            "alternates::ledger::cancelling_an_alternate_after_headers_closes_only_that_destination: test",
             "tls::preference_allows_compatible_peers_and_reports_the_actual_selection: test",
             "tls::only_the_exact_configuration_names_select_a_policy: test",
             "tls::required_hybrid_stops_incompatible_peers_before_http_without_reconnecting: test",

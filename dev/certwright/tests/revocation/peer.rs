@@ -283,7 +283,7 @@ impl Peer {
             Err(error) => &error.evidence,
         };
         masked(&result);
-        connection::check_client(evidence, &self.routes);
+        connection::check_client(evidence, &self.routes, &self.server);
         masked(evidence);
         assert!(evidence.provisional_account.is_none());
         self.log.lock().unwrap().compare(evidence);

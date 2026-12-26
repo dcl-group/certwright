@@ -311,7 +311,7 @@ impl Peer {
             }
         };
         masked(&result);
-        connection::check_client(evidence, &self.routes);
+        connection::check_client(evidence, &self.routes, &self.server);
         masked(evidence);
         assert_eq!(evidence.operation.as_bytes(), &[self.sequence.get(); 16]);
         assert_eq!(evidence.correlation, self.tag);

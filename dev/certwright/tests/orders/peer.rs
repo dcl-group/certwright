@@ -618,7 +618,7 @@ impl Peer {
                 &failure.evidence
             }
         };
-        connection::check_client(evidence, &self.routes);
+        connection::check_client(evidence, &self.routes, &self.server);
         masked(evidence);
         assert!(self.operations.borrow_mut().insert(evidence.operation));
         assert_eq!(evidence.operation.as_bytes(), &[self.sequence.get(); 16]);

@@ -21,13 +21,29 @@ pub(super) fn check_peer(event: &Event, version: PeerVersion) {
     }
 }
 
-pub(super) fn check_client(evidence: &Evidence, routes: &RoutingPolicy) {
+pub(super) fn check_client(
+    evidence: &Evidence,
+    routes: &RoutingPolicy,
+    peer: &certwright_mock::MockServer,
+) {
+    // A series pins one protocol and server configuration. Compare its independently
+    // observed group even on the compatible TLS 1.2 branch.
+    let journal = peer.journal();
+    let group = journal.events.iter().find_map(|event| event.group);
+    assert!(
+        journal
+            .events
+            .iter()
+            .filter_map(|event| event.group)
+            .all(|actual| Some(actual) == group)
+    );
     for row in &evidence.attempts {
         if let Some(head) = &row.metadata {
             assert!(head.tls().is_some());
             assert_eq!(row.tls, head.tls());
         }
         if let Some(tls) = row.tls {
+            assert_eq!(Some(tls.group().iana_id()), group.map(PeerGroup::iana_id));
             if routes.tls_policy() == TlsPolicy::RequireHybrid {
                 assert_eq!(
                     tls,
