@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import select
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -24,6 +25,9 @@ SUCCESS = (
     "150 filtered out; finished in 0.55s\n\n"
 ).encode()
 PARENT = "dev/certwright/tests/orders/mtc/restart.rs"
+# The documented python3 launcher may set up a private dynamic loader for
+# a relocatable interpreter. Its underlying binary may not run on its own.
+PYTHON = shutil.which("python3") or sys.executable
 
 # Both processes hold a private FIFO open. Its reader observes EOF only after
 # both have exited, without depending on when the system reaps an orphan.
@@ -191,7 +195,7 @@ class PairReplay(unittest.TestCase):
         limit = run.LIMIT * 2
         code = f"import sys; sys.stdout.buffer.write(b'x' * {limit})"
         with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as start:
-            data = run.command([sys.executable, "-I", "-B", "-c", code], self.root, {}, limit)
+            data = run.command([PYTHON, "-I", "-B", "-c", code], self.root, {}, limit)
         self.assertTrue(data == b"x" * limit)
         self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertEqual(start.call_args.kwargs["stdout"], subprocess.PIPE)
@@ -216,7 +220,7 @@ class PairReplay(unittest.TestCase):
                 self.assertEqual(directory.parent, work)
                 directory.mkdir(exist_ok=True)
                 (directory / "partial").write_bytes(b"private-marker")
-            helper = [sys.executable, "-I", "-B", "-S", "-c", CHILD, mode, str(watch)]
+            helper = [PYTHON, "-I", "-B", "-S", "-c", CHILD, mode, str(watch)]
             # Check the reason separately from the intentionally generic CLI result.
             try:
                 data = command(helper, cwd, env, limit, timeout=2)
