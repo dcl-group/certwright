@@ -164,14 +164,14 @@ impl PathRef {
         routing
             .authorize(Purpose::Download, self.source.metadata.target(), limits)
             .map_err(|_| FailureKind::PolicyDenied)?;
-        self.collection.lock()?.check_edge(self)
+        self.collection.lock()?.check_visit(self)
     }
 
     // Only the operation owns a strong reference. A dropped future cannot be
     // kept active by clones of its plan. The journal fences any unresolved debit.
     pub(super) fn begin(&self, request: &Download) -> Result<Arc<()>, FailureKind> {
         let mut graph = self.collection.lock()?;
-        graph.check_edge(self)?;
+        graph.check_visit(self)?;
         if request.target() != self.url() {
             return Err(FailureKind::BindingMismatch);
         }
@@ -348,11 +348,32 @@ impl Graph {
     }
 
     // RFC 8555 §7.4.2 binds an ordinary edge to the advertising leaf. MTC draft 09 §9.1
-    // can introduce a distinct leaf through an optional edge. Check every incoming edge.
+    // can introduce a distinct leaf through an optional edge. Even before a fetch, two
+    // different ordinary requirements rule out every possible response at this target.
+    fn required_leaf<'a>(&'a self, url: &'a Target) -> Result<Option<&'a [u8]>, FailureKind> {
+        let mut leaves = self.incoming(url).filter_map(|(source, link)| {
+            link.relations()
+                .contains(&Relation::Alternate)
+                .then_some(source.leaf.as_slice())
+        });
+        let first = leaves.next();
+        if leaves.any(|leaf| Some(leaf) != first) {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Ok(first)
+    }
+
+    fn check_visit(&self, path: &PathRef) -> Result<(), FailureKind> {
+        self.check_edge(path)?;
+        self.required_leaf(path.url())?;
+        Ok(())
+    }
+
     fn check_leaf(&self, url: &Target, leaf: &[u8]) -> Result<(), FailureKind> {
-        if self.incoming(url).any(|(source, link)| {
-            link.relations().contains(&Relation::Alternate) && source.leaf != leaf
-        }) {
+        if self
+            .required_leaf(url)?
+            .is_some_and(|required| required != leaf)
+        {
             return Err(FailureKind::BindingMismatch);
         }
         Ok(())

@@ -136,6 +136,41 @@ fn an_ordinary_edge_from_an_optional_source_uses_that_sources_leaf() {
 }
 
 #[test]
+fn contradictory_ordinary_sources_cannot_authorize_even_the_first_fetch() {
+    mtc(Formats::MtcFlexible, 8, |p, account, capability| {
+        let original = body();
+        let budget = grant(p, 3, 8192, 3);
+        let links = format!("{OPTIONAL}, <{SIDE}>; rel=alternate");
+        let main = primary(p, account, &capability, &budget, &original, &links);
+        let [later, first] = main.paths() else {
+            panic!("two paths")
+        };
+        queue(
+            p,
+            LATER,
+            "BQ",
+            FLEXIBLE,
+            &Reply::json(200, &body())
+                .media(ORDINARY)
+                .field("Link", "</side>; rel=\"alternate acme-optional-alternate\"")
+                .nonce("Bg"),
+        );
+        let MtcPath::Complete(branch) = get(p, account, later, None).unwrap().value else {
+            panic!("second source")
+        };
+        assert!(main.leaf_der() != branch.leaf_der());
+        for path in [first, &branch.paths()[0]] {
+            assert_eq!(path.incoming_sources().unwrap().len(), 2);
+            assert!(path.fetched_by().unwrap().is_none());
+            let failure = get(p, account, path, None).unwrap_err();
+            assert_eq!(failure.kind, FailureKind::BindingMismatch);
+            assert!(failure.evidence.attempts.is_empty());
+        }
+        assert!(main.pem() == original.as_bytes());
+    });
+}
+
+#[test]
 fn merged_relations_never_allow_a_202_or_a_different_leaf() {
     for status in [200, 202] {
         mtc(Formats::MtcFlexible, 8, |p, account, capability| {

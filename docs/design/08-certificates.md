@@ -89,7 +89,9 @@ Preserve every applicable relation constraint. An ordinary edge cannot be downgr
 advertising it as optional. For a target with both relations require the same leaf, consumer
 identity verification and ordinary status rules. Recheck a prior result against new constraints
 before using it via a new edge. A pending optional result cannot satisfy an ordinary edge. Reject
-ambiguous or unauthorized references before dispatch.
+ambiguous or unauthorized references before dispatch. If two ordinary sources require different leaf
+DER at the same unfetched destination, retain both source observations but decline the visit through
+every incoming edge. Apply this check to the rebuilt graph on restart as well.
 
 Serialize relation changes and visits by collection and exact target. Allow one in-flight fetch per
 target. If a new ordinary edge reaches an optional target that already returned 202, keep the same
