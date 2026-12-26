@@ -329,10 +329,45 @@ fn canceling_a_pending_handshake_preserves_the_debit() {
     assert_eq!((journal.connections, journal.requests), (1, 0));
 }
 
+// Arm at the server's pre-handshake barrier. Ignore the wrapper's clock check
+// after every waker registration. Let the connector's post-TLS check pass and
+// cancel at the first driver turn, before the driver polls its socket.
+#[derive(Default)]
+struct HandshakeSignal {
+    inner: Signal,
+    armed: AtomicBool,
+    wrapper: AtomicBool,
+    connected: AtomicBool,
+}
+
+impl CancelSignal for HandshakeSignal {
+    fn is_cancelled(&self) -> bool {
+        if self.armed.load(SeqCst)
+            && !self.wrapper.swap(false, SeqCst)
+            && self.connected.swap(true, SeqCst)
+        {
+            self.inner.stop();
+        }
+        self.inner.is_cancelled()
+    }
+
+    fn poll_cancelled(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.wrapper.store(true, SeqCst);
+        self.inner.poll_cancelled(cx)
+    }
+}
+
 #[test]
 fn only_a_settled_pre_http_stop_allows_a_fresh_directory_read() {
+    #[derive(PartialEq, Eq)]
+    enum Cut {
+        Signal,
+        HardDrop,
+        Driver,
+    }
+
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    for stop in [Stop::Signal, Stop::HardDrop] {
+    for stop in [Cut::Signal, Cut::HardDrop, Cut::Driver] {
         let peer = Arc::new(MockServer::start().unwrap());
         let at = Barrier::BeforeHandshake;
         let id = peer
@@ -343,7 +378,7 @@ fn only_a_settled_pre_http_stop_allows_a_fresh_directory_read() {
         let connector =
             HttpsTransport::new(policy.clone(), resolver.clone(), &[peer.root_der()]).unwrap();
         let client = client(connector, policy);
-        let signal = Signal::default();
+        let signal = HandshakeSignal::default();
         let directory = client.scope().directory();
         let op = OperationContext {
             scope: client.scope(),
@@ -365,21 +400,36 @@ fn only_a_settled_pre_http_stop_allows_a_fresh_directory_read() {
             .await
             .unwrap()
             .unwrap();
-            if stop == Stop::Signal {
-                signal.stop();
-                let failure = call.await.unwrap_err();
-                connection::check_failure(&failure, FailureKind::Cancelled);
-                assert_eq!(
-                    failure.evidence.attempts[0].http_write(),
+            let expected = match stop {
+                Cut::HardDrop => return,
+                Cut::Driver => {
+                    signal.armed.store(true, SeqCst);
+                    peer.release(id, at).unwrap();
+                    HttpWrite::Possible
+                }
+                Cut::Signal => {
+                    signal.inner.stop();
                     HttpWrite::NotStarted
-                );
-            }
+                }
+            };
+            let failure = call.await.unwrap_err();
+            connection::check_failure(&failure, FailureKind::Cancelled);
+            let row = &failure.evidence.attempts[0];
+            assert_eq!(row.http_write(), expected);
+            assert_eq!(row.tls.is_some(), stop == Cut::Driver);
         });
-        peer.release(id, at).unwrap();
+        if stop != Cut::Driver {
+            peer.release(id, at).unwrap();
+        }
         let event = peer.wait_done(id, TIMEOUT).unwrap();
+        assert_eq!(event.request_bytes, 0);
         assert_eq!(
-            (event.outcome, event.request_bytes),
-            (Outcome::TlsFailed, 0)
+            event.outcome,
+            if stop == Cut::Driver {
+                Outcome::Disconnected
+            } else {
+                Outcome::TlsFailed
+            }
         );
         assert_eq!(peer.journal().connections, 1);
         let next = OperationContext {
@@ -388,7 +438,7 @@ fn only_a_settled_pre_http_stop_allows_a_fresh_directory_read() {
             deadline: client.deadline_after(TIMEOUT).unwrap(),
             ..op
         };
-        if stop == Stop::Signal {
+        if stop == Cut::Signal {
             let body = data(&peer);
             peer.enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
                 .unwrap();
@@ -408,7 +458,7 @@ fn only_a_settled_pre_http_stop_allows_a_fresh_directory_read() {
             assert_eq!(resolver.calls.load(SeqCst), 1);
         }
         let journal = Arc::try_unwrap(peer).unwrap().shutdown().unwrap();
-        assert_eq!(journal.requests, usize::from(stop == Stop::Signal));
+        assert_eq!(journal.requests, usize::from(stop == Cut::Signal));
     }
 }
 
