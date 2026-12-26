@@ -443,6 +443,15 @@ impl VolatileObserver {
         }
         let claim = self.registry.as_ref().map(|registry| registry.claim());
         match (plan.purpose(), plan.method(), plan.origin()) {
+            (_, Method::TlsProbe, AttemptOrigin::Initial) => {
+                plan.body_limit() == 0
+                    && plan.claim().is_none()
+                    && plan.binding().is_none()
+                    && plan.account_url().is_none()
+                    && plan.directory.is_none()
+                    && plan.issuance().is_none()
+                    && plan.revocation().is_none()
+            }
             (Purpose::Directory, Method::Get, AttemptOrigin::Initial) => {
                 plan.target() == self.scope.directory().target()
                     && plan.claim().is_none()
@@ -610,7 +619,8 @@ impl VolatileObserver {
             .ok_or(AdapterError::PolicyDenied)?;
         // The journal and inventory share one linearization point. A child checks the
         // admitted parent's current role and pin without receiving authority over either.
-        let role = if matches!(plan.purpose(), Purpose::Directory | Purpose::RenewalInfo)
+        let role = if plan.method() == Method::TlsProbe
+            || matches!(plan.purpose(), Purpose::Directory | Purpose::RenewalInfo)
             || !sample.live()
         {
             Ok(None)

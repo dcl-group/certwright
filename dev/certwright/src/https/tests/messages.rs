@@ -7,6 +7,17 @@ use crate::{AdapterError, Method, Target};
 use super::{AGENT, End, HEAD, HINT, Peer, driver, limits, run};
 
 #[test]
+fn a_tls_probe_is_never_an_http_method() {
+    let limits = limits();
+    let target = Target::parse(super::TARGET, &limits).unwrap();
+    assert_eq!(Method::TlsProbe.as_str(), "TLS probe");
+    assert!(matches!(
+        driver::request(Method::TlsProbe, &target, AGENT, &[], &limits),
+        Err(AdapterError::PolicyDenied)
+    ));
+}
+
+#[test]
 fn exact_origin_form_host_and_post_payload_survive_short_writes() {
     run(async {
         for method in [Method::Get, Method::Head, Method::Post] {

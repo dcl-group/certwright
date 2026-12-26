@@ -335,7 +335,11 @@ fn operations(input: &Input<'_>) -> Result<(), ResumeError> {
         let heads = count(Method::Head);
         let gets = count(Method::Get);
         let posts = count(Method::Post);
-        if heads > 1 || gets > heads || posts > usize::from(MAX_POSTS) {
+        if heads > 1
+            || gets > heads
+            || posts > usize::from(MAX_POSTS)
+            || count(Method::TlsProbe) != 0
+        {
             return Err(ResumeError::InvalidRecord);
         }
         // RFC 8555 §7.2, RFC 9112 §6.3 and design §5.2. Even a HEAD 405/501 must
@@ -346,7 +350,7 @@ fn operations(input: &Input<'_>) -> Result<(), ResumeError> {
             let has_successor = match row.method {
                 Method::Head => gets != 0 || posts != 0,
                 Method::Get => posts != 0,
-                Method::Post => false,
+                Method::Post | Method::TlsProbe => false,
             };
             has_successor && row.charge != CollectionCharge::Settled(0)
         }) {

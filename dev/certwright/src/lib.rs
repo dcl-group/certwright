@@ -13,6 +13,7 @@
 //! with time and I/O enabled. [`EitherTransport`] selects one of two adapters at construction.
 //! [`TlsPolicy::PreferHybrid`] is the default. Choose [`TlsPolicy::RequireHybrid`] for
 //! TLS 1.3 with X25519MLKEM768. Inspect [`AttemptSummary::tls`] for each actual selection.
+//! With `https`, use `Client::probe_tls` to check a permitted route without sending HTTP.
 //!
 //! Attach a [`Crypto`] adapter once with [`Client::with_crypto`]. The optional `aws-lc-rs`
 //! feature supplies local account signing, public key validation, SHA-256 and scoped HS256.

@@ -82,6 +82,18 @@ impl<L: Transport, R: Transport> Transport for EitherTransport<L, R> {
         }
     }
 
+    #[cfg(feature = "https")]
+    async fn __certwright_probe_tls(
+        &self,
+        probe: super::HttpWriteProbe,
+        request: Dispatched<'_>,
+    ) -> AdapterResult<()> {
+        match &self.0 {
+            Branch::Left(t) => t.__certwright_probe_tls(probe, request).await,
+            Branch::Right(t) => t.__certwright_probe_tls(probe, request).await,
+        }
+    }
+
     fn framing_policy(&self) -> FramingPolicy {
         match &self.0 {
             Branch::Left(t) => t.framing_policy(),

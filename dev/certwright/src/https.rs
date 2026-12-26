@@ -19,6 +19,7 @@ use rustls::{
     version::{TLS12, TLS13},
 };
 use tokio::{
+    io::AsyncWriteExt as _,
     net::TcpStream,
     runtime::Handle,
     time::{Instant, sleep_until},
@@ -91,6 +92,12 @@ pub struct HttpsTransport<R: Resolver> {
     tls: TlsConnector,
 }
 
+struct Connected {
+    stream: TlsStream<Metered<TcpStream>>,
+    input: Arc<Input>,
+    deadline: Instant,
+}
+
 impl<R: Resolver> fmt::Debug for HttpsTransport<R> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("HttpsTransport").finish_non_exhaustive()
@@ -161,6 +168,31 @@ impl<R: Resolver> HttpsTransport<R> {
             routing: policy,
             resolver,
             tls: TlsConnector::from(Arc::new(config)),
+        })
+    }
+
+    fn check_dispatch(&self, request: &Dispatched<'_>) -> AdapterResult<()> {
+        request.check()?;
+        if !self.supports(request.routing()) {
+            return Err(AdapterError::PolicyDenied);
+        }
+        self.preflight()
+    }
+
+    // Both operations use the same metered, authenticated, single-use connection.
+    // Only the HTTP path can construct a message or transfer the stream to Hyper.
+    async fn open(&self, request: &Dispatched<'_>) -> AdapterResult<Connected> {
+        let input = Input::new(request.limits(), request.body_limit())?;
+        let deadline = Instant::now()
+            .checked_add(request.limits().connect_timeout())
+            .ok_or(AdapterError::Deadline)?;
+        let stream = connect_before(deadline, self.connect(request, &input, deadline)).await?;
+        // A ready connector poll can outlive either deadline or overlap a stop.
+        check_connection(deadline, request.check())?;
+        Ok(Connected {
+            stream,
+            input,
+            deadline,
         })
     }
 
@@ -312,6 +344,30 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
         true
     }
 
+    async fn __certwright_probe_tls(
+        &self,
+        _: crate::transport::HttpWriteProbe,
+        request: Dispatched<'_>,
+    ) -> AdapterResult<()> {
+        self.check_dispatch(&request)?;
+        if request.method() != crate::Method::TlsProbe {
+            return Err(AdapterError::PolicyDenied);
+        }
+        let Connected {
+            mut stream,
+            deadline,
+            ..
+        } = self.open(&request).await?;
+        // RFC 8446 §6.1 and RFC 5246 §7.2.1. Send close_notify within the original
+        // setup budget. Never wait for application bytes or a reciprocal close.
+        let result = connect_before(deadline, async {
+            stream.shutdown().await.map_err(|_| AdapterError::Failed)
+        })
+        .await;
+        check_connection(deadline, request.check())?;
+        result
+    }
+
     fn framing_policy(&self) -> FramingPolicy {
         FramingPolicy::NormalizedHttp1
     }
@@ -333,11 +389,7 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
     }
 
     async fn start(&self, request: Dispatched<'_>) -> AdapterResult<Received<Self::Body>> {
-        request.check()?;
-        if !self.supports(request.routing()) {
-            return Err(AdapterError::PolicyDenied);
-        }
-        self.preflight()?;
+        self.check_dispatch(&request)?;
         let target = request.target().clone();
         let mut wire = driver::request(
             request.method(),
@@ -351,14 +403,7 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
             wire.headers_mut()
                 .insert(header::ACCEPT, header::HeaderValue::from_static(accept));
         }
-        let input = Input::new(request.limits(), request.body_limit())?;
-        let deadline = Instant::now()
-            .checked_add(request.limits().connect_timeout())
-            .ok_or(AdapterError::Deadline)?;
-        let stream = connect_before(deadline, self.connect(&request, &input, deadline)).await?;
-        // A ready connector poll can outlive either deadline or overlap a stop.
-        // Recheck both before ending the interval where no HTTP write is possible.
-        check_connection(deadline, request.check())?;
+        let Connected { stream, input, .. } = self.open(&request).await?;
         // Only this driver can write the request. Close the proof window before
         // giving it either the authenticated connection or the HTTP message.
         request.begin_http();

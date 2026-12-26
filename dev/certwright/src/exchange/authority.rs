@@ -546,13 +546,15 @@ impl Plan {
         &self.deadline
     }
 
-    /// Purpose of this particular HTTP exchange.
+    /// Resource class for routing. For [TLS probes](Method::TlsProbe), this selects
+    /// the authorized route without requesting or changing the resource.
     #[must_use]
     pub fn purpose(&self) -> Purpose {
         self.purpose
     }
 
-    /// The only method for which this exchange is eligible.
+    /// The only action allowed by this plan. A [TLS probe](Method::TlsProbe)
+    /// consumes an attempt with zero body credit and has no HTTP method.
     #[must_use]
     pub fn method(&self) -> Method {
         self.method

@@ -17,6 +17,8 @@ use crate::{
 };
 
 mod authority;
+#[cfg(feature = "https")]
+mod probe;
 mod reservation;
 pub(crate) mod signed;
 mod slots;
@@ -199,8 +201,23 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
     effect: Certainty,
     decode: impl FnOnce(&[u8]) -> Result<R, FailureKind> + Send,
 ) -> Outcome<R> {
+    let (exchange, evidence) = single(client, op, &spec, conditions, effect).await?;
+    let mut attempt = Attempt::new(&exchange.plan, effect);
+    let result = exchange.run(&mut attempt, spec.payload, decode).await;
+    finish(op, evidence, attempt, result)
+}
+
+// An unsigned operation has exactly one attempt. A TLS check uses the same
+// evidence and journal boundaries without entering any HTTP response decoder.
+async fn single<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
+    client: &'a Client<T, O, C, K>,
+    op: &'a OperationContext<'a>,
+    spec: &RequestSpec<'_>,
+    conditions: Conditions,
+    effect: Certainty,
+) -> Result<(Exchange<'a, T, O, C, K>, Evidence), crate::Failure> {
     let mut evidence = Evidence::local(op);
-    let exchange = match Exchange::allocate(client, op, &spec, conditions).await {
+    let exchange = match Exchange::allocate(client, op, spec, conditions).await {
         Ok(exchange) => exchange,
         Err(kind) => {
             evidence.sample_stop(op);
@@ -212,8 +229,15 @@ async fn execute<T: Transport, O: Observer, C: Clock, K: Send + Sync, R: Send>(
     let plan = &exchange.plan;
     evidence.journal = Some(plan.journal());
     evidence.decisive = Some(plan.attempt());
-    let mut attempt = Attempt::new(plan, effect);
-    let result = exchange.run(&mut attempt, spec.payload, decode).await;
+    Ok((exchange, evidence))
+}
+
+fn finish<R>(
+    op: &OperationContext<'_>,
+    mut evidence: Evidence,
+    attempt: Attempt,
+    result: Result<R, FailureKind>,
+) -> Outcome<R> {
     evidence.attempts.push(attempt.summary);
     evidence.sample_stop(op);
     match result {
@@ -564,6 +588,15 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         if self.plan.purpose() == Purpose::Finalize && attempt.replacement_reserved {
             attempt.summary.finalize_retry = FinalizeRetry::Reserve;
         }
+        self.settle(attempt, body_limit, result).await
+    }
+
+    async fn settle<R: Send>(
+        &self,
+        attempt: &mut Attempt,
+        body_limit: usize,
+        result: Result<R, FailureKind>,
+    ) -> Result<R, FailureKind> {
         let settlement = Settlement {
             plan: &self.plan,
             validations: &self.client.validations,
@@ -585,31 +618,47 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         payload: &[u8],
         decode: impl FnOnce(Response<'_>) -> Result<Decoded<R>, FailureKind> + Send,
     ) -> Result<R, FailureKind> {
-        self.check()?;
-        let client = self.client;
-        let deadline = client
-            .time
-            .cap(self.plan.deadline(), client.limits.exchange_timeout())
-            .map_err(|error| error.failure_kind())?;
+        let deadline = self.exchange_deadline()?;
         let result = self
             .receive(&deadline, receipt, attempt, payload, decode)
             .await;
+        self.delivery(&deadline, result)
+    }
+
+    fn exchange_deadline(&self) -> Result<Deadline, FailureKind> {
+        self.check()?;
+        self.client
+            .time
+            .cap(self.plan.deadline(), self.client.limits.exchange_timeout())
+            .map_err(|error| error.failure_kind())
+    }
+
+    fn delivery<R>(
+        &self,
+        deadline: &Deadline,
+        result: Result<R, FailureKind>,
+    ) -> Result<R, FailureKind> {
         // An in-progress poll may finish at expiry. Keep its facts (including required
         // observations) but reject a late delivery. Settlement has its own commit timer.
         if !matches!(result, Err(FailureKind::Observer)) {
-            client.time.check(&deadline, self.op.cancellation)?;
+            self.client.time.check(deadline, self.op.cancellation)?;
         }
         result
     }
 
-    async fn receive<R>(
-        &self,
-        deadline: &Deadline,
+    // Nothing may start the connector before the guarded poll. Keep the actual TLS
+    // observation even if that poll failed or the next poll was canceled.
+    async fn transfer<'r, R, F>(
+        &'r self,
+        deadline: &'r Deadline,
         receipt: DispatchReceipt,
         attempt: &mut Attempt,
-        payload: &[u8],
-        decode: impl FnOnce(Response<'_>) -> Result<Decoded<R>, FailureKind> + Send,
-    ) -> Result<R, FailureKind> {
+        payload: &'r [u8],
+        start: impl FnOnce(crate::Dispatched<'r>) -> F + Send,
+    ) -> Result<(R, transport::ResponseKey), FailureKind>
+    where
+        F: Future<Output = AdapterResult<R>> + Send,
+    {
         let client = self.client;
         receipt.check_endpoints()?;
         let (request, key) =
@@ -623,13 +672,13 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 }
                 // No host callback may follow the final guard check before transfer.
                 request.check_limits(attempt.input_nonce)?;
-                attempt.summary.stage = Stage::PossibleWrite;
-                attempt.summary.http_write = HttpWrite::Possible;
-                client
-                    .transport
-                    .start(request)
-                    .await
-                    .map_err(AdapterError::transport_kind)
+                if self.plan.method() == Method::TlsProbe {
+                    attempt.summary.stage = Stage::TlsProbe;
+                } else {
+                    attempt.summary.stage = Stage::PossibleWrite;
+                    attempt.summary.http_write = HttpWrite::Possible;
+                }
+                start(request).await.map_err(AdapterError::transport_kind)
             })
             .await;
         // The handshake belongs to this dispatch even if HTTP fails before a final head.
@@ -640,7 +689,23 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         if !matches!(&received, Ok(Ok(_))) && key.stopped_before_http() {
             attempt.summary.http_write = HttpWrite::NotStarted;
         }
-        let received = received??;
+        Ok((received??, key))
+    }
+
+    async fn receive<R>(
+        &self,
+        deadline: &Deadline,
+        receipt: DispatchReceipt,
+        attempt: &mut Attempt,
+        payload: &[u8],
+        decode: impl FnOnce(Response<'_>) -> Result<Decoded<R>, FailureKind> + Send,
+    ) -> Result<R, FailureKind> {
+        let client = self.client;
+        let (received, key) = self
+            .transfer(deadline, receipt, attempt, payload, |request| {
+                client.transport.start(request)
+            })
+            .await?;
 
         // A head returned by the in-progress poll remains evidence even if a stop raced it.
         // Sample both clocks before any observer wait. A body hold reuses this exact instant.

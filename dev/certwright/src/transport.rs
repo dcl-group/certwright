@@ -29,11 +29,27 @@ pub use either::{EitherBody, EitherTransport};
 pub(crate) use fields::{ResponseFields, RetryEvidence, RetryField, bodyless};
 pub use receipt::{Receipt, ReceiptMetadata, RefusalReceipt};
 
-// This type stays inside the private transport module. An external adapter cannot
-// implement the hidden selection hook, even when it delegates to HttpsTransport.
+// The token stays inside the private transport module. Only the bundled connector
+// and the fixed selector can implement either hook. A user adapter might send HTTP
+// before forwarding, so it can neither attest to an early stop nor run a TLS probe.
 #[cfg(feature = "https")]
 #[derive(Debug)]
 pub struct HttpWriteProbe(());
+
+#[cfg(feature = "https")]
+pub(crate) fn bundled_https(transport: &impl Transport) -> bool {
+    transport.__certwright_tracks_http_write(HttpWriteProbe(()))
+}
+
+#[cfg(feature = "https")]
+pub(crate) async fn probe_tls(
+    transport: &impl Transport,
+    request: Dispatched<'_>,
+) -> AdapterResult<()> {
+    transport
+        .__certwright_probe_tls(HttpWriteProbe(()), request)
+        .await
+}
 
 /// One trusted, non-replaying HTTP adapter. Each dispatch permits at most one exchange.
 ///
@@ -52,6 +68,16 @@ pub trait Transport: Send + Sync {
     #[doc(hidden)]
     fn __certwright_tracks_http_write(&self, _: HttpWriteProbe) -> bool {
         false
+    }
+
+    #[cfg(feature = "https")]
+    #[doc(hidden)]
+    fn __certwright_probe_tls(
+        &self,
+        _: HttpWriteProbe,
+        _: Dispatched<'_>,
+    ) -> impl Future<Output = AdapterResult<()>> + Send {
+        std::future::ready(Err(AdapterError::PolicyDenied))
     }
 
     /// Declares the stable decoder policy before admission.
@@ -562,11 +588,7 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
         // A custom transport may send HTTP before forwarding this same request. Only
         // the selected built-in connector owns the complete pre-HTTP interval.
         #[cfg(feature = "https")]
-        http_write_possible: AtomicBool::new(
-            !client
-                .transport
-                .__certwright_tracks_http_write(HttpWriteProbe(())),
-        ),
+        http_write_possible: AtomicBool::new(!bundled_https(&client.transport)),
         // RFC 8555 §7.4.2, MTC draft 09 §9.2 and RFC 9773 §4.1. A nonce child
         // carries the collection grant but never the parent's Accept field.
         accept: match plan.purpose() {

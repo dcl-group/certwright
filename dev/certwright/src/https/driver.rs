@@ -63,7 +63,8 @@ pub(super) fn request(
     payload: &[u8],
     limits: &Limits,
 ) -> AdapterResult<Request<Payload>> {
-    if payload.len() > limits.request_body_bytes()
+    if method == Method::TlsProbe
+        || payload.len() > limits.request_body_bytes()
         || (method != Method::Post && !payload.is_empty())
     {
         return Err(AdapterError::PolicyDenied);

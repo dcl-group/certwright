@@ -166,8 +166,8 @@ pub struct PinEvidence {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum HttpWrite {
-    /// There was no transport handoff, or the bundled HTTPS connector stopped before
-    /// the request could reach its HTTP driver.
+    /// There was no transport handoff, the operation was TLS-only, or the bundled HTTPS
+    /// connector stopped before the request could reach its HTTP driver.
     NotStarted,
     /// A write was possible, including when a response was received. This also covers
     /// any handoff to a custom transport, even one forwarding to the bundled connector.
@@ -187,7 +187,7 @@ pub struct AttemptSummary {
     pub parent: Option<AttemptId>,
     /// Definitively rejected predecessor of a signed retry, never a nonce parent.
     pub retry_of: Option<AttemptId>,
-    /// Actual HTTP method, including the distinction between nonce HEAD and GET.
+    /// Actual HTTP method or [TLS-only operation](Method::TlsProbe).
     pub method: Method,
     /// Key reservation evidence on registration and finalization attempts only.
     pub pin: Option<PinEvidence>,
@@ -231,7 +231,7 @@ pub struct AttemptSummary {
     pub body_limit_recorded: bool,
     /// The observer acknowledged final usage for a recorded dispatch.
     pub settled: bool,
-    /// Acknowledged allowance for this dispatch, including zero on HEAD.
+    /// Acknowledged allowance for this dispatch, including zero on HEAD and TLS probes.
     /// Reconcile an absent acknowledgment before spending the credit elsewhere.
     pub body_grant: Option<usize>,
     /// Bytes in a complete application body. Zero after acknowledging an accepted
@@ -253,7 +253,11 @@ impl AttemptSummary {
     pub fn handed_off(&self) -> bool {
         matches!(
             self.stage,
-            Stage::PossibleWrite | Stage::Headers | Stage::BodyComplete | Stage::Validated
+            Stage::TlsProbe
+                | Stage::PossibleWrite
+                | Stage::Headers
+                | Stage::BodyComplete
+                | Stage::Validated
         )
     }
 

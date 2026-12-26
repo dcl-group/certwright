@@ -14,7 +14,7 @@ pub enum FramingPolicy {
     RawHttp1,
 }
 
-/// HTTP method of a single admitted exchange.
+/// Operation on a single admitted connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Method {
@@ -24,16 +24,21 @@ pub enum Method {
     Head,
     /// Submit an exact request body.
     Post,
+    /// Authenticate the configured peer and close the connection without HTTP.
+    /// The plan's [purpose](crate::Plan::purpose) identifies the route to check.
+    TlsProbe,
 }
 
 impl Method {
-    /// Returns the case-sensitive wire spelling from RFC 9110 §9.3.
+    /// Returns the case-sensitive HTTP spelling from RFC 9110 §9.3 or the local
+    /// journal label `TLS probe`. That label is never an HTTP method.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
             Self::Head => "HEAD",
             Self::Post => "POST",
+            Self::TlsProbe => "TLS probe",
         }
     }
 }

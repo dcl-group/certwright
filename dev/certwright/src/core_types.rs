@@ -202,6 +202,9 @@ pub enum Stage {
     /// A success representation passed the operation's validation checks. A parsed
     /// problem, including the negative answer to an account lookup, stays at [`Self::BodyComplete`].
     Validated,
+    /// The connector took a TLS-only dispatch. No HTTP write is possible.
+    /// See [the attempt](crate::AttemptSummary::tls) for any authenticated selection.
+    TlsProbe,
 }
 
 /// Effect of the requested mutation, independent of [`Stage`] and [`FailureKind`] (design §3.2).

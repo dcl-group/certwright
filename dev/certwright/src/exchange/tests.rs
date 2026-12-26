@@ -589,6 +589,7 @@ impl Fixture {
     async fn run(&self, method: Method) -> Outcome<()> {
         let op = self.operation();
         let (purpose, payload, body_limit, effect) = match method {
+            Method::TlsProbe => panic!("expected an HTTP method"),
             Method::Post => (Purpose::NewOrder, OPAQUE, 1_048_576, Certainty::Unsent),
             Method::Head => (Purpose::NewNonce, &[][..], 0, Certainty::NotApplicable),
             Method::Get => (

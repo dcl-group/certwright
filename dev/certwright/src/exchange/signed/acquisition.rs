@@ -79,7 +79,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
             body_limit: match method {
                 Method::Head => 0,
                 Method::Get => client.limits.nonce_error_bytes(),
-                Method::Post => return Err(FailureKind::InvalidInput),
+                Method::Post | Method::TlsProbe => return Err(FailureKind::InvalidInput),
             },
         };
         let conditions = Conditions {

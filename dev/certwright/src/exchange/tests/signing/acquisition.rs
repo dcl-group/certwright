@@ -157,7 +157,7 @@ fn the_child_timeout_does_not_imply_parent_permit_expiry() {
             let replies = match method {
                 Method::Head => vec![Reply::head(200, Some("AA"))],
                 Method::Get => vec![Reply::head(405, None), Reply::get(Some("AA"))],
-                Method::Post => panic!("expected nonce acquisition"),
+                Method::Post | Method::TlsProbe => panic!("expected nonce acquisition"),
             };
             let count = replies.len();
             let h = setup(
