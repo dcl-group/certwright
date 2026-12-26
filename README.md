@@ -29,13 +29,17 @@ The [client guide](dev/certwright/README.md) explains the transport and signing 
 
 The [HTTPS policy](dev/certwright/README.md#choose-the-tls-policy) defaults to hybrid preference.
 Applications can require TLS 1.3 with X25519MLKEM768 and inspect the actual version and group per
-attempt. The separate `mtc` feature supports
+attempt. The built-in connector can also
+[report when HTTP never started](dev/certwright/README.md#distinguish-an-early-connection-failure-from-a-missing-response).
+This lets a caller avoid an unnecessary delay for other providers at the same origin.
+
+The separate `mtc` feature supports
 [Merkle Tree Certificate retrieval](dev/certwright/README.md#retrieve-merkle-tree-certificates),
 including delayed optional paths. Verification and trust decisions stay with the application. These
 changes require the development sources. The installation instructions above refer to the published
 release. To try the candidate, use the [local client](dev/certwright/README.md#add-the-client) and
 [local test server](dev/mock/README.md#add-the-test-dependency) from one checkout. Review
-[the candidate checks and upgrade notes](docs/verification/0.2.0-candidate.md) before switching.
+[the candidate checks and upgrade notes](docs/verification/0.2.0-http.md) before switching.
 
 Run the [offline example](dev/certwright/examples/mtc/main.rs) from the repository root.
 

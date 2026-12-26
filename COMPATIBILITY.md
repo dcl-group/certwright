@@ -1,8 +1,8 @@
 # Compatibility
 
 Development status as of 2026-12-26. See the
-[local 0.2.0 candidate](docs/verification/0.2.0-candidate.md) for the tested package revision,
-compiler matrix and changes from the published 0.1.0 pair.
+[local 0.2.0 candidate](docs/verification/0.2.0-http.md) for the tested package revision, compiler
+matrix and changes from the published 0.1.0 pair.
 
 [Account operations](docs/verification/phase-4.md#local-account-interoperation),
 [ordinary issuance](docs/verification/phase-5.md#isolated-dns-01),
@@ -255,9 +255,9 @@ the previous policy. Repeating the [optional JSON check](TESTING.md#dependency-l
 the same four additional packages confirmed that cargo-deny 0.20.2 accepted `foldhash 0.2.0` under
 `Zlib`. The original follow-up ran 812 tests on each compiler. The
 [phase 7 repeat](docs/verification/phase-7.md#dependencies) passed the expanded set of 915 tests on
-each compiler. The [0.2.0 candidate](docs/verification/0.2.0-candidate.md#dependency-checks) passed
-998 cases on each compiler, including the MTC workflows. The client and mock do not enable
-`serde_json/preserve_order` themselves.
+each compiler. The [0.2.0 candidate](docs/verification/0.2.0-http.md#build-matrix) passed 1,001
+cases on each compiler, including the MTC workflows and HTTP write evidence. The client and mock do
+not enable `serde_json/preserve_order` themselves.
 
 ## Provider evidence
 
