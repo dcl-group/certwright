@@ -14,4 +14,6 @@
 
 mod server;
 
-pub use server::{Alpn, Barrier, Event, Journal, MockError, MockServer, Outcome, Step, TlsVersion};
+pub use server::{
+    Alpn, Barrier, Event, Journal, MockError, MockServer, Outcome, Step, TlsGroup, TlsVersion,
+};

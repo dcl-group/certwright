@@ -43,6 +43,22 @@ reject any occurrence, including an empty field. Both share the 16-name limit. F
 unauthenticated renewal check can require an empty body and the absence of `Authorization`, `Cookie`
 and `Replay-Nonce` under [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1).
 
+## Checking TLS key exchange
+
+The group controls are new in the 0.2 development tree.
+
+Use `MockServer::start_with_group(TlsGroup::X25519MlKem768)` for a TLS 1.3 peer that accepts only
+[X25519MLKEM768](https://www.rfc-editor.org/rfc/rfc10024#section-7.1) (4588). Use `TlsGroup::X25519`
+with the same constructor to require [X25519](https://www.rfc-editor.org/rfc/rfc8446#section-4.2.7)
+(29) alone. Both fixtures offer HTTP/1.1 and disable resumption. For a version mismatch, use
+`MockServer::start_with(TlsVersion::Tls12)`. The other constructors retain their default groups.
+
+Check `event.tls` and `event.group` together. The server records the negotiated values after TLS
+completes, before reading HTTP. Both are absent on handshake failure. A resumed TLS 1.2 session has
+no new key exchange and reports no group. Use `group.iana_id()` to compare the exact registry value,
+including other groups negotiated by the default peer. `TlsGroup::Other` is for reporting only. An
+observed group says nothing about the certificate's signing algorithm.
+
 ## Checking signed requests
 
 Use the signed step builders for a script that must check an ACME request before recording its

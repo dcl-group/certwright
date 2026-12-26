@@ -6,7 +6,7 @@ use std::{
 
 use tokio::sync::oneshot;
 
-use super::{Barrier, MAX_CONNECTIONS, MAX_TIMEOUT, MockError, Step, TlsVersion};
+use super::{Barrier, MAX_CONNECTIONS, MAX_TIMEOUT, MockError, Step, TlsGroup, TlsVersion};
 
 const SCRIPT_BUDGET: usize = 16 * 1024 * 1024;
 
@@ -57,6 +57,9 @@ pub struct Event {
     pub status: Option<u16>,
     /// Version after a completed TLS handshake, if any.
     pub tls: Option<TlsVersion>,
+    /// Group reported by the completed handshake, even if no HTTP request follows.
+    /// Absent on handshake failure or when no key exchange occurred, as on TLS 1.2 resumption.
+    pub group: Option<TlsGroup>,
     /// Whether a completed handshake carried a server name (RFC 6066 §3). No name is retained.
     pub sni_present: bool,
     /// Whether the handshake resumed a session. Absent if no handshake kind was observed.
@@ -177,6 +180,7 @@ impl Control {
             purpose: step.as_ref().map_or(0, |s| s.purpose),
             status: step.as_ref().and_then(|s| s.status),
             tls: None,
+            group: None,
             sni_present: false,
             resumed: None,
             request: false,

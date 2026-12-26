@@ -10,11 +10,11 @@ use std::{
     time::Duration,
 };
 
-use certwright_mock::{Alpn, Barrier, MockError, MockServer, Outcome, Step, TlsVersion};
+use certwright_mock::{Alpn, Barrier, MockError, MockServer, Outcome, Step, TlsGroup, TlsVersion};
 use rustls::{
     ClientConfig, ClientConnection, ProtocolVersion, RootCertStore, StreamOwned,
     SupportedProtocolVersion,
-    crypto::{CryptoProvider, aws_lc_rs},
+    crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs},
     pki_types::{CertificateDer, ServerName},
     version::{TLS12, TLS13},
 };
@@ -38,17 +38,27 @@ fn negotiate(
     versions: &[&'static SupportedProtocolVersion],
     alpn: &[u8],
 ) -> TestResult<Client> {
-    open(address, client_config(root, versions, alpn)?, name, alpn)
+    open(
+        address,
+        client_config(root, versions, alpn, None)?,
+        name,
+        alpn,
+    )
 }
 
 fn client_config(
     root: &[u8],
     versions: &[&'static SupportedProtocolVersion],
     alpn: &[u8],
+    only_group: Option<&'static dyn SupportedKxGroup>,
 ) -> TestResult<Arc<ClientConfig>> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from(root.to_vec()))?;
-    let mut config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+    let mut provider = aws_lc_rs::default_provider();
+    if let Some(group) = only_group {
+        provider.kx_groups = vec![group];
+    }
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)?
         .with_root_certificates(roots)
         .with_no_client_auth();
@@ -91,6 +101,84 @@ fn ordinary() -> Result<Step, MockError> {
 }
 
 #[test]
+fn tls13_group_restriction_requires_an_exact_match_before_http() -> TestResult {
+    use aws_lc_rs::kx_group::{SECP256R1, SECP384R1, X25519, X25519MLKEM768};
+
+    // RFC 10024 §7.1 and RFC 8446 §§4.2.1, 4.2.7–4.2.8. Each client permits one group.
+    for (group, id, allowed, denied) in [
+        (TlsGroup::X25519MlKem768, 0x11ec, X25519MLKEM768, X25519),
+        (TlsGroup::X25519, 0x001d, X25519, X25519MLKEM768),
+    ] {
+        let peer = MockServer::start_with_group(group)?;
+        assert_eq!(group.iana_id(), id);
+        for config in [
+            client_config(peer.root_der(), &[&TLS13], b"http/1.1", Some(denied))?,
+            client_config(peer.root_der(), &[&TLS13], b"http/1.1", Some(SECP256R1))?,
+            client_config(peer.root_der(), &[&TLS13], b"http/1.1", Some(SECP384R1))?,
+            client_config(peer.root_der(), &[&TLS12], b"http/1.1", Some(X25519))?,
+        ] {
+            let step = peer.enqueue(ordinary()?.effect())?;
+            assert!(open(peer.addr(), config, "localhost", b"http/1.1").is_err());
+            let event = peer.wait_done(step, WAIT)?;
+            assert_eq!(event.outcome, Outcome::TlsFailed);
+            assert_eq!((event.tls, event.group), (None, None));
+            assert!(!event.request && !event.effect && event.request_bytes == 0);
+        }
+
+        let step = peer.enqueue(ordinary()?.effect().pause_at(Barrier::BeforeRequest)?)?;
+        let config = client_config(peer.root_der(), &[&TLS13], b"http/1.1", Some(allowed))?;
+        let mut tls = open(peer.addr(), config, "localhost", b"http/1.1")?;
+        let negotiated = tls.conn.negotiated_key_exchange_group().unwrap();
+        assert_eq!(u16::from(negotiated.name()), id);
+        peer.wait_paused(step, Barrier::BeforeRequest, WAIT)?;
+        let paused = *peer.journal().events.last().unwrap();
+        assert_eq!(
+            (paused.tls, paused.group),
+            (Some(TlsVersion::Tls13), Some(group))
+        );
+        assert!(!paused.request && !paused.effect && paused.request_bytes == 0);
+        peer.release(step, Barrier::BeforeRequest)?;
+        tls.write_all(GET)?;
+        tls.flush()?;
+        assert!(receive(tls)? == [OK, b"{}"].concat());
+        let event = peer.wait_done(step, WAIT)?;
+        assert_eq!(event.outcome, Outcome::Complete);
+        assert_eq!((event.tls, event.group), (paused.tls, paused.group));
+        let journal = peer.shutdown()?;
+        assert_eq!(
+            (journal.connections, journal.requests, journal.effects),
+            (5, 1, 1)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn default_peer_records_the_actual_group_even_without_http() -> TestResult {
+    use aws_lc_rs::kx_group::{SECP256R1, SECP384R1};
+
+    // RFC 8446 §4.2.7. Different clients negotiate different groups on the same server.
+    let peer = MockServer::start()?;
+    for (group, id) in [(SECP256R1, 0x0017), (SECP384R1, 0x0018)] {
+        let step = peer.enqueue(ordinary()?.disconnect_at(Barrier::BeforeRequest)?)?;
+        let config = client_config(peer.root_der(), &[&TLS13], b"http/1.1", Some(group))?;
+        let _tls = open(peer.addr(), config, "localhost", b"http/1.1")?;
+        let event = peer.wait_done(step, WAIT)?;
+        assert_eq!(event.outcome, Outcome::Abrupt);
+        assert_eq!(event.tls, Some(TlsVersion::Tls13));
+        let observed = event.group.unwrap();
+        assert_eq!(observed.iana_id(), id);
+        assert!(matches!(observed, TlsGroup::Other { .. }));
+        assert_eq!(
+            MockServer::start_with_group(observed).unwrap_err(),
+            MockError::Invalid
+        );
+        assert!(!event.request && !event.effect && event.request_bytes == 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn the_resumption_fixture_distinguishes_fresh_and_reused_sessions() -> TestResult {
     // A positive control for RFC 5246 §7.3 and RFC 8446 §4.6.1. Read the entire
     // response to process TLS 1.3 tickets before reconnecting with the same cache.
@@ -101,7 +189,7 @@ fn the_resumption_fixture_distinguishes_fresh_and_reused_sessions() -> TestResul
             } else {
                 MockServer::start_with(version)?
             };
-            let config = client_config(peer.root_der(), &[&TLS13, &TLS12], b"http/1.1")?;
+            let config = client_config(peer.root_der(), &[&TLS13, &TLS12], b"http/1.1", None)?;
             for expected in [false, resumable] {
                 let id = peer.enqueue(ordinary()?)?;
                 let mut tls = open(peer.addr(), Arc::clone(&config), "localhost", b"http/1.1")?;
@@ -109,12 +197,18 @@ fn the_resumption_fixture_distinguishes_fresh_and_reused_sessions() -> TestResul
                     tls.conn.handshake_kind() == Some(rustls::HandshakeKind::Resumed),
                     expected
                 );
+                let group = tls
+                    .conn
+                    .negotiated_key_exchange_group()
+                    .map(|g| u16::from(g.name()));
+                assert_eq!(group.is_none(), expected && version == TlsVersion::Tls12);
                 tls.write_all(GET)?;
                 tls.flush()?;
                 assert!(receive(tls)?.ends_with(b"{}"));
                 let event = peer.wait_done(id, WAIT)?;
                 assert!(event.request && event.sni_present);
                 assert_eq!(event.tls, Some(version));
+                assert_eq!(event.group.map(TlsGroup::iana_id), group);
                 assert_eq!(event.resumed, Some(expected));
             }
             assert_eq!(peer.shutdown()?.connections, 2);

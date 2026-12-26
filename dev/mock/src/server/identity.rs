@@ -5,7 +5,7 @@ use rcgen::{
     ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose, PKCS_ECDSA_P256_SHA256,
 };
 use rustls::{
-    ProtocolVersion, ServerConfig, SupportedProtocolVersion,
+    NamedGroup, ProtocolVersion, ServerConfig, SupportedProtocolVersion,
     crypto::aws_lc_rs,
     pki_types::PrivatePkcs8KeyDer,
     server::{NoServerSessionStorage, ServerSessionMemoryCache},
@@ -27,6 +27,44 @@ pub enum TlsVersion {
     Tls13,
     /// Both versions, preferring TLS 1.3.
     Both,
+}
+
+/// TLS key exchange group, independent of the certificate's signing key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TlsGroup {
+    /// Hybrid X25519 and ML-KEM-768 (RFC 10024 §7.1).
+    X25519MlKem768,
+    /// X25519 alone (RFC 8446 §4.2.7).
+    X25519,
+    /// Another observed group, such as secp256r1 or secp384r1.
+    #[non_exhaustive]
+    Other {
+        /// The exact TLS Supported Groups registry value.
+        iana_id: u16,
+    },
+}
+
+impl TlsGroup {
+    /// The IANA TLS Supported Groups identifier (RFC 8446 §4.2.7 and RFC 10024 §7.1).
+    #[must_use]
+    pub const fn iana_id(self) -> u16 {
+        match self {
+            Self::X25519MlKem768 => 0x11ec,
+            Self::X25519 => 0x001d,
+            Self::Other { iana_id } => iana_id,
+        }
+    }
+
+    pub(super) fn observed(name: NamedGroup) -> Self {
+        match name {
+            NamedGroup::X25519MLKEM768 => Self::X25519MlKem768,
+            NamedGroup::X25519 => Self::X25519,
+            other => Self::Other {
+                iana_id: other.into(),
+            },
+        }
+    }
 }
 
 /// ALPN profile of one loopback peer (RFC 7301 §3.1–3.2).
@@ -58,6 +96,7 @@ fn key_pair() -> Result<Zeroizing<KeyPair>, MockError> {
 #[derive(Clone, Copy)]
 pub(super) enum TlsProfile {
     Standard,
+    Group(TlsGroup),
     LargeChain,
     Ipv6,
     Resumable,
@@ -99,7 +138,7 @@ pub(super) fn generate(
     leaf.use_authority_key_identifier_extension = true;
     let leaf_key = key_pair()?;
     let certificates = match profile {
-        TlsProfile::Standard | TlsProfile::Ipv6 | TlsProfile::Resumable => {
+        TlsProfile::Standard | TlsProfile::Group(_) | TlsProfile::Ipv6 | TlsProfile::Resumable => {
             let cert = leaf
                 .signed_by(&*leaf_key, &issuer)
                 .map_err(|_| MockError::Identity)?;
@@ -139,7 +178,17 @@ pub(super) fn generate(
         TlsVersion::Tls13 => &[&TLS13],
         TlsVersion::Both => &[&TLS13, &TLS12],
     };
-    let mut config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+    let mut provider = aws_lc_rs::default_provider();
+    if let TlsProfile::Group(group) = profile {
+        // Restrict this instance only. Never fall back to another provider group.
+        provider
+            .kx_groups
+            .retain(|candidate| TlsGroup::observed(candidate.name()) == group);
+        if provider.kx_groups.len() != 1 {
+            return Err(MockError::Identity);
+        }
+    }
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)
         .map_err(|_| MockError::Identity)?
         .with_no_client_auth()

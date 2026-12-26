@@ -27,7 +27,7 @@ use tokio_rustls::TlsAcceptor;
 use control::Control;
 pub use control::{Event, Journal, Outcome};
 use identity::TlsProfile;
-pub use identity::{Alpn, TlsVersion};
+pub use identity::{Alpn, TlsGroup, TlsVersion};
 use nonce::Nonces;
 pub use step::{Barrier, Step};
 
@@ -134,6 +134,22 @@ impl MockServer {
     /// Fails if worker startup, listener setup, allocation, or identity generation fails.
     pub fn start_with(version: TlsVersion) -> Result<Self, MockError> {
         Self::start_with_alpn(version, Alpn::Http11)
+    }
+
+    /// Require TLS 1.3 and exactly one key exchange group on IPv4 loopback.
+    ///
+    /// Choose [`TlsGroup::X25519MlKem768`] or [`TlsGroup::X25519`]. The peer offers
+    /// HTTP/1.1 and disables resumption. Inspect [`Event::group`] after the handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MockError::Invalid`] for an observation-only [`TlsGroup::Other`],
+    /// or the same startup failures as [`Self::start_with`].
+    pub fn start_with_group(group: TlsGroup) -> Result<Self, MockError> {
+        if matches!(group, TlsGroup::Other { .. }) {
+            return Err(MockError::Invalid);
+        }
+        Self::launch(TlsVersion::Tls13, TlsProfile::Group(group), Alpn::Http11)
     }
 
     /// Start with an explicit ALPN profile to check negotiation before any HTTP request.
@@ -419,6 +435,9 @@ async fn exchange(
     let session = tls.get_ref().1;
     control.update(|e| {
         e.tls = identity::negotiated(session.protocol_version());
+        e.group = session
+            .negotiated_key_exchange_group()
+            .map(|group| TlsGroup::observed(group.name()));
         e.sni_present = session.server_name().is_some();
         e.resumed = session
             .handshake_kind()
