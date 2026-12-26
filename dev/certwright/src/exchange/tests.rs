@@ -71,6 +71,8 @@ enum Event {
     Debit,
     Fence,
     Start,
+    #[cfg(feature = "https")]
+    TlsShutdown,
     Write,
     Head,
     Body,
@@ -90,6 +92,8 @@ enum Policy {
     DeferDispatch,
     Exhausted,
     Allowance(usize),
+    #[cfg(feature = "https")]
+    TlsProbe,
 }
 
 #[derive(Clone, Copy)]
@@ -429,6 +433,10 @@ impl Observer for Store {
     async fn settle(&self, settlement: Settlement<'_>) -> AdapterResult<()> {
         check_plan(settlement.plan());
         let summary = settlement.attempt();
+        if summary.method == Method::TlsProbe {
+            assert_eq!(settlement.body_charge(), 0);
+            assert!(!settlement.may_have_lost_hold());
+        }
         assert_eq!(summary.id, settlement.plan().attempt());
         assert!(summary.dispatched() && !summary.settled);
         assert_eq!(settlement.body_limit(), self.0.grant.load(SeqCst));
@@ -463,6 +471,31 @@ impl Drop for Driver {
 
 impl Transport for Peer {
     type Body = Driver;
+
+    // Internal test double for the interval between a recorded TLS selection
+    // and delivery. A public adapter cannot implement these private hooks.
+    #[cfg(feature = "https")]
+    fn __certwright_tracks_http_write(&self, _: crate::transport::HttpWriteProbe) -> bool {
+        matches!(self.0.script.policy, Policy::TlsProbe)
+    }
+
+    #[cfg(feature = "https")]
+    async fn __certwright_probe_tls(
+        &self,
+        _: crate::transport::HttpWriteProbe,
+        request: Dispatched<'_>,
+    ) -> AdapterResult<()> {
+        assert_eq!(request.method(), Method::TlsProbe);
+        assert_eq!(self.0.count(Event::Debit), 1);
+        let _driver = Driver(Arc::clone(&self.0));
+        self.0.at(Event::Start).await?;
+        request.check()?;
+        request.record_tls(crate::NegotiatedTls::new(
+            crate::TlsVersion::Tls13,
+            crate::TlsGroup::X25519MLKEM768,
+        ))?;
+        self.0.at(Event::TlsShutdown).await
+    }
 
     fn framing_policy(&self) -> FramingPolicy {
         FramingPolicy::RawHttp1

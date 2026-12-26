@@ -211,6 +211,13 @@ a queued waiter to cancel delivery when the first probe releases its slot. Requi
 [pending lookup](dev/certwright/tests/https/connection.rs) and confirm that the next operation
 cannot spend another credit on an unreconciled volatile journal.
 
+Use the [exchange clock](dev/certwright/src/exchange/tests/cuts.rs) to expire the operation as the
+slot is returned and inject a close failure after recording the TLS selection. Retain the negotiated
+pair and debit in both cases. For an [ARI GET](dev/certwright/tests/orders/renewal.rs), have a
+queued waiter withdraw the predecessor or advance UTC to its expiry. Require the validated and
+settled evidence without delivering the window. Reject both empty and nonempty queries on a renewal
+base before a connection check.
+
 Run `cargo test -p certwright --features https --locked --test https --test recovery` from
 [dev](dev/Cargo.toml). The HTTPS suite uses an injected resolver, new roots, IPv4 loopback and an
 IPv6 control socket. It installs no trust roots and never consults DNS. Exercise both DER and

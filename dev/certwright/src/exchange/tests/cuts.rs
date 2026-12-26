@@ -17,6 +17,74 @@ const COMMITS: [Transaction; 9] = [
     Allocate, Admit, Close, Dispatch, Headers, Refusal, BodyLimit, Rejected, Settle,
 ];
 
+#[cfg(feature = "https")]
+#[test]
+fn tls_shutdown_failure_and_slot_expiry_preserve_the_settled_selection() {
+    use crate::{HttpWrite, NegotiatedTls, Purpose, TlsGroup, TlsVersion};
+    use std::{
+        sync::Arc,
+        task::{Context, Wake, Waker},
+    };
+
+    struct Advance(Arc<super::Control>);
+    impl Wake for Advance {
+        fn wake(self: Arc<Self>) {
+            self.0.advance_to(super::OPERATION);
+        }
+    }
+
+    for shutdown_error in [true, false] {
+        let f = Fixture::new(Script {
+            policy: Policy::TlsProbe,
+            fail: shutdown_error.then_some(Event::TlsShutdown),
+            pause: Some(Before(Settle)),
+            ..Script::default()
+        });
+        let op = f.operation();
+        let mut call = pin!(f.client.probe_tls(
+            &op,
+            Purpose::Directory,
+            op.scope.directory().target()
+        ));
+        assert!(poll(call.as_mut()).is_pending());
+        assert_eq!(f.control.count(Before(Settle)), 1);
+        let mut waiter = pin!(f.client.slots.acquire());
+        if !shutdown_error {
+            let waker = Waker::from(Arc::new(Advance(Arc::clone(&f.control))));
+            assert!(
+                waiter
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+        }
+        f.control.release();
+        let failure = drive(call).unwrap_err();
+        let expected = if shutdown_error {
+            FailureKind::Transport
+        } else {
+            FailureKind::Deadline
+        };
+        assert_eq!(failure.kind, expected);
+        let row = failure.evidence.decisive_attempt().unwrap();
+        assert!(row.settled && row.handed_off() && row.metadata.is_none());
+        assert_eq!(
+            (row.stage, row.http_write()),
+            (Stage::TlsProbe, HttpWrite::NotStarted)
+        );
+        assert_eq!(
+            row.tls,
+            Some(NegotiatedTls::new(
+                TlsVersion::Tls13,
+                TlsGroup::X25519MLKEM768
+            ))
+        );
+        assert_eq!(f.control.count(Event::TlsShutdown), 1);
+        assert_eq!(f.control.count(Event::Write), 0);
+        assert_eq!(f.control.count(Acknowledged(Settle)), 1);
+    }
+}
+
 fn script_for(tx: Transaction) -> Script {
     match tx {
         Close => Script {
