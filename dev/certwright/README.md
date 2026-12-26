@@ -329,6 +329,11 @@ signature. Recheck the remaining grant and all outstanding reservations atomical
    purpose, validity and revocation before use. Only the isolated test server may use
    `Formats::LocalPebble`.
 
+An unambiguous HTTP 400 `invalidProfile` problem on a profiled creation or finalization yields
+`Rejection::InvalidProfile`. Record the refusal and check both acknowledgment and settlement. Keep
+the selected profile. A new submission needs a fresh ready read and a separate decision on the
+identical CSR. No fallback or automatic retry occurs.
+
 ### Diagnose an invalid order
 
 An order can fail while its last observed authorizations are still pending. Stop issuance and check
@@ -412,8 +417,10 @@ For restart, use `AccountRecord::new_mtc` or `AccountSnapshot::mtc_record` and a
 `OrderIntent::with_mtc` binding. Store the complete `PathSnapshot`, each alternate POST in
 publication order and the latest pending rows. Supply these as an `MtcSnapshot` to
 `CollectionRecord::new_mtc` or `decode_mtc`. Revalidate before `resume_paths`. Approve restored
-timers again and compare fresh verification results with `CollectionRecord::compare_mtc`. Keep MTC
-renewal and revocation disabled until issuer-specific support has been established.
+timers again and compare fresh verification results with `CollectionRecord::compare_mtc`. Use only
+the latest returned handles. A successful MTC rebind supersedes earlier paths on the same order in
+this client. Keep MTC renewal and revocation disabled until issuer-specific support has been
+established.
 
 ### Recover an interrupted order
 

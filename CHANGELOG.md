@@ -32,6 +32,10 @@
   same destination. Independent references on unrelated targets remain usable.
 - Check that a saved collection's nonce requests settled at zero before a fallback or signed
   successor could have used them. Keep terminal charges when no successor was sent.
+- Recognize an unambiguous HTTP 400 `invalidProfile` refusal on a profiled order or submission.
+  Preserve the selected profile and require a fresh decision before any further work.
+- Keep an interrupted alternate closed in the volatile observer after cancellation or deadline
+  expiry following handoff. Preserve its charge and the accepted primary.
 
 ## 0.1.0 - 2026-12-24
 

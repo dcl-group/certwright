@@ -106,6 +106,12 @@ Only explicit rejection at attachment permits another independently admitted vis
 Cancellation or loss of the result cannot reopen it. A durable observer must serialize its own graph
 checks and publication in the protected store.
 
+On cancellation or deadline expiry after handoff of an alternate, the volatile observer also closes
+that destination if decoding never finished. Reject visits through any alias before allocating
+another attempt. The original debit survives. Independent destinations can use the remaining grant
+if no scope-wide hold applies. A caller with durable records must reconcile uncertainty in its own
+store.
+
 The [live timer](../../dev/certwright/src/certificate/poll.rs) carries a paired UTC and monotonic
 observation. For the first visit pass no approval. For a later visit call `PathRef::pending`, apply
 the caller's policy and use `PollSchedule::approve` with the chosen UTC instant. Compare the
@@ -113,10 +119,11 @@ attempt, collection, destination and timer again before using that decision. A f
 correction cannot shorten the monotonic interval. A backward correction can delay dispatch or stop
 transport handoff. On recovery compute the remaining interval from trusted UTC once in a fresh
 client clock domain. Rebinding the same pending attempt in that client preserves its first monotonic
-floor and requires a new approval. Keep one origin per destination in the bounded order lineage.
-Only a new 202 replaces it. Persist the original advice and caller decision separately. Never
-serialize ticks, transfer an approval between clients or infer an immediate poll from missing
-advice. A provider hold is independent and can stop the entire scope.
+floor and requires a new approval. A successful MTC rebind retires the earlier path handles on that
+order, including attempts still waiting to dispatch. Keep one origin per destination in the bounded
+order lineage. Only a new 202 replaces it. Persist the original advice and caller decision
+separately. Never serialize ticks, transfer an approval between clients or infer an immediate poll
+from missing advice. A provider hold is independent and can stop the entire scope.
 
 Charge a collection for primary and subsequent path retrievals. Bound unique paths, elapsed time,
 bytes and admitted attempts including retries. Persist visited targets and remaining budgets across

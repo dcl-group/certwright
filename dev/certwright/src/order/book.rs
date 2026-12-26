@@ -26,6 +26,8 @@ struct Table {
 struct Entry {
     #[cfg(feature = "mtc")]
     poll_origins: crate::certificate::PollOrigins,
+    #[cfg(feature = "mtc")]
+    paths: Option<Arc<()>>,
     // Comparison baseline only. A slower response may tighten these restrictions
     // without publishing a revision or renewing the permission in current.
     known: OrderReference,
@@ -82,6 +84,7 @@ impl Entry {
 
 // Design §7.2. A sibling may still be unread at approval. Learning its
 // name must withdraw only the orders that do not include that name.
+#[derive(Clone)]
 pub(crate) enum Dependency {
     Epoch(Weak<()>),
     Member(Arc<OnceLock<DnsName>>, DnsNames),
@@ -116,7 +119,10 @@ impl Guard {
                 .is_none_or(|rows| rows.iter().all(Dependency::live))
     }
 
-    pub(crate) fn restricted(&self, rows: Vec<Dependency>) -> Self {
+    pub(crate) fn restricted(&self, mut rows: Vec<Dependency>) -> Self {
+        if let Some(prior) = &self.dependencies {
+            rows.extend_from_slice(prior);
+        }
         Self {
             dependencies: Some(rows.into()),
             ..self.clone()
@@ -158,6 +164,23 @@ impl OrderBook {
         }
     }
 
+    // Install a new generation only after a successful MTC rebind. Clones of the
+    // previous graph cannot keep their authority through another scheduling decision.
+    #[cfg(feature = "mtc")]
+    pub(crate) fn path_epoch(
+        &self,
+        guard: &Guard,
+        replacement: Option<Arc<()>>,
+    ) -> Result<Weak<()>, FailureKind> {
+        let mut table = self.table()?;
+        self.current(guard)?;
+        let row = table.by_guard(guard)?;
+        if replacement.is_some() {
+            row.paths = replacement;
+        }
+        Ok(Arc::downgrade(row.paths.get_or_insert_with(Arc::default)))
+    }
+
     // Keep timing data on its order row. No clock or external callback runs under
     // this lock and no temporary strong reference can extend the order permission.
     #[cfg(feature = "mtc")]
@@ -171,11 +194,7 @@ impl OrderBook {
     ) -> Result<Arc<crate::certificate::PollOrigin>, FailureKind> {
         let mut table = self.table()?;
         self.current(guard)?;
-        let row = table
-            .entries
-            .iter_mut()
-            .find(|row| guard.order.ptr_eq(&Arc::downgrade(&row.current)))
-            .ok_or(FailureKind::BindingMismatch)?;
+        let row = table.by_guard(guard)?;
         row.poll_origins.bind(target, attempt, sample, budget)
     }
 
@@ -304,6 +323,14 @@ pub(super) enum Change {
 }
 
 impl Table {
+    #[cfg(feature = "mtc")]
+    fn by_guard(&mut self, guard: &Guard) -> Result<&mut Entry, FailureKind> {
+        self.entries
+            .iter_mut()
+            .find(|row| guard.order.ptr_eq(&Arc::downgrade(&row.current)))
+            .ok_or(FailureKind::BindingMismatch)
+    }
+
     fn entry(&mut self, reference: &OrderReference) -> Result<&mut Entry, FailureKind> {
         let intent = reference.intent();
         if self.conflicts.contains(&intent.creation()) {
@@ -328,6 +355,8 @@ impl Table {
         self.entries.push(Entry {
             #[cfg(feature = "mtc")]
             poll_origins: crate::certificate::PollOrigins::default(),
+            #[cfg(feature = "mtc")]
+            paths: None,
             known: reference.clone(),
             current: Arc::new(()),
             revision: 0,

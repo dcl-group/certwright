@@ -227,6 +227,16 @@ pub struct CertificateRef {
 redacted!(CertificateRef);
 
 impl CertificateRef {
+    #[cfg(feature = "mtc")]
+    pub(crate) fn with_path_epoch(&self, epoch: std::sync::Weak<()>) -> Self {
+        let mut result = self.clone();
+        result.view.guard = self
+            .view
+            .guard
+            .restricted(vec![super::Dependency::Epoch(epoch)]);
+        result
+    }
+
     /// Bound primary URL. Never follow a redirect from this resource.
     #[must_use]
     pub const fn url(&self) -> &Target {

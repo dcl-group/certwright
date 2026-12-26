@@ -32,6 +32,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// charge, and recheck all source bindings at admission and dispatch. A separate caller
     /// decision and operation are required for each new request. For MTC, use
     /// `download_mtc_path` and check the restored timer even on a newly ordinary edge.
+    /// A successful MTC rebind supersedes earlier path handles for the same order on
+    /// this client. Reapprove pending polls on the returned handles.
     ///
     /// # Errors
     ///
@@ -99,7 +101,17 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Ok(Vec::new());
         }
+        #[cfg(feature = "mtc")]
+        let next = (collection.dialect() == crate::RecordDialect::Mtc09Tai08)
+            .then(|| std::sync::Arc::new(()));
+        #[cfg(feature = "mtc")]
+        let rebound = next
+            .as_ref()
+            .map(|epoch| certificate.with_path_epoch(std::sync::Arc::downgrade(epoch)));
         let mut paths = history.rebind(
+            #[cfg(feature = "mtc")]
+            rebound.as_ref().unwrap_or(certificate),
+            #[cfg(not(feature = "mtc"))]
             certificate,
             collection,
             &root.0,
@@ -127,6 +139,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         }
         self.orders.current(&certificate.view.guard)?;
         self.current_for(&directory)?;
+        #[cfg(feature = "mtc")]
+        if let Some(epoch) = next {
+            self.orders
+                .path_epoch(&certificate.view.guard, Some(epoch))?;
+        }
         Ok(paths)
     }
 }

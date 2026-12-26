@@ -541,8 +541,20 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         formats: &Formats,
         budget: &CollectionBudget,
     ) -> Outcome<Primary> {
+        #[cfg(feature = "mtc")]
+        let certificate = if formats.is_mtc() {
+            let epoch = self
+                .orders
+                .path_epoch(&certificate.view.guard, None)
+                .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
+            certificate.with_path_epoch(epoch)
+        } else {
+            certificate.clone()
+        };
+        #[cfg(not(feature = "mtc"))]
+        let certificate = certificate.clone();
         let request = Download {
-            certificate: certificate.clone(),
+            certificate,
             path: None,
             #[cfg(feature = "mtc")]
             poll: None,

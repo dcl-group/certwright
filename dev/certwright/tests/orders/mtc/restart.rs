@@ -72,30 +72,94 @@ fn order_body(p: &Peer, issued: bool) -> String {
     )
 }
 
-fn issue(p: &Peer, account: &Bound<'_>, capability: &MtcCapability, csr: &str) -> OrderSnapshot {
+fn selected_input(p: &Peer, capability: &MtcCapability) -> OrderInput {
     let limits = p.client.limits();
     let directory = p.client.cached_directory().unwrap().unwrap();
     let names = DnsNames::parse(["leaf.test"], limits).unwrap();
     let selected = directory.select_profile(PROFILE, limits).unwrap();
-    let input = OrderInput::new(names)
+    OrderInput::new(names)
         .with_mtc(selected, capability)
-        .unwrap();
-    let payload =
-        r#"{"identifiers":[{"type":"dns","value":"leaf.test"}],"profile":"private-\"TLS\\β"}"#;
+        .unwrap()
+}
+
+const ORDER_REQUEST: &str =
+    r#"{"identifiers":[{"type":"dns","value":"leaf.test"}],"profile":"private-\"TLS\\β"}"#;
+
+fn select(p: &Peer, account: &Bound<'_>, capability: &MtcCapability) -> OrderSnapshot {
     p.nonce("Aw");
     p.queue(
         p.kid(
             NEW_ORDER,
             "Aw",
-            payload,
+            ORDER_REQUEST,
             &located(&order_body(p, false)).nonce("BA"),
         )
         .effect(),
     );
-    let created = p
-        .run(p.client.new_order(&p.op(), account, input))
-        .unwrap()
-        .value;
+    p.run(
+        p.client
+            .new_order(&p.op(), account, selected_input(p, capability)),
+    )
+    .unwrap()
+    .value
+}
+
+#[test]
+fn invalid_profile_stops_mtc_creation_and_finalization_without_downgrade() {
+    let problem = r#"{"type":"urn:ietf:params:acme:error:invalidProfile"}"#;
+    for (finalize, count, effects) in [(false, 5, &[3][..]), (true, 6, &[3, 5][..])] {
+        crate::peer::mtc_script(
+            Formats::MtcFlexible,
+            count,
+            effects,
+            NOW,
+            |p, account, capability| {
+                let reply = Reply::problem(400, problem);
+                let (purpose, failure) = if finalize {
+                    let ready = select(p, account, &capability).ready().unwrap();
+                    let csr = mtc_fixture::CSR;
+                    let mut bytes = vec![0; csr.len()];
+                    let der = Base64UrlUnpadded::decode(csr, &mut bytes).unwrap();
+                    p.queue(p.kid(FINALIZE, "BA", &format!(r#"{{"csr":"{csr}"}}"#), &reply));
+                    (
+                        Purpose::Finalize,
+                        p.run(p.client.finalize_csr(&p.op(), account, &ready, der))
+                            .unwrap_err(),
+                    )
+                } else {
+                    p.nonce("Aw");
+                    p.queue(p.kid(NEW_ORDER, "Aw", ORDER_REQUEST, &reply));
+                    let input = selected_input(p, &capability);
+                    (
+                        Purpose::NewOrder,
+                        p.run(p.client.new_order(&p.op(), account, input))
+                            .unwrap_err(),
+                    )
+                };
+                let row = post(
+                    &failure.evidence,
+                    purpose,
+                    400,
+                    certwright::Certainty::Rejected,
+                );
+                let refusal = row.rejection.unwrap();
+                assert!(refusal.acknowledged && row.settled);
+                assert_eq!(refusal.reason, certwright::Rejection::InvalidProfile);
+                assert_eq!(failure.creation_action(), certwright::CreationAction::Stop);
+                assert!(failure.evidence.provisional_order.is_none());
+                if finalize {
+                    assert_eq!(
+                        row.pin.as_ref().unwrap().released,
+                        Some(certwright::ReleaseKind::Settled)
+                    );
+                }
+            },
+        );
+    }
+}
+
+fn issue(p: &Peer, account: &Bound<'_>, capability: &MtcCapability, csr: &str) -> OrderSnapshot {
+    let created = select(p, account, capability);
     let ready = created.ready().unwrap();
     let mut buffer = vec![0; csr.len()];
     let der = Base64UrlUnpadded::decode(csr, &mut buffer).unwrap();
@@ -360,8 +424,19 @@ fn check_rebound_floor(p: &Peer, client: &Host<'_>, account: &Bound<'_>, path: &
     assert_eq!(p.signatures(), before);
 }
 
+fn check_completed(prior: &CollectionRecord, after: &CollectionRecord, pair: Pair<'_>) {
+    let budget = prior.budget();
+    assert_eq!(after.spent_bytes(), budget.byte_limit());
+    assert_eq!(after.attempts_used(), budget.attempt_limit());
+    assert_eq!(after.targets(), prior.targets());
+    assert!(after.pending().is_empty());
+    assert!(after.alternates()[0].properties().is_some());
+    assert!(after.primary().unwrap().pem() == pair.primary.as_bytes());
+    assert!(after.alternates()[0].pem() == pair.extra.as_bytes());
+}
+
 fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
-    let (bytes, next) = (pair.primary, pair.extra);
+    let next = pair.extra;
     // Exactly one registration, creation and finalization. Eight original exchanges,
     // four fresh reads (including the account nonce), then HEAD and one due poll.
     crate::peer::mtc_script(
@@ -371,7 +446,6 @@ fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
         NOW,
         |p, account, capability| {
             let (saved, prior) = checkpoint(p, account, &capability, pair);
-            let budget = *prior.budget();
             let (client, log) = restart(p, &prior);
             p.utc.store(NOW + 30, Relaxed);
             let (directory, user, order) = read(p, &client, &saved);
@@ -404,7 +478,11 @@ fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
             check_rebound_floor(p, &client, &active, &jumped[0]);
             // The new client started its own monotonic wait on rebind at t=30.
             p.ticks.store(60, Relaxed);
+            reject_cross_rebind(p, &client, &active, path, &poll);
             reject_cross_rebind(p, &client, &active, &rebound[0], &poll);
+            let path = &jumped[0];
+            reject_cross_rebind(p, &client, &active, path, &poll);
+            let poll = path.pending().unwrap().unwrap().approve(at(90)).unwrap();
             p.nonce("DQ");
             queue(
                 p,
@@ -447,13 +525,7 @@ fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
             p.debits
                 .set(p.debits.get().checked_add(journal.completed).unwrap());
             drop(journal);
-            assert_eq!(after.spent_bytes(), budget.byte_limit());
-            assert_eq!(after.attempts_used(), budget.attempt_limit());
-            assert_eq!(after.targets(), prior.targets());
-            assert!(after.pending().is_empty());
-            assert!(after.alternates()[0].properties().is_some());
-            assert!(after.primary().unwrap().pem() == bytes.as_bytes());
-            assert!(after.alternates()[0].pem() == next.as_bytes());
+            check_completed(&prior, &after, pair);
             check(&after);
             assert_eq!(
                 client.resume_paths(&user, cert, &after).unwrap_err(),
