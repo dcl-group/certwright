@@ -76,9 +76,33 @@ compiler. An initial cache reuse returned the old 216-case suite on Rust 1.101.0
 comparison detected the omission. Both compilers rebuilt the library and test executable before the
 reported runs.
 
+## Delivery and recovery recheck
+
+The follow-up on `577520a8f7ced89e713015a988f4727c0427fec9` used tree
+`6d4386db49f721b16e4e3176c719eeb4f96bc403`. Running the inventory command above on this revision
+gives SHA-256 `b6e43da4c8175a3992718344a8b52861ecd02b78bad6d289838cfbbe579a32cd` for 583 files. Rust
+1.99.0 and 1.101.0 passed the same 1,232 all-feature cases and 20 package policy checks. The minimum
+compiler passed the 542 paired cases with extracted packages. Each compiler rebuilt the optimized
+library and order suite, ran all 226 order cases at 1, 4 and 12 threads and repeated ten recovery
+and interruption cases 16 times in separate processes.
+
+The previous tests stopped at headers. A stop after settlement could still leave a decoded 202
+eligible for another request. The [updated visits](../../dev/certwright/tests/orders/mtc/visits.rs)
+stop at both points and lose a settlement acknowledgment. A recorded schedule alone cannot authorize
+another visit. An independent destination receives the exact residual credit for both complete and
+interrupted reads.
+
+The [new rebind cases](../../dev/certwright/tests/orders/mtc/restart/rebind.rs) exercise a provider
+error, a changed poll digest at full reservation, an expiry after the clock sample, a plan's
+certificate reference and two overlapping restorations. A failed rebind preserves the previous
+timing origin. When the reserved dispatch is reconciled as a new 202, the original ledger and the
+new timer are both retained. These tests cover client-side permission checks with a surviving
+supervisor. The application must also authenticate and serialize its own storage transactions.
+
 ## Scope
 
 These loopback responses test the ACME exchange and the client's interpretation of supplied
-verification results. The syntax fixtures do not establish proof validity. Independent issuance,
-relying-party credential selection, public provider support, production storage, MTC renewal and
-revocation are separate claims. No public ACME request or external DNS change was made.
+verification results. The syntax fixtures do not establish proof validity. The
+[independent lab](phase-9.md) records separate proof and TLS credential selection checks. Public
+provider support, production storage, MTC renewal and revocation remain separate claims. No public
+ACME request or external DNS change was made.
