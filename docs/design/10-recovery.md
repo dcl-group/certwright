@@ -280,6 +280,11 @@ if a date cannot be derived. Absent `next_poll` does not authorize an immediate 
 edge was recorded after the 202. On a completed new result replace or remove the pending row
 atomically with the target state.
 
+For either dialect a nonce HEAD that precedes a fallback GET or a parent POST must be settled at
+zero. A fallback GET preceding the POST must also be settled at zero. Only a bodyless success can
+supply the nonce for that POST. Preserve terminal child charges when no successor was sent. Zero
+alone cannot establish status or nonce usability. Check the original observations separately.
+
 The dispatch ledger belongs to the caller's store. Its rows are separate from the versioned JSON
 resource kinds. Require an authenticated complete ledger for the referenced revision. Each dispatch
 row has `attempt: id`, `collection: id`, `target: hash` of the exact approved URL, `reserved: u64`,

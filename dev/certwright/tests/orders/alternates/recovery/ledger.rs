@@ -164,6 +164,24 @@ fn nonce_only_alternate_work_still_requires_the_approved_source_and_never_charge
             assert_eq!(recovered.spent_bytes(), stored.spent_bytes() + 3);
             assert_eq!(recovered.targets(), stored.targets());
         });
+        // An interrupted HEAD is readable by itself, even with no byte allowance.
+        // It cannot have enabled the fallback in this same operation.
+        for charge in [CollectionCharge::Reserved, CollectionCharge::Forfeited] {
+            let mut interrupted = rows(s);
+            let mut child = head;
+            child.0.charge = charge;
+            interrupted.push(child);
+            with_rows(s, interrupted.clone(), &operations, |valid| {
+                let recovered = case.round_trip(valid);
+                assert_eq!(recovered.targets(), stored.targets());
+                assert_eq!(
+                    recovered.outstanding(),
+                    u32::from(charge == CollectionCharge::Reserved)
+                );
+            });
+            interrupted.push(fallback);
+            with_rows(s, interrupted, &operations, |bad| case.reject(bad));
+        }
         for index in [table.len() - 2, table.len() - 1] {
             let mut altered = table.clone();
             altered[index].1.selection = None;
@@ -178,6 +196,54 @@ fn nonce_only_alternate_work_still_requires_the_approved_source_and_never_charge
         with_rows(s, altered, &operations, |bad| case.reject(bad));
         table.remove(last);
         with_rows(s, table, &operations, |bad| case.reject(bad));
+    });
+}
+
+#[test]
+fn a_dispatched_alternate_requires_zero_settlement_on_its_own_nonce_children() {
+    use certwright::CollectionCharge::{Forfeited, Reserved, Settled};
+
+    scenario(|case| {
+        let s = &case.snapshot;
+        let stored = case.round_trip(s);
+        // The parent POST failed without an artifact. Its dispatch still implies
+        // that any acquisition finished. Sort GET before HEAD to exercise opaque IDs.
+        let mut head = failed(s);
+        identify(&mut head, 212);
+        head.0.method = Method::Head;
+        head.0.purpose = Purpose::NewNonce;
+        head.0.target = s.collection.nonce.unwrap();
+        head.0.reserved = 0;
+        let mut get = head;
+        identify(&mut get, 211);
+        get.0.method = Method::Get;
+        get.0.reserved = 32;
+        for (head_charge, fallback, valid) in [
+            (Settled(0), None, true),
+            (Reserved, None, false),
+            (Forfeited, None, false),
+            (Settled(0), Some(Settled(0)), true),
+            (Settled(0), Some(Settled(3)), false),
+            (Settled(0), Some(Reserved), false),
+            (Settled(0), Some(Forfeited), false),
+        ] {
+            let mut table = rows(s);
+            head.0.charge = head_charge;
+            table.push(head);
+            if let Some(charge) = fallback {
+                get.0.charge = charge;
+                table.push(get);
+            }
+            with_rows(s, table, s.operations, |changed| {
+                if valid {
+                    let recovered = case.round_trip(changed);
+                    assert_eq!(recovered.spent_bytes(), stored.spent_bytes());
+                    assert_eq!(recovered.targets(), stored.targets());
+                } else {
+                    case.reject(changed);
+                }
+            });
+        }
     });
 }
 

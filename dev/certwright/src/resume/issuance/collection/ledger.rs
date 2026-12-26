@@ -333,20 +333,23 @@ fn operations(input: &Input<'_>) -> Result<(), ResumeError> {
         // a nonce. Every retry uses a valid replacement from its rejection.
         let count = |method| group.iter().filter(|row| row.method == method).count();
         let heads = count(Method::Head);
-        if heads > 1 || count(Method::Get) > heads || count(Method::Post) > usize::from(MAX_POSTS) {
+        let gets = count(Method::Get);
+        let posts = count(Method::Post);
+        if heads > 1 || gets > heads || posts > usize::from(MAX_POSTS) {
             return Err(ResumeError::InvalidRecord);
         }
-        // A nonce child must settle before its fallback or parent can dispatch.
-        if input.snapshot.formats.is_mtc()
-            && group.iter().any(|row| {
-                row.charge == CollectionCharge::Reserved
-                    && match row.method {
-                        Method::Head => group.len() != 1,
-                        Method::Get => count(Method::Post) != 0,
-                        Method::Post => false,
-                    }
-            })
-        {
+        // RFC 8555 §7.2, RFC 9112 §6.3 and design §5.2. Even a HEAD 405/501 must
+        // settle before fallback. Only a bodyless GET 204 can lead to a POST.
+        // Zero settlement is necessary, never proof of status or nonce usability.
+        // A terminal child can retain a reservation, forfeiture or GET error charge.
+        if group.iter().any(|row| {
+            let has_successor = match row.method {
+                Method::Head => gets != 0 || posts != 0,
+                Method::Get => posts != 0,
+                Method::Post => false,
+            };
+            has_successor && row.charge != CollectionCharge::Settled(0)
+        }) {
             return Err(ResumeError::BindingMismatch);
         }
     }

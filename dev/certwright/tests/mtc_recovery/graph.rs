@@ -747,6 +747,112 @@ fn an_open_nonce_holds_the_pending_destination_without_spending_another_path_slo
 }
 
 #[test]
+fn nonce_settlements_are_checked_per_operation_even_for_a_pending_path() {
+    use certwright::CollectionCharge::{Forfeited, Reserved, Settled};
+
+    let cx = Context::new(Formats::MtcFlexible);
+    cx.exercise(&Case::default(), |snapshot| {
+        let nonce = Target::parse("https://ca.example/nonce", &cx.limits).unwrap();
+        let base = cx.round_trip(snapshot);
+        let bytes = base.encode().unwrap();
+        // Replace the superseded 202 with HEAD and GET. They either belong to the
+        // remaining 202 POST or to a separate operation that stopped before its POST.
+        // The sorted attempt table puts POST before GET before HEAD.
+        for (same_operation, head, get, valid) in [
+            (true, Settled(0), Settled(0), true),
+            (true, Settled(0), Settled(1), false),
+            (true, Settled(0), Forfeited, false),
+            (true, Settled(0), Reserved, false),
+            (false, Forfeited, Settled(0), false),
+            (false, Reserved, Settled(0), false),
+            (false, Settled(0), Settled(1), true),
+            (false, Settled(0), Forfeited, true),
+            (false, Settled(0), Reserved, true),
+        ] {
+            let mut paths = snapshot.paths;
+            let mut operations = if same_operation {
+                paths.operations[..4].to_vec()
+            } else {
+                paths.operations.to_vec()
+            };
+            let mut attempts = paths.collection.attempts[..4].to_vec();
+            let mut proofs = paths.attempts[..4].to_vec();
+            let mut debits = paths.collection.debits[..4].to_vec();
+            let post = attempts[3];
+            assert_eq!(post.id, snapshot.pending[0].attempt);
+            if same_operation {
+                attempts[3].attempt_limit = 3;
+            }
+            let binding = &mut operations.last_mut().unwrap().binding;
+            binding.attempt_limit = 3;
+            binding.nonce = Some(&nonce);
+            for (id, method, reserved, charge) in [
+                (observation(31), Method::Get, 32, get),
+                (observation(32), Method::Head, 0, head),
+            ] {
+                attempts.push(CollectionDispatch {
+                    id,
+                    operation: binding.operation,
+                    attempt_limit: binding.attempt_limit,
+                    method,
+                    purpose: Purpose::NewNonce,
+                    target: &nonce,
+                    reserved,
+                    charge,
+                    ..post
+                });
+                proofs.push(PathAttempt {
+                    id,
+                    ..paths.attempts[3]
+                });
+                debits.push(CollectionDebit {
+                    attempt: id.attempt(),
+                    collection: post.collection,
+                    target: hash(nonce.as_str().as_bytes()),
+                    reserved,
+                    charge,
+                });
+            }
+            paths.operations = &operations;
+            paths.attempts = &proofs;
+            paths.collection.attempts = &attempts;
+            paths.collection.debits = &debits;
+            let changed = MtcSnapshot {
+                paths,
+                visits: &snapshot.visits[1..],
+                ..*snapshot
+            };
+            if valid {
+                let restored = cx.round_trip(&changed);
+                assert_eq!(restored.targets(), base.targets());
+                assert_eq!(restored.attempts_used(), 6);
+                assert_eq!(restored.pending()[0].observed_by(), post.id);
+                let fallback_bytes = match get {
+                    Settled(n) => n,
+                    Forfeited => 32,
+                    _ => 0,
+                };
+                assert_eq!(
+                    restored.spent_bytes(),
+                    base.spent_bytes()
+                        .checked_sub(7)
+                        .unwrap()
+                        .checked_add(fallback_bytes)
+                        .unwrap()
+                );
+                assert_eq!(
+                    restored.reserved_bytes(),
+                    if get == Reserved { 32 } else { 0 }
+                );
+            } else {
+                assert!(cx.project(&changed).is_err());
+                assert!(cx.decode(bytes.as_bytes(), &changed).is_err());
+            }
+        }
+    });
+}
+
+#[test]
 fn separate_active_timers_round_trip_in_store_order_and_cannot_alias_one_another() {
     let cx = Context::new(Formats::MtcFlexible);
     cx.exercise(&Case::default(), |snapshot| {
