@@ -99,6 +99,28 @@ timing origin. When the reserved dispatch is reconciled as a new 202, the origin
 new timer are both retained. These tests cover client-side permission checks with a surviving
 supervisor. The application must also authenticate and serialize its own storage transactions.
 
+## Compatibility with the published pair
+
+The [0.1.0 archives](0.1.0.md#published-artifacts) passed all 469 original paired consumer cases on
+Rust 1.99.0 and 1.101.0. Against the development archives from `577520a`, the unchanged suite passed
+468 cases on each compiler. The sole failing assertion in
+[`only_created_can_supply_a_location_and_invalid_profile_never_falls_back`](https://github.com/dcl-group/certwright/blob/v0.1.0/dev/certwright/tests/orders/creation.rs#L339-L384)
+expected `Certainty::Unknown` after an explicit HTTP 400 profile refusal. The client now reports
+`Certainty::Rejected` and `CreationAction::Stop` for that case under the
+[documented conditions](../design/06-directory-accounts.md#61-discovery).
+
+In a separate copy of the test, changing just those two expectations for status 400 passed on both
+compilers. The assertions on request counts, other statuses, the missing order and the absence of a
+fallback stayed unchanged. Retain the old failure in comparisons with 0.1.0. The
+[current test](../../dev/certwright/tests/orders/creation.rs) also checks the acknowledged, settled
+refusal and ambiguous responses.
+
+An additional 58 account, order reference and v1 record cases passed with both sets of archives on
+each compiler. They include the original byte-for-byte account projection and all five
+[issuance document projections](../../dev/certwright/tests/issuance_records.rs). These comparisons
+exercise the public workflow and record contracts. They cannot establish compatibility for an
+application's private database or policy.
+
 ## Scope
 
 These loopback responses test the ACME exchange and the client's interpretation of supplied

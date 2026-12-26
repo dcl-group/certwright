@@ -334,6 +334,11 @@ An unambiguous HTTP 400 `invalidProfile` problem on a profiled creation or final
 the selected profile. A new submission needs a fresh ready read and a separate decision on the
 identical CSR. No fallback or automatic retry occurs.
 
+When migrating from 0.1.0, update any handler for a profiled creation that previously treated this
+complete refusal as an unknown outcome. It now yields `Certainty::Rejected` and
+`CreationAction::Stop`. A nested problem, a contradictory status or an unsolicited profile refusal
+cannot establish this result.
+
 ### Diagnose an invalid order
 
 An order can fail while its last observed authorizations are still pending. Stop issuance and check
