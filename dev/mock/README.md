@@ -62,6 +62,11 @@ no new key exchange and reports no group. Use `group.iana_id()` to compare the e
 including other groups negotiated by the default peer. `TlsGroup::Other` is for reporting only. An
 observed group says nothing about the certificate's signing algorithm.
 
+For a TLS-only check, require `event.close_notify_before_request == Some(true)` and zero request
+bytes. An abrupt disconnect on that first read yields `Some(false)`. Both cases retain
+`Outcome::Disconnected`. The field stays absent when any request byte arrives or the first read
+never completes.
+
 ## Checking signed requests
 
 Use the signed step builders for a script that must check an ACME request before recording its

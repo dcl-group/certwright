@@ -3,9 +3,9 @@
 use std::{sync::atomic::Ordering::SeqCst, thread, time::Duration};
 
 use certwright::{
-    CancelSignal, Certainty, CorrelationToken, EitherTransport, FailureKind, HttpWrite,
-    HttpsTransport, Method, NegotiatedTls, NeverCancel, OperationContext, OperationId, Outcome,
-    Purpose, RoutingPolicy, Stage, Target, TlsGroup, TlsPolicy, TlsVersion, Transport,
+    CancelSignal, Certainty, CorrelationToken, EitherTransport, FailureKind, HttpWrite, Method,
+    NegotiatedTls, NeverCancel, OperationContext, OperationId, Outcome, Purpose, RoutingPolicy,
+    Stage, Target, TlsGroup, TlsPolicy, TlsVersion, Transport,
 };
 use certwright_mock::{Alpn, Barrier, MockServer, Outcome as PeerOutcome, TlsGroup as Group};
 use tokio::runtime::Builder;
@@ -79,6 +79,9 @@ fn check_connection(
 
     let event = peer.wait_done(1, TIMEOUT).unwrap();
     compare(&event, row);
+    if result.is_ok() {
+        assert_eq!(event.close_notify_before_request, Some(true));
+    }
     let expected = if event.tls.is_some() {
         PeerOutcome::Disconnected
     } else {
@@ -163,6 +166,12 @@ fn missing_alpn_retains_the_authenticated_pair_but_untrusted_peers_do_not() {
 
 #[test]
 fn only_the_selected_https_adapter_can_probe_the_approved_ari_route() {
+    for left in [false, true] {
+        check_ari_route(left);
+    }
+}
+
+fn check_ari_route(left: bool) {
     let directory = MockServer::start().unwrap();
     let ari = MockServer::start_with_group(Group::X25519).unwrap();
     let target = Target::parse(&format!("{}/renewal", ari.origin()), &limits()).unwrap();
@@ -180,7 +189,11 @@ fn only_the_selected_https_adapter_can_probe_the_approved_ari_route() {
         } else {
             EitherTransport::right(https)
         };
-        let nested = EitherTransport::<HttpsTransport<Pinned>, _>::right(selected);
+        let nested = if left {
+            EitherTransport::left(selected)
+        } else {
+            EitherTransport::right(selected)
+        };
         probe(nested, &policy, purpose, &target, &NeverCancel)
     };
     for (custom, purpose, kind) in [

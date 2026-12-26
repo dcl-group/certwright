@@ -298,7 +298,7 @@ fn a_waiter_can_cancel_probe_delivery_during_slot_release() {
         .await;
         peer.wait_paused(id, at, TIMEOUT).unwrap();
         let waker = Waker::from(Arc::new(CancelOnWake(Arc::clone(&signal))));
-        let mut waiter = Box::pin(client.directory(&waiting, directory));
+        let mut waiter = std::pin::pin!(client.directory(&waiting, directory));
         assert!(
             waiter
                 .as_mut()

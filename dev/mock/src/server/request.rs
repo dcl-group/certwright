@@ -140,12 +140,25 @@ async fn read_some(
     control: &Control,
     buffer: &mut [u8],
 ) -> Result<usize, Outcome> {
-    let n = tls.read(buffer).await.map_err(|_| Outcome::Disconnected)?;
-    if n == 0 {
-        return Err(Outcome::Disconnected);
+    if buffer.is_empty() {
+        return Err(Outcome::InvalidRequest);
     }
-    control.record_input(n);
-    Ok(n)
+    match tls.read(buffer).await {
+        Ok(n) if n > 0 => {
+            control.record_input(n);
+            Ok(n)
+        }
+        end => {
+            // RFC 5246 §7.2.1 and RFC 8446 §6.1. On a nonempty read the TLS
+            // decoder reports an abrupt EOF as an error.
+            control.update(|event| {
+                if event.request_bytes == 0 {
+                    event.close_notify_before_request = Some(matches!(end, Ok(0)));
+                }
+            });
+            Err(Outcome::Disconnected)
+        }
+    }
 }
 
 fn parse(head: &[u8], step: Option<&Step>) -> Result<(usize, bool), Outcome> {

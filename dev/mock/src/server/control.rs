@@ -64,6 +64,10 @@ pub struct Event {
     pub sni_present: bool,
     /// Whether the handshake resumed a session. Absent if no handshake kind was observed.
     pub resumed: Option<bool>,
+    /// If the first request read ended without a byte, did the TLS reader report
+    /// `close_notify`? A read error yields `Some(false)`. Absent if the read never
+    /// finished or any request byte arrived.
+    pub close_notify_before_request: Option<bool>,
     /// Whether a complete, supported request was read, including a mismatched one.
     pub request: bool,
     /// Whether the script's synthetic effect occurred.
@@ -183,6 +187,7 @@ impl Control {
             group: None,
             sni_present: false,
             resumed: None,
+            close_notify_before_request: None,
             request: false,
             effect: false,
             request_bytes: 0,

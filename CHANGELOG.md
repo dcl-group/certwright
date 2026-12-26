@@ -13,6 +13,7 @@
   HTTPS exchange. The default `PreferHybrid` keeps compatibility. Examine each attempt's negotiated
   version and group, including after an HTTP failure.
 - The mock can restrict TLS 1.3 to one group and reports the observed selection independently.
+  `Event::close_notify_before_request` distinguishes a clean TLS-only close from an abrupt one.
 - The optional `mtc` feature decodes certificate properties under Trust Anchor IDs draft 08. It
   preserves the binary list, typed anchor IDs and group ranges, and unknown entries.
 - Applications can select MTC draft 09 for one advertised profile and leaf algorithm. Choose

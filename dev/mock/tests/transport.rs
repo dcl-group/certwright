@@ -961,6 +961,41 @@ fn the_peer_observes_client_closure_separately_from_server_timeout() -> TestResu
 }
 
 #[test]
+fn a_tls_close_before_http_is_distinct_from_disconnection_or_a_partial_request() -> TestResult {
+    // RFC 5246 §7.2.1 and RFC 8446 §6.1. Only a TLS alert authenticates the end.
+    for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
+        let peer = MockServer::start_with(version)?;
+        for (partial, notify) in [(false, true), (false, false), (true, true)] {
+            let id = peer.enqueue(ordinary()?.pause_at(Barrier::BeforeRequest)?)?;
+            let mut tls = connect(peer.addr(), peer.root_der(), "localhost")?;
+            peer.wait_paused(id, Barrier::BeforeRequest, WAIT)?;
+            if partial {
+                tls.write_all(b"G")?;
+            }
+            if notify {
+                tls.conn.send_close_notify();
+                tls.flush()?;
+            } else {
+                tls.sock.shutdown(std::net::Shutdown::Write)?;
+            }
+            peer.release(id, Barrier::BeforeRequest)?;
+            let event = peer.wait_done(id, WAIT)?;
+            assert_eq!(event.outcome, Outcome::Disconnected);
+            assert_eq!(
+                event.close_notify_before_request,
+                (!partial).then_some(notify)
+            );
+            assert_eq!(
+                (event.request_bytes, event.response_bytes),
+                (usize::from(partial), 0)
+            );
+        }
+        assert_eq!(peer.shutdown()?.requests, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn http2_negotiation_ends_before_request_processing() -> TestResult {
     for version in [TlsVersion::Tls12, TlsVersion::Tls13] {
         let peer = MockServer::start_with_alpn(version, Alpn::Http2Only)?;
