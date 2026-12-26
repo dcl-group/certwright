@@ -33,7 +33,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// decision and operation are required for each new request. For MTC, use
     /// `download_mtc_path` and check the restored timer even on a newly ordinary edge.
     /// A successful MTC rebind supersedes earlier path handles for the same order on
-    /// this client. Reapprove pending polls on the returned handles.
+    /// this client, even when no new handles are available. Reapprove pending
+    /// polls on the returned handles.
     ///
     /// # Errors
     ///
@@ -94,13 +95,6 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Err(FailureKind::BudgetExhausted);
         }
-        if collection
-            .spent_bytes()
-            .checked_add(collection.reserved_bytes())
-            == Some(collection.budget().byte_limit())
-        {
-            return Ok(Vec::new());
-        }
         #[cfg(feature = "mtc")]
         let next = (collection.dialect() == crate::RecordDialect::Mtc09Tai08)
             .then(|| std::sync::Arc::new(()));
@@ -158,6 +152,15 @@ impl Restored {
         #[cfg(feature = "mtc")] clock: &impl Clock,
         #[cfg(feature = "mtc")] orders: &crate::order::OrderBook,
     ) -> Result<Vec<PathRef>, FailureKind> {
+        // Even an empty result must pass the caller's final checks and retire
+        // earlier MTC handles. Outstanding credit cannot fund a new visit.
+        if collection
+            .spent_bytes()
+            .checked_add(collection.reserved_bytes())
+            == Some(collection.budget().byte_limit())
+        {
+            return Ok(Vec::new());
+        }
         let materials =
             std::iter::once(root).chain(self.alternates.iter().map(|row| &row.material));
         let mut sources = Vec::new();

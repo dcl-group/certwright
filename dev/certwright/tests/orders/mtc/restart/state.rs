@@ -51,7 +51,7 @@ pub(super) struct Exchange {
     method: Method,
     purpose: Purpose,
     reserved: usize,
-    size: usize,
+    charge: CollectionCharge,
 }
 
 impl Exchange {
@@ -70,7 +70,7 @@ impl Exchange {
             method: plan.method(),
             purpose: plan.purpose(),
             reserved: settlement.body_limit(),
-            size: settlement.body_charge(),
+            charge: CollectionCharge::Settled(settlement.body_charge()),
         }
     }
 
@@ -83,7 +83,7 @@ impl Exchange {
             method: row.method,
             purpose: row.purpose,
             reserved: row.body_grant.unwrap(),
-            size: row.body_bytes.unwrap(),
+            charge: CollectionCharge::Settled(row.body_bytes.unwrap()),
         }
     }
 }
@@ -389,7 +389,7 @@ impl<'a> Tables<'a> {
             purpose: exchange.purpose,
             target: &exchange.target,
             reserved: exchange.reserved,
-            charge: CollectionCharge::Settled(exchange.size),
+            charge: exchange.charge,
             primary: receipt.filter(|_| via.is_none()),
         };
         let row = PathAttempt {
@@ -442,6 +442,35 @@ impl Saved {
             .map(|row| Exchange::capture(&done.result.evidence, row))
             .collect::<Vec<_>>();
         self.project_poll(p, parent, path, &exchanges, done.debits, Some(candidate))
+    }
+
+    // Another writer reserved the remaining bytes for the same pending destination.
+    // The dispatch and matching debit are protected independently of the portable row.
+    pub(super) fn outstanding(
+        &self,
+        p: &Peer,
+        parent: &CertificateRecord,
+        path: &PathRecord,
+        remaining: usize,
+    ) -> CollectionRecord {
+        let attempt = certwright::AttemptId::new([221; 16]).unwrap();
+        let dispatch = Exchange {
+            operation: OperationId::new([220; 16]).unwrap(),
+            id: ObservationId::new(self.pending.id.journal(), attempt),
+            target: self.pending.target.clone(),
+            method: Method::Post,
+            purpose: Purpose::Download,
+            reserved: remaining,
+            charge: CollectionCharge::Reserved,
+        };
+        let debit = CollectionDebit {
+            attempt,
+            collection: self.budget.collection(),
+            target: AwsLcCrypto.sha256(p.url(super::LATER).as_bytes()).unwrap(),
+            reserved: remaining,
+            charge: CollectionCharge::Reserved,
+        };
+        self.project_poll(p, parent, path, &[dispatch], &[debit], None)
     }
 
     pub(super) fn project_poll(

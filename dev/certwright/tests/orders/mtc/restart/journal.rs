@@ -52,6 +52,8 @@ pub(super) struct Log {
     observed: Option<u16>,
     rejection: Option<(OperationId, AttemptId)>,
     successor: Option<AttemptId>,
+    pub(super) pause_allocation: bool,
+    pub(super) admission_closed: bool,
     pub(super) lose_settlement: Option<u16>,
     pub(super) committed: Vec<super::state::Exchange>,
     pub(super) completed: usize,
@@ -168,7 +170,14 @@ impl Observer for Store<'_> {
             assert!(matches!(debit.charge, CollectionCharge::Settled(_)));
             assert!(log.successor.replace(id).is_none());
         }
-        ready(Ok(request.allocated(id)))
+        let pause = std::mem::take(&mut log.pause_allocation);
+        let allocation = request.allocated(id);
+        async move {
+            if pause {
+                tokio::task::yield_now().await;
+            }
+            Ok(allocation)
+        }
     }
 
     fn admit<'a>(
@@ -178,6 +187,7 @@ impl Observer for Store<'_> {
         let plan = request.plan();
         self.check(plan);
         let mut log = self.log.lock().unwrap();
+        assert!(!log.admission_closed, "stale path reached admission");
         if let AttemptOrigin::RetryOf(previous) = plan.origin() {
             assert_eq!(log.successor, Some(plan.attempt()));
             assert_eq!(log.rejection, Some((plan.operation(), previous)));

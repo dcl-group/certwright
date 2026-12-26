@@ -15,8 +15,8 @@ use certwright::{FailureKind, Formats, Method, MtcPath, Purpose, Stage};
 use certwright_mock::Barrier;
 
 use super::{
-    FLEXIBLE, LATER, NOW, NotApplicable, OPTIONAL, ORDINARY, Reply, at, body, get, grant, mtc,
-    pending, post, primary, queue,
+    FLEXIBLE, LATER, NOW, NotApplicable, OPTIONAL, ORDINARY, Reply, SIDE, at, body, get, grant,
+    mtc, pending, post, primary, queue,
 };
 
 #[test]
@@ -194,6 +194,85 @@ fn a_stopped_or_truncated_202_never_commits_a_body_or_new_edges() {
             }
             assert_eq!(p.signatures(), before);
             assert!(root.pem() == original.as_bytes());
+        });
+    }
+}
+
+#[test]
+fn an_interrupted_202_closes_every_alias_even_with_spare_credit() {
+    for expire in [false, true] {
+        mtc(Formats::MtcFlexible, 9, |p, account, capability| {
+            let original = body();
+            let budget = grant(p, 3, 2_097_152, 6);
+            let links = format!("{OPTIONAL}, <{SIDE}>; rel=alternate");
+            let main = primary(p, account, &capability, &budget, &original, &links);
+            let [first, side] = main.paths() else {
+                panic!("two paths")
+            };
+            queue(
+                p,
+                SIDE,
+                "BQ",
+                FLEXIBLE,
+                &Reply::json(200, &original)
+                    .media(ORDINARY)
+                    .field("Link", OPTIONAL)
+                    .nonce("Bg"),
+            );
+            let MtcPath::Complete(branch) = get(p, account, side, None).unwrap().value else {
+                panic!("side path")
+            };
+            let other = &branch.paths()[0];
+            assert_ne!(other.source_attempt(), first.source_attempt());
+            assert_eq!(other.url(), first.url());
+            assert_eq!(other.incoming_sources().unwrap().len(), 2);
+            queue(
+                p,
+                LATER,
+                "Bg",
+                FLEXIBLE,
+                &Reply::json(202, "wait").field("Retry-After", "5"),
+            );
+            let stop = Arc::new(crate::peer::Stop::default());
+            let signal = Arc::clone(&stop);
+            let ticks = Arc::clone(&p.ticks);
+            p.after_head(Method::Post, move || {
+                if expire {
+                    ticks.store(1, Relaxed);
+                } else {
+                    signal.0.store(true, Relaxed);
+                }
+                Ok(())
+            });
+            let mut op = p.op();
+            op.deadline = p.client.deadline_after(Duration::from_secs(1)).unwrap();
+            op.cancellation = stop.as_ref();
+            p.expect_collection(budget);
+            let failure = p
+                .run(p.client.download_mtc_path(&op, account, other, None))
+                .unwrap_err();
+            let row = post(&failure.evidence, Purpose::Download, 202, NotApplicable);
+            assert_eq!(
+                failure.kind,
+                if expire {
+                    FailureKind::Deadline
+                } else {
+                    FailureKind::Cancelled
+                }
+            );
+            assert_eq!(
+                (row.stage, row.body_grant, row.body_bytes),
+                (Stage::Headers, Some(1_048_576), None)
+            );
+            let before = p.signatures();
+            for path in [first, other] {
+                assert!(path.pending().unwrap().is_none());
+                assert!(path.fetched_by().unwrap().is_none());
+                let denied = get(p, account, path, None).unwrap_err();
+                super::local(&denied, FailureKind::PolicyDenied, NotApplicable);
+            }
+            assert_eq!(p.signatures(), before);
+            assert!(main.pem() == original.as_bytes());
         });
     }
 }

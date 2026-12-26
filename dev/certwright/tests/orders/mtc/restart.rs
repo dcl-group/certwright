@@ -409,6 +409,82 @@ fn reject_cross_rebind(
     local(&mismatch, FailureKind::BindingMismatch, NotApplicable);
 }
 
+#[test]
+fn an_empty_rebind_retires_both_the_old_approval_and_a_queued_poll() {
+    crate::peer::mtc_script(
+        Formats::MtcFlexible,
+        12,
+        &[3, 5, 6],
+        NOW,
+        |p, account, capability| {
+            let pair = synthetic(mtc_fixture::LEAF);
+            let (saved, prior) = checkpoint(p, account, &capability, pair);
+            let (client, log) = restart(p, &prior);
+            p.utc.store(NOW + 30, Relaxed);
+            let (directory, user, order) = read(p, &client, &saved);
+            let cert = order.certificate().unwrap();
+            let (parent, edge) = saved.refresh(p, &user, &order);
+            let current = saved.project(p, &parent, &edge, None);
+            let paths = client.resume_paths(&user, cert, &current).unwrap();
+            let [path] = paths.as_slice() else {
+                panic!("one restored path")
+            };
+            let identity = p.identity(&directory);
+            let active = Account::new(&identity, user.usable().unwrap());
+            let poll = check_wait(p, &client, &active, path, &prior);
+            p.utc.store(NOW + 90, Relaxed);
+            p.ticks.store(60, Relaxed);
+            let held = saved.outstanding(p, &parent, &edge, pair.extra.len());
+            assert_eq!(held.attempts_used(), 3);
+            assert_eq!(held.outstanding(), 1);
+            assert_eq!(held.pending().len(), 1);
+            assert_eq!(
+                held.pending()[0].observed_by(),
+                poll.schedule().observed_by()
+            );
+            assert_eq!(held.pending()[0].next_poll(), poll.schedule().next_poll());
+            assert_eq!(held.reserved_bytes(), pair.extra.len());
+            assert_eq!(
+                held.spent_bytes() + held.reserved_bytes(),
+                held.budget().byte_limit()
+            );
+
+            // A rejected snapshot must leave the current generation usable.
+            assert_eq!(
+                client.resume_paths(&user, cert, &prior).unwrap_err(),
+                FailureKind::BindingMismatch
+            );
+            let signatures = p.signatures();
+            log.lock().unwrap().pause_allocation = true;
+            let request = op(p, &client);
+            let queued = p.runtime.block_on(async {
+                let mut work =
+                    std::pin::pin!(client.download_mtc_path(&request, &active, path, Some(&poll)));
+                std::future::poll_fn(|cx| {
+                    assert!(work.as_mut().poll(cx).is_pending());
+                    std::task::Poll::Ready(())
+                })
+                .await;
+                assert!(!log.lock().unwrap().pause_allocation);
+                assert!(client.resume_paths(&user, cert, &held).unwrap().is_empty());
+                log.lock().unwrap().admission_closed = true;
+                work.await.unwrap_err()
+            });
+            assert_eq!(queued.kind, FailureKind::BindingMismatch);
+            assert_eq!(queued.stage, Stage::Allocated);
+            assert_eq!(queued.evidence.attempts.len(), 1);
+            assert!(queued.evidence.attempts.iter().all(|row| !row.dispatched()));
+            reject_cross_rebind(p, &client, &active, path, &poll);
+            assert_eq!(p.signatures(), signatures);
+            let journal = log.lock().unwrap();
+            assert!(journal.debits.is_empty());
+            assert_eq!(journal.completed, 4);
+            p.debits
+                .set(p.debits.get().checked_add(journal.completed).unwrap());
+        },
+    );
+}
+
 fn check_rebound_floor(p: &Peer, client: &Host<'_>, account: &Bound<'_>, path: &PathRef) {
     let approval = path.pending().unwrap().unwrap().approve(at(90)).unwrap();
     let before = p.signatures();
