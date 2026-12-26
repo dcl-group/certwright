@@ -4,8 +4,8 @@
 
 ### Added
 
-- The optional `mtc` feature decodes certificate properties under Trust Anchor IDs draft 08.
-  It preserves the binary list, typed anchor IDs and group ranges, and unknown entries.
+- The optional `mtc` feature decodes certificate properties under Trust Anchor IDs draft 08. It
+  preserves the binary list, typed anchor IDs and group ranges, and unknown entries.
 - Applications can select MTC draft 09 for one advertised profile and leaf algorithm. Choose
   extended PEM only or explicitly allow ordinary PEM. Neither policy changes classic orders.
 - Each optional path can return a separately scheduled HTTP 202. Shared destinations retain one
@@ -14,6 +14,11 @@
   exact bodies, ledger charges and pending visits. Classic v1 records keep their original layout.
 - Compare independent MTC verification results for one issuance across live and restored paths.
   Applications still verify signatures, inclusion, consistency, trust, names, time and keys.
+
+### Changed
+
+- CI keeps the Rust 1.99.0 minimum and pins formatting, Clippy and rustdoc to 1.101.0. Publication
+  is disabled for development builds of both packages.
 
 ## 0.1.0 - 2026-12-24
 

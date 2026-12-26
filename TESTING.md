@@ -100,17 +100,19 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    packages. Require the provider and all transport components for HTTPS. Check exact version
    restrictions on license exceptions and duplicates at protocol boundaries. Require `mtc` alone to
    keep the portable dependency graph. Check `aws-lc-rs,mtc` and `https,mtc` separately.
-4. Require the workspace repository URL and an explicit `["crates-io"]` publication list on both
-   packages. Keep publication disabled for the isolated test workspace. Build both locked packages.
-   Inspect the archive allowlist, licenses, manifest, exact source inventory and bytes, generated
-   lockfile and example targets. Verify that the repository URL and registry restriction survive
-   packaging. Extract to a temporary directory outside the workspace. Repeat all applicable feature
-   selections there. Reject additional local packages and registry versions outside the workspace
-   lock. Build and run a [separate offline consumer](dev/scripts/consumer.rs) against the extracted
-   client with all eight selections. The consumer must resolve without the mock or any path into the
-   workspace. Override both Cargo output and intermediate build directories for each isolated build.
-   A shared intermediate directory can otherwise supply artifacts from a different source tree. The
-   mock archive contains no integration tests. Copy the repository's Rust test sources into a second
+4. Require the workspace repository URL and disabled publication for both development packages. At
+   an [authorized release](docs/design/16-decisions.md#162-version-and-release-discipline) change
+   the manifest and guard together to require exactly `["crates-io"]`. Keep publication disabled for
+   the isolated test workspace. Build both locked packages. Inspect the archive allowlist, licenses,
+   manifest, exact source inventory and bytes, generated lockfile and example targets. Verify that
+   the repository URL and registry restriction survive packaging. Extract to a temporary directory
+   outside the workspace. Repeat all applicable feature selections there. Reject additional local
+   packages and registry versions outside the workspace lock. Build and run a
+   [separate offline consumer](dev/scripts/consumer.rs) against the extracted client with all eight
+   selections. The consumer must resolve without the mock or any path into the workspace. Override
+   both Cargo output and intermediate build directories for each isolated build. A shared
+   intermediate directory can otherwise supply artifacts from a different source tree. The mock
+   archive contains no integration tests. Copy the repository's Rust test sources into a second
    external consumer that imports only the extracted mock and the matching rustls configuration.
    Verify the resolved paths and registry versions. Run the limits, transport and signed integration
    targets offline and leave the extracted package unchanged.

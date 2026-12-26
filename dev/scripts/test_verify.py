@@ -44,10 +44,11 @@ def package(name):
 
 
 class RegistryPolicy(unittest.TestCase):
-    def test_only_the_two_release_packages_target_crates_io(self):
+    def test_development_packages_disable_publication(self):
         for name in (CLIENT, MOCK):
-            verify_publication({"name": name, "publish": ["crates-io"]})
-            for value in (None, True, False, [], ["other"], ["crates-io", "other"]):
+            verify_publication({"name": name, "publish": False})
+            verify_publication({"name": name, "publish": []})
+            for value in (None, True, 0, ["crates-io"], ["other"], ["crates-io", "other"]):
                 with self.subTest(name=name, publish=value), self.assertRaises(ValueError):
                     verify_publication({"name": name, "publish": value})
             with self.assertRaises(ValueError):
