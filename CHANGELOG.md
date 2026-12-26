@@ -4,6 +4,8 @@
 
 ### Added
 
+- Inspect `AttemptSummary::http_write()` to distinguish a proven stop before HTTP from a possible
+  request write. The bundled connector tracks this even through `EitherTransport`.
 - Set `TlsPolicy::RequireHybrid` on a routing policy to require TLS 1.3 and X25519MLKEM768 for every
   HTTPS exchange. The default `PreferHybrid` keeps compatibility. Examine each attempt's negotiated
   version and group, including after an HTTP failure.
@@ -29,6 +31,9 @@
 
 ### Fixed
 
+- A proven pre-HTTP stop no longer reports a potentially lost response hold at settlement. Keep the
+  original handoff, charges, mutation certainty and all existing holds. Custom transports retain the
+  conservative result after handoff.
 - Reject a certificate link list when a mixed directory index could hide a second relation for the
   same destination. Independent references on unrelated targets remain usable.
 - Check that a saved collection's nonce requests settled at zero before a fallback or signed

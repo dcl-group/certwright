@@ -54,6 +54,14 @@
    transfers the capability. An adapter can write and then fail in its first poll. The timing or
    category of that error cannot prove that no handoff occurred.
 
+   For [hold recovery](10-recovery.md#102-crash-boundaries), distinguish handoff from the first
+   possible HTTP write. Only the bundled HTTPS connector and a fixed `EitherTransport` selection of
+   that connector track the entire interval. Record a per-dispatch marker before passing the request
+   to the HTTP driver. Never reset it, including on a failed or partial write. DNS, TCP,
+   authentication and application protocol selection precede that boundary. The connection carries
+   no HTTP early data. A custom transport may already have written before forwarding to HTTPS. Treat
+   all its handoffs as possible writes.
+
 5. **Observe headers.** Apply [framing rules](#45-http1-response-processing). Use the
    [separate refusal path](#framing-and-recovery) for a reliably observed invalid head. For an
    accepted head deliver allowed facts with the attempt, effective URL, receipt time, status, media

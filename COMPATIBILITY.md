@@ -231,6 +231,16 @@ They verify refusal before resolution, exact request bytes, cancellation, input 
 across response loss. A [process test](dev/certwright/tests/recovery.rs) checks committed reads
 across abrupt exit. The mock implements no account, order or certificate authorization logic.
 
+### HTTP write evidence
+
+The
+[bundled connector](dev/certwright/README.md#distinguish-an-early-connection-failure-from-a-missing-response)
+can rule out an HTTP write even after transport handoff. This applies to the direct connector and to
+its selection through `EitherTransport`. A custom transport retains the conservative result. Store
+the settlement's lost-hold decision before relying on it across restarts. Earlier ambiguous records
+retain their original recovery requirements. See the
+[decision](docs/design/16-decisions.md#1634-http-write-evidence-and-missing-holds).
+
 ## Dependency license checks
 
 The [shared license policy](docs/design/13-features-dependencies.md#133-dependency-policy) passed

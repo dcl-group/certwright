@@ -250,6 +250,23 @@ failed. A custom adapter is responsible for constraining its own TLS implementat
 required mode, declare it in `Transport::tls_policy` and call `Dispatched::record_tls` after
 authentication and before writing HTTP. Stop on any error.
 
+### Distinguish an early connection failure from a missing response
+
+Use `attempt.http_write()` for each attempt, including separate nonce requests. A TLS refusal can
+leave `attempt.handed_off()` true and the stage at `Stage::PossibleWrite`. The built-in connector
+can still report `HttpWrite::NotStarted` because the request never reached its HTTP driver. A
+completed handshake without an acceptable application protocol can produce the same result. Neither
+a missing TLS report nor a missing status proves that HTTP stopped early.
+
+In `Observer::settle`, commit `settlement.may_have_lost_hold()` with the attempt. A proven pre-HTTP
+stop cannot hide a server response. Keep existing holds, the dispatch debit, body charge, pin and
+mutation certainty. Reconcile any missing commit by attempt ID. No observation here authorizes a
+retry.
+
+`EitherTransport` preserves the selected connector's behavior. A custom adapter, including a wrapper
+around the built-in connector, reports `HttpWrite::Possible` after handoff. This result also covers
+a request with a known response.
+
 ## Local cryptography
 
 The default build accepts a caller's `Crypto` implementation. Enable `aws-lc-rs` for `AwsLcCrypto`

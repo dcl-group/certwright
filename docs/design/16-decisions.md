@@ -833,3 +833,23 @@ point could remap a previous wait through a corrected wall clock. Keep one commi
 most one observed successor for each destination. A successful graph update chooses the matching
 sample. A fresh client starts with trusted UTC and the caller's persisted policy. The record format
 remains unchanged.
+
+## 16.34 HTTP write evidence and missing holds
+
+Two providers can share an origin while requiring different TLS groups. A refusal during negotiation
+cannot hide a server response to this request. Treating every such event as a lost response can
+unnecessarily postpone unrelated work on that origin.
+
+Expose [per-attempt write evidence](03-semantics.md) and use it in
+[`Settlement::may_have_lost_hold`](10-recovery.md#102-crash-boundaries). Preserve the transport
+handoff and its charges. A private selection hook distinguishes the bundled connector, including
+through nested fixed choices. A user adapter cannot opt into this guarantee by reporting TLS or
+forwarding a request. The dispatch binding records the transition before the HTTP driver takes
+ownership. This deliberately includes driver failures that may precede the first socket write.
+
+Classifying by failure kind or missing TLS metadata would miss adapters that sent a request before
+failing. Moving the dispatch debit to the socket would leave resolver and handshake work unaccounted
+for. Keep the existing settlement interface and record layouts. Applications that already persist
+the hold decision need no new column. Applications that reconstruct it from handoff and status
+should persist the decision atomically for new attempts and retain conservative handling of older
+ambiguous records. A new request always needs its own authorization.

@@ -285,6 +285,13 @@ pub enum Issuance {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum HttpWrite {
+    NotStarted,
+    Possible,
+}
+
 #[non_exhaustive]
 pub struct AttemptSummary {
     pub id: AttemptId,
@@ -294,6 +301,7 @@ pub struct AttemptSummary {
     pub purpose: Purpose,
     pub pin: Option<PinEvidence>,
     pub stage: Stage,
+    http_write: HttpWrite,
     pub tls: Option<NegotiatedTls>,
     pub status: Option<u16>,
     pub metadata: Option<Receipt>,
@@ -310,6 +318,12 @@ pub struct AttemptSummary {
     pub settled: bool,
     pub body_grant: Option<usize>,
     pub body_bytes: Option<usize>,
+}
+
+impl AttemptSummary {
+    pub const fn http_write(&self) -> HttpWrite {
+        self.http_write
+    }
 }
 
 pub struct Evidence {

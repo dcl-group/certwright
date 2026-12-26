@@ -52,6 +52,13 @@ Keep it together with the purpose and attempt ID in `AttemptSummary` and the ope
 `Evidence`. A [framing refusal](04-transport.md#framing-and-recovery) exposes only bounded status
 and hold evidence with local attempt metadata.
 
+Keep the HTTP write boundary separate from the stage. `AttemptSummary::http_write()` reports
+`HttpWrite::NotStarted` before handoff or on a proven stop in the
+[bundled connector](04-transport.md#41-one-permit-one-exchange). Otherwise it reports
+`HttpWrite::Possible`, including after delivery. A handoff followed by a proven pre-HTTP stop
+retains the original debit, byte accounting and mutation certainty. The new fact narrows only the
+possibility of a missing response hold.
+
 Report the error category, last observed stage and certainty of the mutation independently. A nonce
 fetch can have an HTTP response while the intended order was never sent. A complete 201 whose
 validated identifier set differs from the request must produce `BindingMismatch` and
