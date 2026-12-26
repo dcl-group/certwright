@@ -121,6 +121,30 @@ each compiler. They include the original byte-for-byte account projection and al
 exercise the public workflow and record contracts. They cannot establish compatibility for an
 application's private database or policy.
 
+## Scheduling and transfer checks
+
+The final development run on `27fc0944ccdfe3fc4dfe951c51d4bcf86dbfd0cc` used tree
+`ba46004100f58c04a752bf371d8bf57d11855bdb`. Its 585-file manifest has SHA-256
+`eed1501e7ba6b7444ba2420f2456ff00c7f27b0027b093a2483b0521953bebf0`. Rust 1.99.0 and 1.101.0 on macOS
+arm64 matched all 1,239 all-feature workspace cases. Both compilers passed the 20 package policy
+checks. The extracted packages passed the 549-case paired suite on Rust 1.99.0. Both optimized
+builds ran 233 order cases at 1, 4 and 12 threads. The 17 new order cases since the first delivery
+recheck also ran in 16 independent processes per compiler.
+
+The [timing checks](../../dev/certwright/tests/orders/mtc/restart/timers.rs) extend a wait, rebind
+at a later UTC time and confirm the remaining monotonic delay. A lost settlement acknowledgment
+leaves enough evidence to reconcile either the original or replacement schedule. The
+[transfer checks](../../dev/certwright/tests/orders/mtc/races.rs) cover extension during signing,
+after the debit and during resolution. Test the signed POST and both nonce methods. Before transport
+the attempt records a debit with no handoff. During resolution the handoff is preserved but no
+connection is made. Neither case sends an HTTP request with the old decision.
+
+The [isolated Pebble test](../../dev/scripts/pebble/README.md) at `c5c533c` ran on both Linux
+toolchains. Each run checked 58 ACME exchanges with required hybrid TLS, including the unsigned ARI
+request and issuing-account revocation, and 12 exchanges with the compatible default and EAB. The
+test independently checked five chains and cleaned up each synthetic TXT owner. This is classical
+certificate issuance with an explicit ACME transport policy.
+
 ## Scope
 
 These loopback responses test the ACME exchange and the client's interpretation of supplied
