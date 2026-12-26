@@ -257,6 +257,7 @@ pub enum Rejection {
     BadRevocationReason,
     AlreadyReplaced,
     MalformedOrder,
+    InvalidProfile,
 }
 
 #[non_exhaustive]

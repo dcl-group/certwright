@@ -417,8 +417,61 @@ fn contradictory_finalization_quarantines_the_order_without_releasing_its_pin() 
     });
 }
 
-// RFC 8555 §§6.7 and 7.4 and ACME Profiles draft 03 §4. A wrong status, nested type or
-// invalidProfile problem cannot establish either of the two definitive CSR refusals.
+// Profiles draft 03 §4. Rejection closes this specific attempt without permitting
+// a profile switch, an amended request or a retry on the old observation.
+#[test]
+fn invalid_profile_settles_the_pin_but_never_supplies_a_fallback() {
+    both(9, &[3, 5, 9], |p, account| {
+        let order = p.profiled_order(account, "ready");
+        let initial = order.ready().unwrap();
+        let der = signed(&leaf(), NAMES);
+        let problem = r#"{"type":"urn:ietf:params:acme:error:invalidProfile","status":400}"#;
+        p.queue(p.kid(
+            FINALIZE,
+            "BA",
+            &payload(&der),
+            &Reply::problem(400, problem),
+        ));
+        let failed = p
+            .run(p.client.finalize_csr(&p.op(), account, &initial, &der))
+            .unwrap_err();
+        let row = post(
+            &failed.evidence,
+            Purpose::Finalize,
+            400,
+            Certainty::Rejected,
+        );
+        let refusal = row.rejection.unwrap();
+        assert_eq!(refusal.reason, Rejection::InvalidProfile);
+        assert!(refusal.acknowledged && row.settled);
+        assert_eq!(
+            row.pin.as_ref().unwrap().released,
+            Some(ReleaseKind::Settled)
+        );
+        fenced(p, account, &initial, &der);
+
+        p.nonce("BQ");
+        let fresh = p.order("ready", super::ECHO);
+        p.queue(p.kid(ORDER, "BQ", "", &Reply::json(200, &fresh).nonce("Bg")));
+        let read = p
+            .run(p.client.read_order(&p.op(), account, order.reference()))
+            .unwrap();
+        let ready = read.value.ready().unwrap();
+        fenced(p, account, &ready, &signed(&leaf(), NAMES));
+        let issued = p.order("valid", super::ECHO);
+        p.queue(
+            p.kid(FINALIZE, "Bg", &payload(&der), &Reply::json(200, &issued))
+                .effect(),
+        );
+        let confirmed = p
+            .run(p.client.finalize_csr(&p.op(), account, &ready, &der))
+            .unwrap();
+        p.check_order(&confirmed, OrderOrigin::Finalized);
+    });
+}
+
+// RFC 8555 §§6.7 and 7.4 and ACME Profiles draft 03 §4. A wrong status, nested
+// type or conflicting compound problem cannot establish a definitive CSR refusal.
 #[test]
 fn other_problems_do_not_release_the_csr_or_authorize_a_profile_fallback() {
     for (status, body) in [

@@ -118,10 +118,14 @@ impl Fence {
         }
         match rejection {
             Some(Rejection::BadNonce) => {}
-            // RFC 8555 §§7.3.3, 7.4 and design §10.1. Both are definite refusals.
-            // Consent is a separate scope-wide check. Neither the old ready revision
-            // nor another CSR becomes eligible when the operator confirms the change.
-            Some(Rejection::OrderNotReady | Rejection::UserActionRequired) => {
+            // RFC 8555 §§7.3.3, 7.4, ACME Profiles draft 03 §4 and design §10.1.
+            // Require a later ready read and the identical CSR. Consent and profile
+            // selection remain independent checks.
+            Some(
+                Rejection::OrderNotReady
+                | Rejection::UserActionRequired
+                | Rejection::InvalidProfile,
+            ) => {
                 self.read_after = Some(allocated);
                 self.required = Some(keys);
             }

@@ -868,6 +868,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             Some(reason)
         } else if self.plan.method() == Method::Post
             && let Some(reason) = Rejection::for_problem(self.plan.purpose(), status, &problem)
+                .or_else(|| Rejection::for_profile(&self.plan, status, &problem))
         {
             Some(reason)
         } else if let Receipt::Headers(head) = receipt

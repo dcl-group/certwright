@@ -194,6 +194,7 @@ reject duplicates even through JSON escapes. A subproblem, conflicting status, w
 unknown type cannot trigger replay, prove account absence or establish terminal revocation. Require
 400 for badNonce on a signed exchange and for accountDoesNotExist on lookup only. Apply
 [403 userActionRequired](06-directory-accounts.md#63-consent-and-external-binding),
+[400 invalidProfile](06-directory-accounts.md#61-discovery),
 [403 orderNotReady and 400 badCSR](07-orders-dns01.md#74-finalization),
 [409 alreadyReplaced and 400 malformed](09-renewal-revocation.md#92-replacing-a-predecessor),
 [rateLimited on 4xx or 5xx](04-transport.md#44-time-and-retries) and the

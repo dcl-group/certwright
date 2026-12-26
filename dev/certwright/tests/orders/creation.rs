@@ -352,20 +352,23 @@ fn only_created_can_supply_a_location_and_invalid_profile_never_falls_back() {
             let failed = p
                 .run(p.client.new_order(&p.op(), account, p.profiled()))
                 .unwrap_err();
-            let row = post(
-                &failed.evidence,
-                Purpose::NewOrder,
-                status,
-                Certainty::Unknown,
-            );
-            assert_eq!(
-                failed.creation_action(),
-                CreationAction::InvestigateMissingLocation
-            );
+            let (effect, action) = if status == 400 {
+                (Certainty::Rejected, CreationAction::Stop)
+            } else {
+                (
+                    Certainty::Unknown,
+                    CreationAction::InvestigateMissingLocation,
+                )
+            };
+            let row = post(&failed.evidence, Purpose::NewOrder, status, effect);
+            assert_eq!(failed.creation_action(), action);
             assert!(failed.evidence.provisional_order.is_none());
             assert_eq!(head(row).info().location_status(), LocationStatus::Valid);
             if status == 400 {
                 assert_eq!(failed.kind, FailureKind::Acme);
+                let refusal = row.rejection.unwrap();
+                assert!(refusal.acknowledged && row.settled);
+                assert_eq!(refusal.reason, certwright::Rejection::InvalidProfile);
                 assert!(
                     failed
                         .problem
@@ -378,6 +381,51 @@ fn only_created_can_supply_a_location_and_invalid_profile_never_falls_back() {
                 assert_eq!(failed.kind, FailureKind::InvalidResponse);
                 assert!(failed.problem.is_none());
             }
+        });
+    }
+}
+
+// ACME Profiles draft 03 §4. A name in a subproblem, an unsolicited profile,
+// a different status or a contradictory body cannot close this creation.
+#[test]
+fn profile_refusal_requires_the_profiled_request_and_a_matching_problem() {
+    let problem = r#"{"type":"urn:ietf:params:acme:error:invalidProfile"}"#;
+    for (profile, status, body) in [
+        (false, 400, problem),
+        (true, 403, problem),
+        (
+            true,
+            400,
+            r#"{"type":"urn:ietf:params:acme:error:invalidProfile","status":409}"#,
+        ),
+        (
+            true,
+            400,
+            r#"{"type":"urn:example:parent","subproblems":[{"type":"urn:ietf:params:acme:error:invalidProfile"}]}"#,
+        ),
+    ] {
+        both(5, &[3], |p, account| {
+            let (input, payload) = if profile {
+                (p.profiled(), PROFILED)
+            } else {
+                (p.input(), CREATE)
+            };
+            p.nonce("Aw");
+            p.queue(p.kid(NEW_ORDER, "Aw", payload, &Reply::problem(status, body)));
+            let error = p
+                .run(p.client.new_order(&p.op(), account, input))
+                .unwrap_err();
+            let row = post(
+                &error.evidence,
+                Purpose::NewOrder,
+                status,
+                Certainty::Unknown,
+            );
+            assert!(row.rejection.is_none());
+            assert_eq!(
+                error.creation_action(),
+                CreationAction::InvestigateMissingLocation
+            );
         });
     }
 }

@@ -43,6 +43,14 @@ conflicting echo fails validation. Preserve any safe provisional Location for re
 truncate a name or silently drop a profile. As a local binding policy, require a recorded selection
 to stay stable on later reads. Expose `invalidProfile` at creation or finalization without fallback.
 
+[Profiles draft 03 §4](https://www.ietf.org/archive/id/draft-ietf-acme-profiles-03.html#section-4)
+specifies the refusal type. For a definitive rejection, this client additionally requires HTTP 400,
+a complete top-level `urn:ietf:params:acme:error:invalidProfile` problem with matching optional
+status and no subproblems. Require an explicitly requested profile on creation or an observed
+selected profile on the ready order for finalization. Treat compound or inconsistent problems
+conservatively. A rejected creation supplies no order, even with a Location field. Record and settle
+the rejection before any independent decision. Never retry without the profile.
+
 ### Endpoint revision
 
 Within a provider generation, the endpoint revision identifies the validated map of executable

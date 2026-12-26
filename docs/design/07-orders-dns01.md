@@ -364,6 +364,10 @@ Apply the following rules to a settled refusal or an uncertain result.
 
 - For 403 `orderNotReady` reread the saved order. After a fresh ready observation the caller may
   approve a separately admitted submission of the same checked CSR.
+- For a [400 profile refusal](06-directory-accounts.md#61-discovery), close this submission only
+  after acknowledged rejection and settlement. Keep the original profile. Require a later ready
+  read, the identical CSR and a new caller decision before resubmission. Stop if the issuer no
+  longer accepts the selected profile.
 - For a verified
   [403 `userActionRequired`](06-directory-accounts.md#63-consent-and-external-binding) the server
   refused the request pending an operator decision. Keep mutations suspended. Require both

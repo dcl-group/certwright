@@ -64,9 +64,32 @@ pub enum Rejection {
     /// The replacement order was refused with HTTP 400 malformed (RFC 8555 §6.7).
     /// The refusal does not establish which request field the issuer rejected.
     MalformedOrder,
+    /// HTTP 400 invalidProfile on a profiled creation or finalization (Profiles draft 03 §4).
+    /// The issuer declined the profile. Never drop it or switch profiles automatically.
+    InvalidProfile,
 }
 
 impl Rejection {
+    // ACME Profiles draft 03 §§4 and 6.3. As a local policy require a single,
+    // unambiguous HTTP 400 problem and an actual profile on this exact operation.
+    pub(crate) fn for_profile(plan: &Plan, status: u16, problem: &Problem) -> Option<Self> {
+        if status != 400
+            || !problem.status_matches(status)
+            || problem.problem_type() != "urn:ietf:params:acme:error:invalidProfile"
+            || !problem.subproblems().is_empty()
+        {
+            return None;
+        }
+        let selected = match plan.issuance()? {
+            crate::Issuance::Create(input) => input.profile().is_some(),
+            crate::Issuance::Finalize { order, .. } => {
+                order.observation().details().selected_profile().is_some()
+            }
+            _ => false,
+        };
+        selected.then_some(Self::InvalidProfile)
+    }
+
     // RFC 9773 §§5 and 7.4, RFC 8555 §6.7 and design §9.2. Only explicit replacement
     // requests qualify. Neither reason authorizes an automatic fallback order.
     pub(crate) fn for_replacement(status: u16, problem: &Problem) -> Option<Self> {
