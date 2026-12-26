@@ -268,6 +268,15 @@ fn one_optional_timer_spends_exact_bytes_and_no_additional_path_slot() {
         assert_eq!(delay.delay(), Duration::from_secs(100));
         assert!(early.evidence.attempts.is_empty());
         p.utc.store(NOW + 100, Relaxed);
+        // A wall-clock correction cannot skip the independent monotonic delay.
+        p.ticks.store(70, Relaxed);
+        let jumped = get(p, account, path, Some(&approval)).unwrap_err();
+        let FailureKind::Deferred(delay) = jumped.kind else {
+            panic!("monotonic floor")
+        };
+        assert_eq!(delay.delay(), Duration::from_secs(30));
+        assert!(jumped.evidence.attempts.is_empty());
+        p.ticks.store(100, Relaxed);
         p.nonce("Bg");
         queue(
             p,
@@ -314,6 +323,7 @@ fn missing_or_unusable_advice_requires_explicit_scheduling_and_an_exact_attempt(
         );
         let wait = first.schedule().approve(at(5)).unwrap();
         p.utc.store(NOW + 5, Relaxed);
+        p.ticks.store(5, Relaxed);
         queue(
             p,
             LATER,
@@ -375,6 +385,7 @@ fn a_new_ordinary_edge_preserves_the_original_wait_and_then_requires_status_200(
             NotApplicable,
         );
         p.utc.store(NOW + 5, Relaxed);
+        p.ticks.store(5, Relaxed);
         queue(
             p,
             LATER,
@@ -396,3 +407,6 @@ fn a_new_ordinary_edge_preserves_the_original_wait_and_then_requires_status_200(
 
 #[path = "mtc/constraints.rs"]
 mod constraints;
+
+#[path = "mtc/visits.rs"]
+mod visits;

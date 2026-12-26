@@ -20,6 +20,8 @@ use super::{Attempt, Decoded, Exchange, Permit};
 // These references exist only for validation of the current POST. In particular the
 // original EAB stays inside wiping storage, even if the request has to be signed again.
 pub(crate) struct Representation<'a> {
+    #[cfg(feature = "mtc")]
+    pub(crate) received: std::time::Duration,
     pub(crate) operation: crate::OperationId,
     pub(crate) id: crate::ObservationId,
     pub(crate) facts: &'a mut crate::IssuanceEvidence,
@@ -313,6 +315,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto, S: Signer, G: Registry>
                 &payload,
                 |response| {
                     decode(Representation {
+                        #[cfg(feature = "mtc")]
+                        received: response.received,
                         id: crate::ObservationId::new(
                             exchange.plan.journal(),
                             exchange.plan.attempt(),

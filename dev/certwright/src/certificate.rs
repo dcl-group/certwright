@@ -658,6 +658,14 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             .map(|path| path.begin(&request))
             .transpose()
             .map_err(local)?;
+        // The schedule is now matched under the graph lock. Check the original
+        // monotonic delay before any admission. Later samples cannot be earlier.
+        #[cfg(feature = "mtc")]
+        if let Some(decision) = request.poll() {
+            decision
+                .check_elapsed(self.time.clock().now())
+                .map_err(local)?;
+        }
         let Observed {
             mut value,
             mut evidence,
@@ -668,6 +676,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                     reply.id,
                     reply.head,
                     reply.body,
+                    #[cfg(feature = "mtc")]
+                    reply.received,
                     self.crypto(),
                     &self.limits,
                 )?;
@@ -700,13 +710,14 @@ impl DownloadEvidence {
         id: ObservationId,
         head: &ReceiptMetadata,
         body: &[u8],
+        #[cfg(feature = "mtc")] received: std::time::Duration,
         crypto: &impl Crypto,
         limits: &Limits,
     ) -> Result<Self, FailureKind> {
         #[cfg(feature = "mtc")]
         if head.status() == 202 {
             let path = request.path().ok_or(FailureKind::InvalidResponse)?;
-            return PendingDownload::new(path, id, head, body.len()).map(Self::Pending);
+            return PendingDownload::new(path, id, head, received, body.len()).map(Self::Pending);
         }
         let chain = Chain {
             candidate: Candidate::from_response(request, id, head, body, crypto, limits)?,

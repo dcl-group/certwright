@@ -241,7 +241,18 @@ pub(crate) fn restore<'a>(
     budget: CollectionBudget,
     sources: impl Iterator<Item = Committed<'a>>,
     #[cfg(feature = "mtc")] pending: &[crate::PendingPoll],
+    #[cfg(feature = "mtc")] clock: &impl crate::Clock,
 ) -> Result<Vec<PathRef>, FailureKind> {
+    #[cfg(feature = "mtc")]
+    let timers = if pending.is_empty() {
+        Vec::new()
+    } else {
+        let origin = (clock.utc(), clock.now());
+        pending
+            .iter()
+            .map(|poll| super::PollSchedule::restored(poll, budget, origin))
+            .collect()
+    };
     let mut candidates = sources.map(|source| {
         let (leaf, rest) = source
             .chain
@@ -272,10 +283,8 @@ pub(crate) fn restore<'a>(
         paths.extend(graph.publish(&collection, &candidate?)?.iter().cloned());
     }
     #[cfg(feature = "mtc")]
-    for timer in pending {
-        graph
-            .pending
-            .push(super::PollSchedule::restored(timer, budget));
+    {
+        graph.pending = timers;
     }
     paths.retain(|path| {
         !graph

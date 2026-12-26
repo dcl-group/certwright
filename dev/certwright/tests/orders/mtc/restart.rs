@@ -366,6 +366,8 @@ fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
             let poll = check_wait(p, &client, &active, path, &prior);
             assert_eq!(log.lock().unwrap().completed, 4);
             p.utc.store(NOW + 90, Relaxed);
+            // The new client started its own monotonic wait on rebind at t=30.
+            p.ticks.store(60, Relaxed);
             p.nonce("DQ");
             queue(
                 p,

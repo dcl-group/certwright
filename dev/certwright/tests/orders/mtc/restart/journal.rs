@@ -21,7 +21,7 @@ use certwright::{
 
 use crate::{Peer, peer::Loopback};
 
-pub(super) struct Fixed(TokioClock, Arc<AtomicU64>);
+pub(super) struct Fixed(TokioClock, Arc<AtomicU64>, Arc<AtomicU64>);
 
 impl Clock for Fixed {
     fn utc(&self) -> SystemTime {
@@ -31,11 +31,15 @@ impl Clock for Fixed {
     }
 
     fn now(&self) -> Duration {
-        self.0.now()
+        self.0
+            .now()
+            .saturating_add(Duration::from_secs(self.2.load(Relaxed)))
     }
 
     async fn sleep_until(&self, at: Duration) {
-        self.0.sleep_until(at).await;
+        self.0
+            .sleep_until(at.saturating_sub(Duration::from_secs(self.2.load(Relaxed))))
+            .await;
     }
 }
 
@@ -260,7 +264,7 @@ pub(super) fn restart<'a>(p: &Peer, before: &'a CollectionRecord) -> (Host<'a>, 
     let client = Client::new(
         transport,
         store,
-        Fixed(TokioClock::new(), Arc::clone(&p.utc)),
+        Fixed(TokioClock::new(), Arc::clone(&p.utc), Arc::clone(&p.ticks)),
         p.client.limits().clone(),
         p.routes.clone(),
         TransportIdentity::new(ProductVersion::new("loopback/1").unwrap(), None),

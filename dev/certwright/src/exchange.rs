@@ -91,6 +91,8 @@ struct Exchange<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> {
 // A success decoder can contribute checked facts before publication. It cannot
 // modify the original receipt, dispatch, byte charge or operation certainty.
 struct Response<'a> {
+    #[cfg(feature = "mtc")]
+    received: Duration,
     head: &'a ReceiptMetadata,
     body: &'a [u8],
     issuance: &'a mut crate::IssuanceEvidence,
@@ -772,6 +774,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                     return Err(FailureKind::InvalidResponse);
                 }
                 let value = decode(Response {
+                    #[cfg(feature = "mtc")]
+                    received: at,
                     head,
                     body: &[],
                     issuance: &mut attempt.summary.issuance,
@@ -801,6 +805,8 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         attempt.summary.body_bytes = Some(bytes.len());
         if status < 400 {
             let decoded = decode(Response {
+                #[cfg(feature = "mtc")]
+                received: at,
                 head,
                 body: &bytes,
                 issuance: &mut attempt.summary.issuance,

@@ -162,6 +162,8 @@ pub(super) struct Peer {
     pub(super) claim: AccountClaim,
     pub(super) routes: RoutingPolicy,
     pub(super) utc: Arc<AtomicU64>,
+    #[cfg(feature = "mtc")]
+    pub(super) ticks: Arc<AtomicU64>,
     signer: AccountSigner,
     pub(super) point: Vec<u8>,
     tag: CorrelationToken,
@@ -212,7 +214,7 @@ pub(super) fn mtc_script(
         None,
         |version| {
             let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
-            let mut p = Peer::new(version, key, None);
+            let mut p = Peer::new(version, key, Some(Arc::default()));
             p.utc.store(utc, Relaxed);
             let capability = certwright::MtcCapability::new(
                 p.client.scope(),
@@ -424,6 +426,8 @@ impl Peer {
             log: Arc::clone(&log),
         };
         let utc = Arc::new(AtomicU64::new(NOW));
+        #[cfg(feature = "mtc")]
+        let manual = ticks.clone().unwrap_or_default();
         let client = Client::new(
             connector,
             observer,
@@ -444,6 +448,8 @@ impl Peer {
             claim,
             routes,
             utc,
+            #[cfg(feature = "mtc")]
+            ticks: manual,
             point,
             log,
             signer: AccountSigner {

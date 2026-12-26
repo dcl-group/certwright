@@ -1,6 +1,6 @@
 //! Polling is an explicit caller decision. An optional 202 never starts a timer or a request.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::{CollectionBudget, FailureKind, ObservationId, PendingPoll, Target};
 
@@ -13,18 +13,25 @@ pub struct PollSchedule {
     pub(super) attempt: ObservationId,
     pub(super) observed_at: SystemTime,
     pub(super) next_poll: Option<SystemTime>,
+    // Paired samples at header receipt or at fresh rebind. Never serialize this origin.
+    origin: (SystemTime, Duration),
 }
 
 redacted!(PollSchedule);
 
 impl PollSchedule {
-    pub(super) fn restored(poll: &PendingPoll, budget: CollectionBudget) -> Self {
+    pub(super) fn restored(
+        poll: &PendingPoll,
+        budget: CollectionBudget,
+        origin: (SystemTime, Duration),
+    ) -> Self {
         Self {
             target: poll.target().clone(),
             budget,
             attempt: poll.observed_by(),
             observed_at: poll.observed_at(),
             next_poll: poll.next_poll(),
+            origin,
         }
     }
 
@@ -67,7 +74,7 @@ impl PollSchedule {
     /// # Errors
     ///
     /// Rejects a time before the required delay, a missing fallback delay, or a time
-    /// at or beyond the collection expiry.
+    /// at or beyond the collection expiry. Rejects an unrepresentable monotonic wait.
     pub fn approve(&self, not_before: SystemTime) -> Result<PollApproval, FailureKind> {
         if not_before >= self.budget.expires() {
             return Err(FailureKind::Deadline);
@@ -80,9 +87,15 @@ impl PollSchedule {
         {
             return Err(FailureKind::PolicyDenied);
         }
+        let (utc, tick) = self.origin;
+        // Design §4.4. Rebase elapsed advice on trusted UTC at restart. Once a
+        // clock domain is established, wall-clock jumps cannot shorten the wait.
+        let delay = not_before.duration_since(utc).unwrap_or_default();
+        let due = tick.checked_add(delay).ok_or(FailureKind::PolicyDenied)?;
         Ok(PollApproval {
             schedule: self.clone(),
             not_before,
+            due,
         })
     }
 }
@@ -94,11 +107,21 @@ impl PollSchedule {
 pub struct PollApproval {
     schedule: PollSchedule,
     not_before: SystemTime,
+    due: Duration,
 }
 
 redacted!(PollApproval);
 
 impl PollApproval {
+    pub(super) fn check_elapsed(&self, now: Duration) -> Result<(), FailureKind> {
+        if self.due > now {
+            let delay = self.due.saturating_sub(now);
+            return Err(crate::Deferral::new(delay)
+                .map_or(FailureKind::PolicyDenied, FailureKind::Deferred));
+        }
+        Ok(())
+    }
+
     /// Original timer and exact target approved by the caller.
     #[must_use]
     pub const fn schedule(&self) -> &PollSchedule {
@@ -145,6 +168,7 @@ impl PendingDownload {
         path: &super::PathRef,
         attempt: ObservationId,
         head: &crate::ReceiptMetadata,
+        received: Duration,
         bytes: usize,
     ) -> Result<Self, FailureKind> {
         // MTC draft 09 §9.1 and design §11.2. Only a scoped, exclusively optional
@@ -163,6 +187,7 @@ impl PendingDownload {
             attempt,
             observed_at: head.observed_at(),
             next_poll: head.advice().earliest(),
+            origin: (head.observed_at(), received),
         };
         path.remember_poll(&schedule)?;
         Ok(Self(std::sync::Arc::new(PendingResponse {

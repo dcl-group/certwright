@@ -100,6 +100,16 @@ attempt history. Never fork a timer, shorten the delay or bypass a missing-advic
 another edge. Recheck all current constraints before attaching an in-flight result. Preserve the
 primary and previously validated paths on failure.
 
+The [live timer](../../dev/certwright/src/certificate/poll.rs) carries a paired UTC and monotonic
+observation. For the first visit pass no approval. For a later visit call `PathRef::pending`, apply
+the caller's policy and use `PollSchedule::approve` with the chosen UTC instant. Compare the
+attempt, collection, destination and timer again before using that decision. A forward UTC
+correction cannot shorten the monotonic interval. A backward correction can delay dispatch or stop
+transport handoff. On recovery compute the remaining interval from trusted UTC in the fresh clock
+domain. Persist the original advice and caller decision separately. Never serialize ticks, transfer
+an approval between clients or infer an immediate poll from missing advice. A provider hold is
+independent and can stop the entire scope.
+
 Charge a collection for primary and subsequent path retrievals. Bound unique paths, elapsed time,
 bytes and admitted attempts including retries. Persist visited targets and remaining budgets across
 restarts. A permitted re-poll of a pending target consumes attempts and bytes without expanding the

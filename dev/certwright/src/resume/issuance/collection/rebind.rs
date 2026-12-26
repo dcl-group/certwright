@@ -99,7 +99,14 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Ok(Vec::new());
         }
-        let mut paths = history.rebind(certificate, collection, &root.0, self.crypto())?;
+        let mut paths = history.rebind(
+            certificate,
+            collection,
+            &root.0,
+            self.crypto(),
+            #[cfg(feature = "mtc")]
+            self.time.clock(),
+        )?;
         #[cfg(feature = "mtc")]
         paths.retain(|path| !history.nonce_leases.contains(path.url()));
         let visits = &collection.totals.visits;
@@ -129,6 +136,7 @@ impl Restored {
         collection: &CollectionRecord,
         root: &Material,
         crypto: &impl Crypto,
+        #[cfg(feature = "mtc")] clock: &impl Clock,
     ) -> Result<Vec<PathRef>, FailureKind> {
         let materials =
             std::iter::once(root).chain(self.alternates.iter().map(|row| &row.material));
@@ -153,6 +161,8 @@ impl Restored {
             sources.into_iter(),
             #[cfg(feature = "mtc")]
             collection.pending(),
+            #[cfg(feature = "mtc")]
+            clock,
         )
     }
 }
