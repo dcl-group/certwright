@@ -29,7 +29,9 @@ The [client guide](dev/certwright/README.md) explains the transport and signing 
 
 The [HTTPS policy](dev/certwright/README.md#choose-the-tls-policy) defaults to hybrid preference.
 Applications can require TLS 1.3 with X25519MLKEM768 and inspect the actual version and group per
-attempt. The built-in connector can also
+attempt. Use [`Client::probe_tls`](dev/certwright/README.md#check-a-route-without-sending-http) to
+check an approved directory or renewal information origin without sending HTTP. The built-in
+connector can also
 [report when HTTP never started](dev/certwright/README.md#distinguish-an-early-connection-failure-from-a-missing-response).
 This lets a caller avoid an unnecessary delay for other providers at the same origin.
 

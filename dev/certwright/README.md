@@ -250,6 +250,39 @@ failed. A custom adapter is responsible for constraining its own TLS implementat
 required mode, declare it in `Transport::tls_policy` and call `Dispatched::record_tls` after
 authentication and before writing HTTP. Stop on any error.
 
+### Check a route without sending HTTP
+
+With `https`, call `Client::probe_tls` to check a provider before saving a connection policy. Use a
+fresh operation context. To check the configured directory, pass `Purpose::Directory` and
+`client.scope().directory().target()`. If a directory advertises a separate renewal information
+origin, approve it for `Purpose::RenewalInfo` when constructing the route. You can check that base
+directly, without a certificate identifier.
+
+```rust
+use certwright::Purpose;
+
+if let Some(base) = directory.data().renewal_info() {
+    let checked = client.probe_tls(&op, Purpose::RenewalInfo, base).await?;
+    let version = checked.value.version();
+    let group = checked.value.group().iana_id();
+}
+```
+
+The connector applies its normal address, trust, server name, TLS and HTTP/1.1 ALPN checks, then
+closes the stream. It sends no HTTP request or account credentials. There is no nonce lookup,
+signature or change to the cached directory. The result describes only that connection. It grants no
+authority for another operation, which will negotiate its own connection.
+
+The observer must recognize `Method::TlsProbe` at admission and dispatch. The purpose selects the
+route. Charge one attempt with zero body bytes. Expect settlement without a response observation.
+Keep any existing hold and reconcile a missing acknowledgment. Check
+`failure.evidence.decisive_attempt().and_then(|a| a.tls)` if an authenticated handshake preceded a
+failure such as missing ALPN. A generic transport failure does not establish which TLS groups the
+peer supports.
+
+Use the built-in connector directly or through `EitherTransport`. A selected custom adapter returns
+`FailureKind::Unsupported` before allocation, even if it wraps the built-in connector.
+
 ### Distinguish an early connection failure from a missing response
 
 Use `attempt.http_write()` for each attempt, including separate nonce requests. A TLS refusal can

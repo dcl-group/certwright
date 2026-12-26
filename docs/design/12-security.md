@@ -17,7 +17,9 @@ Protect account authorization, external binding secrets, DNS challenge values, p
 URLs, issued identity, availability and the caller's quota ledger. Assume that response bodies,
 headers, link targets, DNS answers, redirects, persisted input and nested errors can be hostile. A
 trusted TLS session authenticates the endpoint under configured roots. It does not prove that a
-downloaded certificate matches an order.
+downloaded certificate matches an order. A [TLS-only check](04-transport.md#tls-only-checks) uses
+the same approved destinations and limits. It confers no authority to read a resource or reuse a
+connection. Enforce the full policy again on every later exchange.
 
 The caller must authenticate durable records, supply accurate time and current policy, enforce
 exclusive reservations and provide trustworthy signer, registry, observer and transport

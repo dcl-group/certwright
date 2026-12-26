@@ -859,3 +859,22 @@ original deadline after the final authorization callback. Extending this budget 
 write would make established connections subject to a setup timeout during application I/O. Keep the
 existing exchange and operation limits on that work. The driver checks authorization before every
 turn, even when it has made no write progress.
+
+## 16.35 Check a single connection without HTTP
+
+A directory GET cannot check a different approved renewal origin. A separate caller-built TLS
+connector can drift from the client's address, trust or negotiation policy. Share the
+[bundled setup](04-transport.md#tls-only-checks) and stop before creating an HTTP message. Checking
+peer authentication alone would incorrectly pass an endpoint that omits HTTP/1.1 ALPN. Retain the
+negotiated pair on that refusal.
+
+A probe consumes connection capacity and needs a journal decision. Keep the existing route purpose
+so permissions and address pins cannot cross resource classes. Use a distinct `Method::TlsProbe` and
+`Stage::TlsProbe` so a journal never records a fictitious GET or submission. The fixed adapter
+choice delegates only to its selected built-in branch. A custom transport can perform application
+I/O during startup, so it cannot make this guarantee.
+
+Existing callers do not start probes automatically. Before enabling the operation, teach the
+observer to authorize and persist the new method, count the dispatch and settle with no HTTP headers
+and zero body credit. Older journals may deny the new method. No saved ACME resource format changes.
+Leave uncertain historical records under their existing recovery rules.

@@ -231,6 +231,17 @@ They verify refusal before resolution, exact request bytes, cancellation, input 
 across response loss. A [process test](dev/certwright/tests/recovery.rs) checks committed reads
 across abrupt exit. The mock implements no account, order or certificate authorization logic.
 
+### TLS checks without HTTP
+
+The optional [connection check](dev/certwright/README.md#check-a-route-without-sending-http) uses
+the selected built-in HTTPS connector, including through nested `EitherTransport` choices. The
+[loopback cases](dev/certwright/tests/https/probe.rs) cover both policies, a separate ARI origin,
+address restrictions, certificate verification and ALPN. The
+[observer checks](dev/certwright/tests/https/probe_journal.rs) cover the separate method, zero body
+grant, existing holds and unconfirmed settlement. Custom adapters return `Unsupported` before
+allocation. Applications that enable the check must handle `Method::TlsProbe` and `Stage::TlsProbe`
+in the journal. Ordinary ACME calls never trigger it.
+
 ### HTTP write evidence
 
 The

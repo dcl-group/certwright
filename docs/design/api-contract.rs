@@ -29,7 +29,6 @@ opaque!(
     AccountStatus,
     ListingCapability,
     Target,
-    Method,
     PinEvidence,
     RejectionEvidence,
     TermsConsent,
@@ -198,6 +197,7 @@ pub enum Stage {
     Headers,
     BodyComplete,
     Validated,
+    TlsProbe,
 }
 
 #[derive(Debug)]
@@ -220,6 +220,16 @@ pub enum AdapterError {
     Deadline,
     Cancelled,
     BudgetExhausted,
+}
+
+/// The last variant is a local journal label. It cannot appear on the HTTP wire.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    TlsProbe,
 }
 
 /// Route roles include discovery-only endpoints. The operation set is narrower.
@@ -1014,6 +1024,13 @@ pub type FromLeafDer = fn(leaf_der: &[u8]) -> Result<Option<AriIdentifier>, AriI
 
 /// These signatures stand for inherent Client methods. This trait exists only for type checking.
 pub trait Operations {
+    /// Available with HTTPS. One authenticated connection, no HTTP or credential use.
+    fn probe_tls(
+        &self,
+        op: &OperationContext<'_>,
+        purpose: Purpose,
+        target: &Target,
+    ) -> impl Future<Output = Outcome<NegotiatedTls>> + Send;
     fn directory(
         &self,
         op: &OperationContext<'_>,

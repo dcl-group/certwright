@@ -2,6 +2,9 @@
 
 ## 4.1 One permit, one exchange
 
+A [TLS-only check](#tls-only-checks) shares planning, admission, dispatch and settlement. It omits
+signing, HTTP transmission and response processing.
+
 1. **Plan.** Check build support, inputs, scope, capability, cancellation, deadline and
    prerequisites. Classify the exchange by its own purpose. Only the signed registration and
    finalization POSTs need a registry pin. For those attempts prepare the key binding before the
@@ -257,6 +260,36 @@ evidence. Neither a preference nor a previous connection supplies a missing valu
 is trusted to constrain its actual offer and call `Dispatched::record_tls` before writing. The
 default method on `Transport` allows only the compatible policy. In required mode reject even a
 reliable status if the adapter omitted or contradicted its report.
+
+### TLS-only checks
+
+`Client::probe_tls` is an explicit connection check under the `https` feature. Accept the exact
+configured directory or a target allowed by the caller's routing policy for the supplied resource
+class. For example, check the
+[advertised ARI base](https://www.rfc-editor.org/rfc/rfc9773#section-3) as `Purpose::RenewalInfo`
+without appending a certificate identifier. An advertised URL alone grants no permission. Reject
+unsupported `KeyChange` and `NewAuthz` purposes. Only the bundled connector and its selection
+through `EitherTransport` support this check.
+
+Use the operation's full scope, one initial allocation, a single-use permit, the shared slot, the
+ordinary hold checks and one dispatch debit. Record `Method::TlsProbe` with the routing purpose.
+Never interpret the purpose as a resource operation. Pass no account claim, resource binding,
+registry reservation, nonce, signature or application payload. Never publish or replace a directory
+snapshot. The observer sees zero body allowance and no HTTP observations.
+
+Use the same bounded resolver, address and peer checks, SNI, trust roots, TLS policy and
+[explicit HTTP/1.1 ALPN](https://www.rfc-editor.org/rfc/rfc7301#section-3.2) as an ordinary
+exchange. TCP failures may advance the original address plan. Start at most one TLS handshake. After
+success, send `close_notify` within the original connection budget
+([RFC 5246 §7.2.1](https://www.rfc-editor.org/rfc/rfc5246#section-7.2.1) and
+[RFC 8446 §6.1](https://www.rfc-editor.org/rfc/rfc8446#section-6.1)). Do not wait for a reply.
+Cancellation stops further network work. Drop the stream before settlement.
+
+At connector handoff record `Stage::TlsProbe`. Keep `HttpWrite::NotStarted` and
+`Certainty::NotApplicable` throughout. Preserve the authenticated TLS pair in the attempt even if
+ALPN, shutdown, cancellation or settlement prevents delivery. Success requires acknowledged
+settlement and a live operation. The result describes one connection only. A later ACME call
+requires its own authorization, resolution and handshake.
 
 ### Targets and links
 

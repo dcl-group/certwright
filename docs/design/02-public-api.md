@@ -100,11 +100,12 @@ key access or traffic. The common context is omitted below. The standalone
 `AriIdentifier::from_leaf_der` constructor is pure. Its type is shown as `FromLeafDer` in the
 appendix. It requires neither a client nor an operation context and produces no exchange evidence.
 **Account** means a confirmed view including the directory, signer and registry. A read on an
-account uses signed POST-as-GET. Only local operations, directory discovery and ARI omit ACME
+account uses signed POST-as-GET. Local operations, TLS checks, directory discovery and ARI omit ACME
 signing.
 
 | Operation                      | Additional inputs                                                                            | Successful result                                                                     | Effect                                |
 | ------------------------------ | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ------------------------------------- |
+| `probe_tls` with `https`       | Approved purpose and target                                                                  | [Negotiated version and group](04-transport.md#tls-only-checks)                       | TLS only                              |
 | `directory`                    | Approved URL                                                                                 | Validated snapshot with observation time                                              | GET                                   |
 | `lookup_account`               | Account identity (directory, signer, registry, existing claim)                               | Existing account or definitive absence                                                | Signed lookup                         |
 | `register_account`             | Pending account (directory, signer, registry, key claim, optional EAB), contacts and consent | Created or existing account                                                           | May create                            |

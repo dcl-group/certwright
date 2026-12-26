@@ -4,6 +4,9 @@
 
 ### Added
 
+- With `https`, use `Client::probe_tls` to check an approved route and read the negotiated version
+  and group without sending HTTP. Observers see one `Method::TlsProbe` attempt with zero body
+  credit. The connector uses the same policy as ordinary requests.
 - Inspect `AttemptSummary::http_write()` to distinguish a proven stop before HTTP from a possible
   request write. The bundled connector tracks this even through `EitherTransport`.
 - Set `TlsPolicy::RequireHybrid` on a routing policy to require TLS 1.3 and X25519MLKEM768 for every

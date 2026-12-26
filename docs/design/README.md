@@ -20,8 +20,9 @@ keeps primary and alternate representations across worker exits. The
 a new worker may take after an interrupted order. The
 [MTC example](../../dev/certwright/examples/mtc/main.rs) retrieves ordinary and extended
 representations with separate caller verification. The
-[TLS policy](04-transport.md#tls-key-exchange-policy) applies to all HTTPS requests independently of
-certificate format. Names and signatures may change before API stabilization. Consult the
+[TLS policy](04-transport.md#tls-key-exchange-policy) applies to all HTTPS requests and to the
+[optional connection check](04-transport.md#tls-only-checks) independently of certificate format.
+Names and signatures may change before API stabilization. Consult the
 [verification records](../verification/README.md) for tested scope.
 
 ## 1. Scope and ownership

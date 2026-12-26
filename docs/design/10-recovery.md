@@ -10,6 +10,11 @@ The client owns no journal. The durable consumer keeps three kinds of data.
 | Attempt  | Intent ID, unique attempt ID, optional collection ID and reserved bytes, purpose, exact target and method, dispatch evidence, status, checked media type and links, validated confidential location, delay, outcome, timestamps and any committed artifact reference |
 | Resource | Versioned resume fields, authoritative snapshot revision, bound parent, completed representations and pending work                                                                                                                                                   |
 
+For a [TLS-only check](04-transport.md#tls-only-checks), persist `Method::TlsProbe` with the
+original route purpose. A completed settlement keeps the attempt debit with zero body charge. There
+is no HTTP status or resource record. An unconfirmed dispatch or settlement still requires
+reconciliation. A probe cannot settle an earlier operation or clear a hold.
+
 The caller supplies a stable opaque 16-byte operation ID for each logical intent.
 `Observer::allocate` reserves a fresh opaque 16-byte attempt ID before admission, nonce checkout or
 a registry pin. A durable observer must allocate uniquely across all workers and restarts within the
