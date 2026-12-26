@@ -77,8 +77,10 @@ optional representation. Retire that client and revalidate the completed collect
 client. Rebuild the graph with one byte and one attempt left. Check both original fetches, exact
 bytes, proof roles and identity agreement. No destination remains to fetch. In separate loopback
 responses, change just the advertised landmark from 42 to 41 or the group range from log 8 to 9. The
-caller declines each changed hint after decoding and recovery. The original primary remains
-unchanged. These are selection controls on unverified data.
+caller's selection predicate returns `false` for each changed hint after decoding and recovery. The
+original primary bytes and digest remain unchanged. The empty path list means that both destinations
+were already fetched. These controls stop before verification comparison or TLS credential selection
+on the altered metadata.
 
 In another run, authenticate a caller decision for the standalone primary before restart. After the
 optional request is refused and the grant is exhausted, select the original primary under the same

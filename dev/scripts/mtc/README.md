@@ -53,8 +53,9 @@ The first restart uses a stored primary and a pending poll. Once the second path
 client revalidates the completed pair against new account and order observations. It has unused
 credit, but the reconstructed graph has no unfetched destination. The replay compares both stored
 bodies, their original fetch identities and the caller's verification reports. Separate test
-responses change only the landmark hint or only the advertised group. In those cases the caller
-declines the additional path and the primary bytes stay unchanged.
+responses change only the landmark hint or only the advertised group. In both cases the caller's
+selection predicate returns `false` and the primary bytes stay unchanged. These controls stop before
+comparing verification reports or choosing a TLS credential.
 
 The same approved inputs drive the
 [retry fixture](../../certwright/tests/orders/mtc/restart/retry.rs) for each primary representation.
