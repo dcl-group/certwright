@@ -1,5 +1,8 @@
 //! Effective rules for every incoming edge (RFC 8555 §7.4.2 and MTC draft 09 §9.1).
 
+#[path = "mixed_index.rs"]
+mod mixed_index;
+
 use certwright::{Digest, KeyFingerprint, MtcIdentity, MtcProof, MtcVerification};
 
 use super::{
@@ -205,9 +208,9 @@ fn merged_relations_never_allow_a_202_or_a_different_leaf() {
 
 #[test]
 fn a_new_ordinary_constraint_cannot_reuse_an_incompatible_completed_leaf() {
-    mtc(Formats::MtcFlexible, 9, |p, account, capability| {
+    mtc(Formats::MtcFlexible, 11, |p, account, capability| {
         let original = body();
-        let budget = grant(p, 3, 8192, 3);
+        let budget = grant(p, 3, 8192, 5);
         let main = primary(
             p,
             account,
@@ -242,6 +245,18 @@ fn a_new_ordinary_constraint_cannot_reuse_an_incompatible_completed_leaf() {
         );
         assert_eq!(path.fetched_by().unwrap(), Some(other.observed_by()));
         assert_eq!(path.incoming_sources().unwrap(), [main.observed_by()]);
+        // The rejected publication charged the request but produced no completed path.
+        // With spare credit, an explicitly admitted corrected response can still succeed.
+        p.nonce("Bw");
+        queue(
+            p,
+            SIDE,
+            "Bw",
+            FLEXIBLE,
+            &Reply::json(200, &original).media(ORDINARY),
+        );
+        let corrected = get(p, account, &main.paths()[1], None).unwrap();
+        assert!(matches!(corrected.value, MtcPath::Complete(_)));
         assert!(main.pem() == original.as_bytes());
     });
 }

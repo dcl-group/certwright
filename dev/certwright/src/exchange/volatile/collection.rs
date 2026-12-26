@@ -29,7 +29,11 @@ struct Visit {
 
 enum State {
     Active(AttemptId),
-    Completed(ObservationId, Digest),
+    Completed(
+        ObservationId,
+        Digest,
+        Option<crate::certificate::Publication>,
+    ),
     Failed,
 }
 
@@ -135,11 +139,12 @@ impl Collection {
         }
         if let Some(path) = request.path()
             && (self.formats == Formats::LocalPebble
-                || !matches!(self.state(&self.target), Some(State::Completed(id, _))
+                || !matches!(self.state(&self.target), Some(State::Completed(id, _, None))
                     if *id == path.primary_attempt())
                 || !matches!(self.state(path.source_metadata().target()),
-                    Some(State::Completed(id, digest))
-                    if *id == path.source_attempt() && *digest == path.source_digest()))
+                    Some(State::Completed(id, digest, publication))
+                    if *id == path.source_attempt() && *digest == path.source_digest()
+                        && publication.as_ref().is_none_or(|value| !value.rejected())))
         {
             return Err(FailureKind::BindingMismatch);
         }
@@ -151,6 +156,9 @@ impl Collection {
         }
         match self.state(target) {
             Some(State::Active(_)) => return Err(busy()),
+            // A rejected edge spent its original credit. Only a separately admitted
+            // visit can proceed, with the remaining budget and the same slot.
+            Some(State::Completed(_, _, Some(publication))) if publication.rejected() => {}
             Some(State::Completed(..)) => return Err(FailureKind::PolicyDenied),
             None if self.visits.len() >= self.grant.path_limit() => {
                 return Err(FailureKind::BudgetExhausted);
@@ -231,11 +239,13 @@ impl Collections {
                 let facts = &settlement.attempt().issuance;
                 let state = match (request.path(), facts.primary(), facts.alternate()) {
                     (None, Some(primary), None) => {
-                        State::Completed(primary.observed_by(), primary.digest())
+                        State::Completed(primary.observed_by(), primary.digest(), None)
                     }
-                    (Some(_), None, Some(path)) => {
-                        State::Completed(path.observed_by(), path.digest())
-                    }
+                    (Some(_), None, Some(path)) => State::Completed(
+                        path.observed_by(),
+                        path.digest(),
+                        Some(path.publication()),
+                    ),
                     (_, None, None) => State::Failed,
                     _ => return Err(AdapterError::Failed),
                 };

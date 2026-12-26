@@ -1,6 +1,8 @@
 //! MTC draft 09 §§9.1–9.2, Trust Anchor IDs draft 08 §§7–7.4 and design §§8 and 11.
 //! These synthetic conventional DER envelopes exercise delivery. They carry no valid MTC proof.
 
+#[path = "mtc/races.rs"]
+mod races;
 #[path = "mtc/restart.rs"]
 mod restart;
 

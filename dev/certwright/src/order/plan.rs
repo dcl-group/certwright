@@ -295,8 +295,11 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             return Err(FailureKind::BindingMismatch);
         }
-        if let Some(path) = request.path() {
-            path.check(request, &self.routing, &self.limits)?;
+        let mut guard = certificate.view.guard.clone();
+        if let Some(path) = request.path()
+            && let Some(live) = path.check(request, &self.routing, &self.limits)?
+        {
+            guard = guard.restricted(vec![super::Dependency::Epoch(live)]);
         }
         if request.formats() == crate::Formats::LocalPebble {
             self.routing
@@ -312,10 +315,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             .details()
             .expires()
             .ok_or(FailureKind::BindingMismatch)?;
-        Ok((
-            certificate.view.guard.clone(),
-            request.budget().expires().min(end),
-        ))
+        Ok((guard, request.budget().expires().min(end)))
     }
 
     pub(super) fn check_order(

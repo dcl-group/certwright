@@ -94,10 +94,20 @@ impl PathRef {
         self.primary().formats
     }
 
-    pub(super) fn check_leaf(&self, leaf: &[u8]) -> Result<(), FailureKind> {
+    pub(super) fn check_candidate(
+        &self,
+        head: &ReceiptMetadata,
+        leaf: &[u8],
+    ) -> Result<(), FailureKind> {
         let graph = self.collection.lock()?;
         graph.check_edge(self)?;
-        graph.check_leaf(self.url(), leaf)
+        graph.check_leaf(self.url(), leaf)?;
+        // A contradictory outgoing edge cannot be recorded as a completed visit.
+        // Publication checks again in case a sibling settled in the meantime.
+        if self.formats().is_mtc() {
+            graph.outgoing(self.primary(), head, leaf)?;
+        }
+        Ok(())
     }
 
     /// Snapshot of all accepted advertising attempts for this exact destination,
@@ -147,7 +157,7 @@ impl PathRef {
         request: &Download,
         routing: &RoutingPolicy,
         limits: &Limits,
-    ) -> Result<(), FailureKind> {
+    ) -> Result<Option<Weak<()>>, FailureKind> {
         if request.formats() == Formats::LocalPebble {
             return Err(FailureKind::Unsupported);
         }
@@ -164,7 +174,9 @@ impl PathRef {
         routing
             .authorize(Purpose::Download, self.source.metadata.target(), limits)
             .map_err(|_| FailureKind::PolicyDenied)?;
-        self.collection.lock()?.check_visit(self)
+        let mut graph = self.collection.lock()?;
+        graph.check_visit(self)?;
+        Ok(self.formats().is_mtc().then(|| graph.watch(self.url())))
     }
 
     // Only the operation owns a strong reference. A dropped future cannot be
@@ -250,8 +262,15 @@ pub(crate) fn restore<'a>(
         let origin = (clock.utc(), clock.now());
         pending
             .iter()
-            .map(|poll| super::PollSchedule::restored(poll, budget, origin))
-            .collect()
+            .map(|poll| {
+                super::PollSchedule::restored(
+                    poll,
+                    budget,
+                    origin,
+                    &certificate.view.guard.poll_origins,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?
     };
     let mut candidates = sources.map(|source| {
         let (leaf, rest) = source
@@ -306,12 +325,26 @@ struct Source {
 struct Graph {
     sources: Vec<Source>,
     active: Vec<(Target, Weak<()>)>,
+    // One withdrawal handle per selected destination. A pending signature, nonce
+    // request or socket can observe a conflict without acquiring the graph lock.
+    watches: Vec<(Target, Arc<()>)>,
     #[cfg(feature = "mtc")]
     pending: Vec<super::PollSchedule>,
     edges: usize,
 }
 
 impl Graph {
+    fn watch(&mut self, url: &Target) -> Weak<()> {
+        self.watches.retain(|(_, token)| Arc::weak_count(token) > 0);
+        if let Some((_, token)) = self.watches.iter().find(|(target, _)| target == url) {
+            return Arc::downgrade(token);
+        }
+        let token = Arc::new(());
+        let guard = Arc::downgrade(&token);
+        self.watches.push((url.clone(), token));
+        guard
+    }
+
     fn check_edge(&self, path: &PathRef) -> Result<(), FailureKind> {
         let source = &path.source;
         let info = source.metadata.info();
@@ -398,6 +431,31 @@ impl Graph {
         Ok(Some(node.candidate.observed_by))
     }
 
+    fn outgoing<'a>(
+        &self,
+        root: &Candidate,
+        head: &'a ReceiptMetadata,
+        leaf: &[u8],
+    ) -> Result<Vec<&'a Link>, FailureKind> {
+        let prior = self
+            .sources
+            .iter()
+            .map(|node| (node.candidate.metadata.target(), node.edges.as_slice()));
+        let links = accepted(head, &prior, root.formats);
+        for link in &links {
+            if self.completed(root, link.resolved())?.is_some()
+                && link.relations().contains(&Relation::Alternate)
+                && self.sources.iter().any(|node| {
+                    node.candidate.metadata.target() == link.resolved()
+                        && node.candidate.leaf != leaf
+                })
+            {
+                return Err(FailureKind::BindingMismatch);
+            }
+        }
+        Ok(links)
+    }
+
     fn publish(
         &mut self,
         collection: &Arc<Collection>,
@@ -425,20 +483,7 @@ impl Graph {
         // parser already merged identical destinations and rejected ambiguous lists.
         let mut paths = Vec::new();
         let mut edges = Vec::new();
-        let prior = self
-            .sources
-            .iter()
-            .map(|node| (node.candidate.metadata.target(), node.edges.as_slice()));
-        for link in accepted(&candidate.metadata, &prior, root.formats) {
-            if self.completed(root, link.resolved())?.is_some()
-                && link.relations().contains(&Relation::Alternate)
-                && self.sources.iter().any(|node| {
-                    node.candidate.metadata.target() == link.resolved()
-                        && node.candidate.leaf != candidate.leaf
-                })
-            {
-                return Err(FailureKind::BindingMismatch);
-            }
+        for link in self.outgoing(root, &candidate.metadata, &candidate.leaf)? {
             edges.push(link.resolved().clone());
             paths.push(PathRef {
                 collection: Arc::clone(collection),
@@ -447,6 +492,16 @@ impl Graph {
             });
         }
         self.add_edges(edges.len())?;
+        // Only withdraw after all fallible checks. A failed publication cannot
+        // change another branch. Existing observations remain available.
+        for path in &paths {
+            if path.relations().contains(&Relation::Alternate)
+                && self.watches.iter().any(|(target, _)| target == path.url())
+                && self.check_leaf(path.url(), &candidate.leaf).is_err()
+            {
+                self.watches.retain(|(target, _)| target != path.url());
+            }
+        }
         #[cfg(feature = "mtc")]
         self.pending.retain(|poll| poll.target() != url);
         self.sources.push(Source {

@@ -1,7 +1,13 @@
 //! Explicit chain retrieval. Every candidate is unverified (RFC 8555 §7.4.2).
 //! Signature, SAN, usage, time, trust and reserved leaf key checks belong to the consumer.
 
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::SystemTime,
+};
 
 use crate::{
     Account, Certainty, CertificateRef, Client, Clock, Crypto, Digest, FailureKind, Issuance,
@@ -295,9 +301,25 @@ redacted!(Primary);
 /// (RFC 8555 §7.4.2). An MTC optional edge can carry different proof bytes and a
 /// different leaf. Independently verify the same issuance before using that path.
 #[derive(Clone)]
-pub struct Alternate(Chain, ObservationId, ObservationId);
+pub struct Alternate(Chain, ObservationId, ObservationId, Publication);
 
 redacted!(Alternate);
+
+// A sibling can complete between byte settlement and publication. Only an explicit
+// rejection of attachment can reopen that slot in the volatile observer. Cancellation,
+// an uncertain settlement and a dropped result must leave the slot closed.
+#[derive(Clone, Default)]
+pub(crate) struct Publication(Arc<AtomicBool>);
+
+impl Publication {
+    pub(crate) fn rejected(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn reject(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 // One checked response can represent exactly one destination in this collection.
 #[derive(Clone)]
@@ -309,6 +331,10 @@ pub(crate) enum DownloadEvidence {
 }
 
 impl Alternate {
+    pub(crate) fn publication(&self) -> Publication {
+        self.3.clone()
+    }
+
     /// Fetch of the primary that started this graph, even across a restart.
     #[must_use]
     pub const fn primary_attempt(&self) -> ObservationId {
@@ -470,7 +496,7 @@ impl Candidate {
         // RFC 8555 §7.4.2 and design §8.2. Compare DER itself, never a subject,
         // public key, digest or reconstructed encoding.
         if let Some(path) = request.path() {
-            path.check_leaf(&leaf)?;
+            path.check_candidate(head, &leaf)?;
         }
         let mut original = Vec::new();
         original
@@ -688,6 +714,12 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             mut evidence,
         } = self
             .issue(op, account, &plan, &[], |reply| {
+                // Observation precedes the journal callback. A clock correction during
+                // that callback cannot legitimize an early or expired receipt on replay.
+                #[cfg(feature = "mtc")]
+                if request.formats().is_mtc() {
+                    plan.check(reply.head.observed_at())?;
+                }
                 let result = DownloadEvidence::decode(
                     &request,
                     reply.id,
@@ -745,6 +777,7 @@ impl DownloadEvidence {
                 chain,
                 path.source_attempt(),
                 path.primary_attempt(),
+                Publication::default(),
             )),
             None => Self::Primary(Primary(chain)),
         })
@@ -757,8 +790,12 @@ impl DownloadEvidence {
                     chain.paths = graph::start(&chain.candidate)?;
                 }
             }
-            (Self::Alternate(Alternate(chain, ..)), Some(path)) => {
-                chain.paths = path.attach(&chain.candidate)?;
+            (Self::Alternate(Alternate(chain, _, _, publication)), Some(path)) => {
+                chain.paths = path.attach(&chain.candidate).inspect_err(|reason| {
+                    if *reason == FailureKind::BindingMismatch {
+                        publication.reject();
+                    }
+                })?;
             }
             #[cfg(feature = "mtc")]
             (Self::Pending(pending), Some(path)) => path.confirm_poll(pending.schedule())?,

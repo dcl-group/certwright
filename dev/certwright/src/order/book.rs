@@ -24,6 +24,8 @@ struct Table {
 }
 
 struct Entry {
+    #[cfg(feature = "mtc")]
+    poll_origins: Arc<crate::certificate::PollOrigins>,
     // Comparison baseline only. A slower response may tighten these restrictions
     // without publishing a revision or renewing the permission in current.
     known: OrderReference,
@@ -97,6 +99,8 @@ impl Dependency {
 /// An in-process observation cannot outlive a new observation, its account or its client.
 #[derive(Clone)]
 pub(crate) struct Guard {
+    #[cfg(feature = "mtc")]
+    pub(crate) poll_origins: Arc<crate::certificate::PollOrigins>,
     owner: Weak<()>,
     account: AccountGuard,
     order: Weak<()>,
@@ -141,6 +145,8 @@ impl OrderBook {
 
     fn guard(&self, row: &Entry, account: &AccountGuard) -> Guard {
         Guard {
+            #[cfg(feature = "mtc")]
+            poll_origins: Arc::clone(&row.poll_origins),
             owner: Arc::downgrade(&self.owner),
             account: account.clone(),
             order: Arc::downgrade(&row.current),
@@ -303,6 +309,8 @@ impl Table {
             .try_reserve(1)
             .map_err(|_| FailureKind::BudgetExhausted)?;
         self.entries.push(Entry {
+            #[cfg(feature = "mtc")]
+            poll_origins: Arc::default(),
             known: reference.clone(),
             current: Arc::new(()),
             revision: 0,

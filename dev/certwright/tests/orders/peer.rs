@@ -138,6 +138,8 @@ pub(super) struct AccountSigner {
     identities: AtomicUsize,
     signatures: AtomicUsize,
     refuse: AtomicBool,
+    #[cfg(feature = "mtc")]
+    pause: AtomicBool,
 }
 
 impl Signer for AccountSigner {
@@ -151,12 +153,23 @@ impl Signer for AccountSigner {
         if self.refuse.load(Relaxed) {
             return Err(certwright::AdapterError::Failed);
         }
+        #[cfg(feature = "mtc")]
+        if self.pause.swap(false, Relaxed) {
+            tokio::task::yield_now().await;
+        }
         self.inner.sign(input).await
     }
 }
 
 pub(super) type Bound<'a> = Account<'a, AccountSigner, IsolatedRegistry>;
-type Host = Client<HttpsTransport<PeerResolver>, Journal, TestClock, AwsLcCrypto>;
+#[cfg(feature = "mtc")]
+#[path = "timing.rs"]
+mod timing;
+#[cfg(feature = "mtc")]
+type Connection = timing::Connection;
+#[cfg(not(feature = "mtc"))]
+type Connection = HttpsTransport<PeerResolver>;
+type Host = Client<Connection, Journal, TestClock, AwsLcCrypto>;
 
 pub(super) struct Peer {
     pub(super) server: MockServer,
@@ -217,7 +230,7 @@ pub(super) fn mtc_script(
         None,
         |version| {
             let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
-            let mut p = Peer::new(version, key, Some(Arc::default()));
+            let mut p = Peer::with_slots(version, key, Some(Arc::default()), 2);
             p.utc.store(utc, Relaxed);
             let capability = certwright::MtcCapability::new(
                 p.client.scope(),
@@ -375,10 +388,19 @@ fn series<T>(
 
 impl Peer {
     fn new(version: TlsVersion, key: EcdsaKeyPair, ticks: Option<Arc<AtomicU64>>) -> Self {
+        Self::with_slots(version, key, ticks, 1)
+    }
+
+    fn with_slots(
+        version: TlsVersion,
+        key: EcdsaKeyPair,
+        ticks: Option<Arc<AtomicU64>>,
+        slots: usize,
+    ) -> Self {
         let server = MockServer::start_with(version).unwrap();
         let limits = Limits::new(WAIT, WAIT)
             .unwrap()
-            .with_concurrency(1)
+            .with_concurrency(slots)
             .unwrap();
         let url = DirectoryUrl::new(&format!("{}{DIRECTORY}", server.origin()), &limits).unwrap();
         let scope = Scope::new(ProviderId::new([1; 16]).unwrap(), 1, url.clone());
@@ -430,6 +452,8 @@ impl Peer {
         };
         let utc = Arc::new(AtomicU64::new(NOW));
         #[cfg(feature = "mtc")]
+        let connector = timing::Connection(connector, Arc::clone(&log));
+        #[cfg(feature = "mtc")]
         let manual = ticks.clone().unwrap_or_default();
         let client = Client::new(
             connector,
@@ -460,6 +484,8 @@ impl Peer {
                 identities: AtomicUsize::default(),
                 signatures: AtomicUsize::default(),
                 refuse: AtomicBool::default(),
+                #[cfg(feature = "mtc")]
+                pause: AtomicBool::default(),
             },
             tag: CorrelationToken::new("private-correlation").unwrap(),
             runtime: Builder::new_current_thread().enable_all().build().unwrap(),
@@ -512,6 +538,11 @@ impl Peer {
     pub(super) fn disable_signing(&self) -> usize {
         self.signer.refuse.store(true, Relaxed);
         self.signatures()
+    }
+
+    #[cfg(feature = "mtc")]
+    pub(super) fn pause_signing(&self) {
+        self.signer.pause.store(true, Relaxed);
     }
 
     pub(super) fn signatures(&self) -> usize {

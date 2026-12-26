@@ -1,11 +1,47 @@
 //! Polling is an explicit caller decision. An optional 202 never starts a timer or a request.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
 use crate::{CollectionBudget, FailureKind, ObservationId, PendingPoll, Target};
+
+// Each order lineage belongs to one client clock domain. Retain the first mapping for
+// a 202 across account and order refreshes, even if the caller decodes the record again.
+// The collection has at most one current 202 per destination (design §§8.2–8.3).
+type Origin = (SystemTime, Duration);
+
+#[derive(Default)]
+pub(crate) struct PollOrigins(Mutex<Vec<(Target, ObservationId, Origin)>>);
+
+impl PollOrigins {
+    fn bind(
+        &self,
+        target: &Target,
+        attempt: ObservationId,
+        sample: Origin,
+        budget: CollectionBudget,
+    ) -> Result<Arc<Origin>, FailureKind> {
+        let mut rows = self.0.lock().map_err(|_| FailureKind::Observer)?;
+        if let Some((_, id, origin)) = rows.iter_mut().find(|(url, ..)| url == target) {
+            if *id != attempt {
+                // A new 202 supersedes the old one. The observer authenticates that order.
+                *id = attempt;
+                *origin = sample;
+            }
+            // Same numeric floor, fresh authority for this particular rebind.
+            return Ok(Arc::new(*origin));
+        }
+        if rows.len() >= budget.path_limit() {
+            return Err(FailureKind::BudgetExhausted);
+        }
+        rows.try_reserve(1)
+            .map_err(|_| FailureKind::BudgetExhausted)?;
+        rows.push((target.clone(), attempt, sample));
+        Ok(Arc::new(sample))
+    }
+}
 
 /// Shared timing evidence for one optional destination (MTC draft 09 §9.1).
 /// All references to the same URL in this collection observe the same schedule.
@@ -18,7 +54,7 @@ pub struct PollSchedule {
     pub(super) next_poll: Option<SystemTime>,
     // Samples can have the same numeric values across independent rebinds. Only clones
     // of this live timer share its origin. Never serialize that authority.
-    origin: Arc<(SystemTime, Duration)>,
+    origin: Arc<Origin>,
 }
 
 redacted!(PollSchedule);
@@ -27,16 +63,17 @@ impl PollSchedule {
     pub(super) fn restored(
         poll: &PendingPoll,
         budget: CollectionBudget,
-        origin: (SystemTime, Duration),
-    ) -> Self {
-        Self {
+        sample: Origin,
+        origins: &PollOrigins,
+    ) -> Result<Self, FailureKind> {
+        Ok(Self {
             target: poll.target().clone(),
             budget,
             attempt: poll.observed_by(),
             observed_at: poll.observed_at(),
             next_poll: poll.next_poll(),
-            origin: Arc::new(origin),
-        }
+            origin: origins.bind(poll.target(), poll.observed_by(), sample, budget)?,
+        })
     }
 
     /// The exact pending destination. Keep it in protected storage.
@@ -195,7 +232,12 @@ impl PendingDownload {
             attempt,
             observed_at: head.observed_at(),
             next_poll: head.advice().earliest(),
-            origin: Arc::new((head.observed_at(), received)),
+            origin: path.primary().certificate.view.guard.poll_origins.bind(
+                path.url(),
+                attempt,
+                (head.observed_at(), received),
+                *path.budget(),
+            )?,
         };
         path.remember_poll(&schedule)?;
         Ok(Self(Arc::new(PendingResponse {
