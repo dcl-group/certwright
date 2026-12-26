@@ -8,6 +8,9 @@ use crate::{Purpose, Target, transport::ResponseFields};
 
 use super::{DisplayReference, fields::Context, syntax::Cursor};
 
+#[cfg(test)]
+mod tests;
+
 /// Result of comparing the index relation with the configured directory (RFC 8555 §7.1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -32,7 +35,7 @@ pub enum IndexStatus {
 pub enum LinkStatus {
     /// No Link field was received.
     Missing,
-    /// A malformed list or an unsafe resource reference prevented use.
+    /// A malformed list, ambiguous relation or unsafe resource reference prevented use.
     Invalid,
     /// The number of link values exceeded the active limit before deduplication.
     TooMany,
@@ -122,6 +125,7 @@ pub(super) fn inspect(fields: &ResponseFields, context: &Context<'_>) -> Links {
     let mut list = List {
         left: context.limits.links(),
         first_index: None,
+        mixed_downloads: Vec::new(),
         result: Links {
             status: LinkStatus::Missing,
             count: 0,
@@ -149,12 +153,27 @@ pub(super) fn inspect(fields: &ResponseFields, context: &Context<'_>) -> Links {
             break;
         }
     }
-    if list.result.status == LinkStatus::Valid {
-        list.result.count = context.limits.links().saturating_sub(list.left);
-    } else {
-        list.result.items.clear();
-        list.result.help.clear();
-        list.result.terms.clear();
+    match list.result.status {
+        LinkStatus::Valid
+            if list.result.items.iter().any(|link| {
+                list.mixed_downloads.contains(link.resolved())
+                    && (link.relations.contains(&Relation::Alternate)
+                        || link.relations.contains(&Relation::OptionalAlternate))
+            }) =>
+        {
+            // The complete list was well formed. Preserve its independent display values
+            // and index diagnostic, but publish no certificate destinations.
+            list.result.status = LinkStatus::Invalid;
+            list.result.items.clear();
+        }
+        LinkStatus::Valid => {
+            list.result.count = context.limits.links().saturating_sub(list.left);
+        }
+        _ => {
+            list.result.items.clear();
+            list.result.help.clear();
+            list.result.terms.clear();
+        }
     }
     list.result
 }
@@ -162,6 +181,7 @@ pub(super) fn inspect(fields: &ResponseFields, context: &Context<'_>) -> Links {
 struct List {
     left: usize,
     first_index: Option<Target>,
+    mixed_downloads: Vec<Target>,
     result: Links,
 }
 
@@ -215,6 +235,17 @@ impl List {
             Purpose::Acknowledge | Purpose::ReadChallenge
         ) && rels.resources.contains(&Relation::Up);
         if rels.index {
+            let target = context.resolve(raw);
+            // RFC 8555 §7.4.2, MTC draft 09 §9.1 and design §8.2. Discarding just
+            // this link could leave the same target looking exclusively optional.
+            // Decide after checking the whole list, regardless of field order.
+            if context.purpose == Purpose::Download
+                && (rels.resources.contains(&Relation::Alternate)
+                    || rels.resources.contains(&Relation::OptionalAlternate))
+                && let Some(url) = &target
+            {
+                self.mixed_downloads.push(url.clone());
+            }
             // RFC 8555 §§7.1 and 7.1.2.1. A mixed index cannot silently hide an
             // applicable parent or turn paginated discovery into a final page.
             if challenge_parent
@@ -223,7 +254,6 @@ impl List {
             {
                 self.result.status = LinkStatus::Invalid;
             }
-            let target = context.resolve(raw);
             // An unresolvable index must stay out of public evidence. Keep only the
             // fact that a competing terms relation exists (RFC 8288 §3.3).
             self.result.unusable_terms |= rels.terms && target.is_none();

@@ -315,10 +315,13 @@ An operator challenge cannot use another terms link as unique in that case. An u
 index cannot invalidate a separate terms link. This diagnostic alone cannot fail a valid response,
 authorize a request, change the scope or replace the directory. Apply independent constraints on
 other relations. Never promote an index target into an actionable next, up or alternate link. A
-single link combining index with an actionable relation is ambiguous and grants no authority. Do not
-require an index on the directory itself. For the diagnostic, unsafe or malformed index data takes
-precedence over ambiguity, then mismatch. An otherwise well-formed HTTPS reference to another
-directory is a mismatch, even on a different host.
+single link combining index with an actionable relation is ambiguous and grants no authority. If
+another certificate relation names that same resolved target on this response, reject the resource
+list in either order. Otherwise an ordinary leaf constraint could disappear behind a separate
+optional advertisement. A mixed index on an unrelated target remains inert. Do not require an index
+on the directory itself. For the diagnostic, unsafe or malformed index data takes precedence over
+ambiguity, then mismatch. An otherwise well-formed HTTPS reference to another directory is a
+mismatch, even on a different host.
 
 ### Address policy
 
