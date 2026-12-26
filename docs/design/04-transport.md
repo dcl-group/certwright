@@ -56,11 +56,12 @@
 
    For [hold recovery](10-recovery.md#102-crash-boundaries), distinguish handoff from the first
    possible HTTP write. Only the bundled HTTPS connector and a fixed `EitherTransport` selection of
-   that connector track the entire interval. Record a per-dispatch marker before passing the request
-   to the HTTP driver. Never reset it, including on a failed or partial write. DNS, TCP,
-   authentication and application protocol selection precede that boundary. The connection carries
-   no HTTP early data. A custom transport may already have written before forwarding to HTTPS. Treat
-   all its handoffs as possible writes.
+   that connector track the entire interval. When the connector returns a ready stream, recheck
+   operation authorization and then the original connection deadline. Record a per-dispatch marker
+   before passing the request to the HTTP driver. Never reset it, including on a failed or partial
+   write. DNS, TCP, authentication and application protocol selection precede that boundary. The
+   connection carries no HTTP early data. A custom transport may already have written before
+   forwarding to HTTPS. Treat all its handoffs as possible writes.
 
 5. **Observe headers.** Apply [framing rules](#45-http1-response-processing). Use the
    [separate refusal path](#framing-and-recovery) for a reliably observed invalid head. For an

@@ -831,6 +831,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "tls::only_the_exact_configuration_names_select_a_policy: test",
             "tls::required_hybrid_stops_incompatible_peers_before_http_without_reconnecting: test",
             "tls::http_write_evidence_follows_the_selected_adapter_and_provider: test",
+            "suspension::origin::a_late_tls_refusal_preserves_the_other_providers_hold: test",
             "tls::strict_policy_is_immutable_across_both_transport_branches: test",
             "tls::requiring_hybrid_keeps_anchor_and_address_checks: test",
             "tls::strict_custom_adapters_must_report_the_exact_pair_once: test",

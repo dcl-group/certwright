@@ -20,7 +20,7 @@ use tokio::{io::AsyncReadExt, net::TcpListener, runtime::Builder, time::timeout}
 
 use super::{LOOPBACK, Pinned, TIMEOUT, limits, prepared, routes, run, script};
 
-pub(super) fn check_failure(failure: &Failure, kind: FailureKind) {
+pub(super) fn check_failure(failure: &Failure, kind: FailureKind, write: HttpWrite) {
     assert_eq!(
         (failure.kind, failure.stage, failure.effect),
         (kind, Stage::PossibleWrite, Certainty::NotApplicable)
@@ -40,6 +40,7 @@ pub(super) fn check_failure(failure: &Failure, kind: FailureKind) {
         panic!("expected exactly one directory attempt")
     };
     assert_eq!(evidence.decisive, Some(row.id));
+    assert_eq!(row.http_write(), write);
     assert_eq!((row.method, row.purpose), (Method::Get, Purpose::Directory));
     assert_eq!((row.stage, row.effect), (failure.stage, failure.effect));
     assert!(row.dispatched() && row.handed_off() && row.settled);
@@ -79,11 +80,7 @@ fn the_connection_deadline_drops_the_lookup_without_a_socket() {
     let resolver = Waiting(Arc::clone(&count));
     let transport = HttpsTransport::new(policy.clone(), resolver, &[peer.root_der()]).unwrap();
     let error = run(transport, policy, short_connect()).unwrap_err();
-    check_failure(&error, FailureKind::Deadline);
-    assert_eq!(
-        error.evidence.attempts[0].http_write(),
-        HttpWrite::NotStarted
-    );
+    check_failure(&error, FailureKind::Deadline, HttpWrite::NotStarted);
     assert_eq!(count.load(SeqCst), 2);
     assert_eq!(peer.shutdown().unwrap().connections, 0);
 }
@@ -100,11 +97,7 @@ fn an_unresponsive_handshake_never_reaches_http() {
     let transport =
         HttpsTransport::new(policy.clone(), resolver.clone(), &[peer.root_der()]).unwrap();
     let error = run(transport, policy, short_connect()).unwrap_err();
-    check_failure(&error, FailureKind::Deadline);
-    assert_eq!(
-        error.evidence.attempts[0].http_write(),
-        HttpWrite::NotStarted
-    );
+    check_failure(&error, FailureKind::Deadline, HttpWrite::NotStarted);
     peer.wait_paused(id, at, TIMEOUT).unwrap();
     peer.release(id, at).unwrap();
     let event = peer.wait_done(id, TIMEOUT).unwrap();
@@ -149,11 +142,7 @@ fn a_dropped_handshake_is_a_transport_failure() {
         });
         client.join().unwrap().unwrap_err()
     });
-    check_failure(&error, FailureKind::Transport);
-    assert_eq!(
-        error.evidence.attempts[0].http_write(),
-        HttpWrite::NotStarted
-    );
+    check_failure(&error, FailureKind::Transport, HttpWrite::NotStarted);
     assert_eq!(resolver.calls.load(SeqCst), 1);
     assert_eq!(issuer.shutdown().unwrap().connections, 0);
 }
@@ -179,11 +168,7 @@ fn a_resolver_certificate_error_is_not_an_acme_peer_rejection() {
             .unwrap(),
     ] {
         let failure = run(connector, policy.clone(), limits()).unwrap_err();
-        check_failure(&failure, FailureKind::Transport);
-        assert_eq!(
-            failure.evidence.attempts[0].http_write(),
-            HttpWrite::NotStarted
-        );
+        check_failure(&failure, FailureKind::Transport, HttpWrite::NotStarted);
     }
     assert_eq!(peer.shutdown().unwrap().connections, 0);
 }

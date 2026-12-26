@@ -171,13 +171,7 @@ impl<R: Resolver> HttpsTransport<R> {
         deadline: Instant,
     ) -> AdapterResult<TlsStream<Metered<TcpStream>>> {
         // A timer wake can be delayed. Recheck the same absolute deadline before every step.
-        let check = || {
-            request.check()?;
-            if Instant::now() >= deadline {
-                return Err(AdapterError::Deadline);
-            }
-            Ok(())
-        };
+        let check = || check_connection(deadline, request.check());
         let target = request.target();
         let name = ServerName::try_from(target.host())
             .map_err(|_| AdapterError::PolicyDenied)?
@@ -284,6 +278,15 @@ fn handshake_error(error: &io::Error) -> AdapterError {
     }
 }
 
+// Sample the shorter connection deadline after the host's authorization callbacks.
+fn check_connection(deadline: Instant, authorization: AdapterResult<()>) -> AdapterResult<()> {
+    authorization?;
+    if Instant::now() >= deadline {
+        return Err(AdapterError::Deadline);
+    }
+    Ok(())
+}
+
 // Tokio's timeout_at polls its work first. Once this shorter connection deadline expires,
 // even a ready resolver, TCP socket or TLS handshake must receive no further poll.
 async fn connect_before<T>(
@@ -353,6 +356,9 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
             .checked_add(request.limits().connect_timeout())
             .ok_or(AdapterError::Deadline)?;
         let stream = connect_before(deadline, self.connect(&request, &input, deadline)).await?;
+        // A ready connector poll can outlive either deadline or overlap a stop.
+        // Recheck both before ending the interval where no HTTP write is possible.
+        check_connection(deadline, request.check())?;
         // Only this driver can write the request. Close the proof window before
         // giving it either the authenticated connection or the HTTP message.
         request.begin_http();

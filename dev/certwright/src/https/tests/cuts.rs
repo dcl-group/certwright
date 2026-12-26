@@ -164,6 +164,24 @@ fn a_due_connect_timer_wins_before_the_next_resolver_or_socket_poll() {
         let result = crate::https::connect_before(deadline, work).await;
         assert_eq!(result, Err(AdapterError::Deadline));
         assert!(Instant::now() >= deadline);
+
+        // Keep the same absolute cap through a ready result and a late
+        // handoff. The operation's clock is independent of this timer.
+        let cap = Instant::now()
+            .checked_add(std::time::Duration::from_secs(1))
+            .unwrap();
+        let connected = crate::https::connect_before(cap, std::future::ready(Ok(()))).await;
+        assert_eq!(connected, Ok(()));
+        assert_eq!(crate::https::check_connection(cap, connected), Ok(()));
+        assert_eq!(
+            crate::https::check_connection(cap, Err(AdapterError::Cancelled)),
+            Err(AdapterError::Cancelled)
+        );
+        tokio::time::sleep_until(cap).await;
+        assert_eq!(
+            crate::https::check_connection(cap, connected),
+            Err(AdapterError::Deadline)
+        );
     });
 }
 

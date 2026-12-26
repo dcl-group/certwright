@@ -313,12 +313,8 @@ fn canceling_a_pending_handshake_preserves_the_debit() {
             .block_on(client.directory(&operation, directory))
             .unwrap_err()
     });
-    connection::check_failure(&failure, FailureKind::Cancelled);
+    connection::check_failure(&failure, FailureKind::Cancelled, HttpWrite::Possible);
     assert!(failure.evidence.attempts[0].tls.is_none());
-    assert_eq!(
-        failure.evidence.attempts[0].http_write(),
-        HttpWrite::Possible
-    );
     peer.release(id, at).unwrap();
     let event = peer.wait_done(id, TIMEOUT).unwrap();
     assert_eq!(event.outcome, Outcome::TlsFailed);
@@ -329,22 +325,39 @@ fn canceling_a_pending_handshake_preserves_the_debit() {
     assert_eq!((journal.connections, journal.requests), (1, 0));
 }
 
-// Arm at the server's pre-handshake barrier. Ignore the wrapper's clock check
-// after every waker registration. Let the connector's post-TLS check pass and
-// cancel at the first driver turn, before the driver polls its socket.
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    Signal,
+    HardDrop,
+    Tls,
+    Handoff,
+    Driver,
+}
+
+impl Cut {
+    fn authenticated(self) -> bool {
+        matches!(self, Self::Tls | Self::Handoff | Self::Driver)
+    }
+
+    fn permits_read(self) -> bool {
+        matches!(self, Self::Signal | Self::Tls | Self::Handoff)
+    }
+}
+
+// Arm only while the peer is paused. Ignore the wrapper's clock check after
+// each waker registration. The connector checks the authenticated TLS result,
+// the HTTP handoff and the first driver turn in this order.
 struct HandshakeSignal {
     inner: Signal,
-    armed: AtomicBool,
     wrapper: AtomicBool,
-    connected: AtomicBool,
+    guards: Mutex<std::collections::VecDeque<Cut>>,
+    stop: Cut,
 }
 
 impl CancelSignal for HandshakeSignal {
     fn is_cancelled(&self) -> bool {
-        if self.armed.load(SeqCst)
-            && !self.wrapper.swap(false, SeqCst)
-            && self.connected.swap(true, SeqCst)
+        if !self.wrapper.swap(false, SeqCst)
+            && self.guards.lock().unwrap().pop_front() == Some(self.stop)
         {
             self.inner.stop();
         }
@@ -359,107 +372,118 @@ impl CancelSignal for HandshakeSignal {
 
 #[test]
 fn only_a_settled_pre_http_stop_allows_a_fresh_directory_read() {
-    #[derive(PartialEq, Eq)]
-    enum Cut {
-        Signal,
-        HardDrop,
-        Driver,
-    }
-
     let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-    for stop in [Cut::Signal, Cut::HardDrop, Cut::Driver] {
-        let peer = Arc::new(MockServer::start().unwrap());
-        let at = Barrier::BeforeHandshake;
-        let id = peer
-            .enqueue(script(&peer, b"", b"").pause_at(at).unwrap())
-            .unwrap();
-        let policy = routes(&peer.origin(), &limits());
-        let resolver = Pinned::new(vec![LOOPBACK]);
-        let connector =
-            HttpsTransport::new(policy.clone(), resolver.clone(), &[peer.root_der()]).unwrap();
-        let client = client(connector, policy);
-        let signal = HandshakeSignal::default();
-        let directory = client.scope().directory();
-        let op = OperationContext {
-            scope: client.scope(),
-            operation: OperationId::new([1; 16]).unwrap(),
-            correlation: &CorrelationToken::new("handshake").unwrap(),
-            deadline: client.deadline_after(TIMEOUT).unwrap(),
-            cancellation: &signal,
-            attempt_limit: 1,
-            commit_timeout: Duration::from_secs(1),
-        };
-        runtime.block_on(async {
-            let observed = Arc::clone(&peer);
-            let mut paused = task::spawn_blocking(move || observed.wait_paused(id, at, TIMEOUT));
-            let mut call = Box::pin(client.directory(&op, directory));
-            poll_fn(|cx| {
-                assert!(call.as_mut().poll(cx).is_pending());
-                Pin::new(&mut paused).poll(cx)
-            })
-            .await
-            .unwrap()
-            .unwrap();
-            let expected = match stop {
-                Cut::HardDrop => return,
-                Cut::Driver => {
-                    signal.armed.store(true, SeqCst);
-                    peer.release(id, at).unwrap();
+    for stop in [
+        Cut::Signal,
+        Cut::HardDrop,
+        Cut::Tls,
+        Cut::Handoff,
+        Cut::Driver,
+    ] {
+        check_handshake_stop(&runtime, stop);
+    }
+}
+
+fn check_handshake_stop(runtime: &tokio::runtime::Runtime, stop: Cut) {
+    let peer = Arc::new(MockServer::start().unwrap());
+    let at = Barrier::BeforeHandshake;
+    let id = peer
+        .enqueue(script(&peer, b"", b"").pause_at(at).unwrap())
+        .unwrap();
+    let policy = routes(&peer.origin(), &limits());
+    let resolver = Pinned::new(vec![LOOPBACK]);
+    let connector =
+        HttpsTransport::new(policy.clone(), resolver.clone(), &[peer.root_der()]).unwrap();
+    let client = client(connector, policy);
+    let signal = HandshakeSignal {
+        inner: Signal::default(),
+        wrapper: AtomicBool::new(false),
+        guards: Mutex::default(),
+        stop,
+    };
+    let directory = client.scope().directory();
+    let op = OperationContext {
+        scope: client.scope(),
+        operation: OperationId::new([1; 16]).unwrap(),
+        correlation: &CorrelationToken::new("handshake").unwrap(),
+        deadline: client.deadline_after(TIMEOUT).unwrap(),
+        cancellation: &signal,
+        attempt_limit: 1,
+        commit_timeout: Duration::from_secs(1),
+    };
+    runtime.block_on(async {
+        let observed = Arc::clone(&peer);
+        let mut paused = task::spawn_blocking(move || observed.wait_paused(id, at, TIMEOUT));
+        let mut call = Box::pin(client.directory(&op, directory));
+        poll_fn(|cx| {
+            assert!(call.as_mut().poll(cx).is_pending());
+            Pin::new(&mut paused).poll(cx)
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let expected = match stop {
+            Cut::HardDrop => return,
+            Cut::Tls | Cut::Handoff | Cut::Driver => {
+                *signal.guards.lock().unwrap() = [Cut::Tls, Cut::Handoff, Cut::Driver].into();
+                peer.release(id, at).unwrap();
+                if stop == Cut::Driver {
                     HttpWrite::Possible
-                }
-                Cut::Signal => {
-                    signal.inner.stop();
+                } else {
                     HttpWrite::NotStarted
                 }
-            };
-            let failure = call.await.unwrap_err();
-            connection::check_failure(&failure, FailureKind::Cancelled);
-            let row = &failure.evidence.attempts[0];
-            assert_eq!(row.http_write(), expected);
-            assert_eq!(row.tls.is_some(), stop == Cut::Driver);
-        });
-        if stop != Cut::Driver {
-            peer.release(id, at).unwrap();
-        }
-        let event = peer.wait_done(id, TIMEOUT).unwrap();
-        assert_eq!(event.request_bytes, 0);
-        assert_eq!(
-            event.outcome,
-            if stop == Cut::Driver {
-                Outcome::Disconnected
-            } else {
-                Outcome::TlsFailed
             }
-        );
-        assert_eq!(peer.journal().connections, 1);
-        let next = OperationContext {
-            operation: OperationId::new([2; 16]).unwrap(),
-            cancellation: &NeverCancel,
-            deadline: client.deadline_after(TIMEOUT).unwrap(),
-            ..op
+            Cut::Signal => {
+                signal.inner.stop();
+                HttpWrite::NotStarted
+            }
         };
-        if stop == Cut::Signal {
-            let body = data(&peer);
-            peer.enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
-                .unwrap();
-            let response = runtime
-                .block_on(client.directory(&next, directory))
-                .unwrap();
-            assert_eq!(
-                response.evidence.attempts[0].http_write(),
-                HttpWrite::Possible
-            );
-            assert_eq!(resolver.calls.load(SeqCst), 2);
-        } else {
-            let failure = runtime
-                .block_on(client.directory(&next, directory))
-                .unwrap_err();
-            assert_eq!(failure.kind, FailureKind::PolicyDenied);
-            assert_eq!(resolver.calls.load(SeqCst), 1);
-        }
-        let journal = Arc::try_unwrap(peer).unwrap().shutdown().unwrap();
-        assert_eq!(journal.requests, usize::from(stop == Cut::Signal));
+        let failure = call.await.unwrap_err();
+        connection::check_failure(&failure, FailureKind::Cancelled, expected);
+        let row = &failure.evidence.attempts[0];
+        assert_eq!(row.tls.is_some(), stop.authenticated());
+    });
+    if !stop.authenticated() {
+        peer.release(id, at).unwrap();
     }
+    let event = peer.wait_done(id, TIMEOUT).unwrap();
+    assert_eq!(event.request_bytes, 0);
+    assert_eq!(
+        event.outcome,
+        if stop.authenticated() {
+            Outcome::Disconnected
+        } else {
+            Outcome::TlsFailed
+        }
+    );
+    assert_eq!(peer.journal().connections, 1);
+    let next = OperationContext {
+        operation: OperationId::new([2; 16]).unwrap(),
+        cancellation: &NeverCancel,
+        deadline: client.deadline_after(TIMEOUT).unwrap(),
+        ..op
+    };
+    if stop.permits_read() {
+        let body = data(&peer);
+        peer.enqueue(script(&peer, fixed(body.len()).as_bytes(), &body))
+            .unwrap();
+        let response = runtime
+            .block_on(client.directory(&next, directory))
+            .unwrap();
+        assert_eq!(
+            response.evidence.attempts[0].http_write(),
+            HttpWrite::Possible
+        );
+        assert_eq!(resolver.calls.load(SeqCst), 2);
+    } else {
+        let failure = runtime
+            .block_on(client.directory(&next, directory))
+            .unwrap_err();
+        assert_eq!(failure.kind, FailureKind::PolicyDenied);
+        assert_eq!(resolver.calls.load(SeqCst), 1);
+    }
+    let journal = Arc::try_unwrap(peer).unwrap().shutdown().unwrap();
+    assert_eq!(journal.requests, usize::from(stop.permits_read()));
 }
 
 #[test]

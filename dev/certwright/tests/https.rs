@@ -197,6 +197,7 @@ fn exchange(peer: &MockServer, step: Step, limits: Limits) -> Outcome<DirectoryS
     tls::compare(&event, attempt);
     assert_eq!(attempt.effect, Certainty::NotApplicable);
     assert!(attempt.dispatched() && attempt.handed_off() && attempt.settled);
+    assert_eq!(attempt.http_write(), HttpWrite::Possible);
     result
 }
 
@@ -314,7 +315,9 @@ fn mixed_answers_and_truncated_candidate_sets_make_no_connection() {
         let transport =
             HttpsTransport::new(policy.clone(), pinned.clone(), &[peer.root_der()]).unwrap();
         let error = run(transport, policy.clone(), limits()).unwrap_err();
-        assert!(error.evidence.decisive_attempt().unwrap().dispatched());
+        let attempt = error.evidence.decisive_attempt().unwrap();
+        assert!(attempt.dispatched());
+        assert_eq!(attempt.http_write(), HttpWrite::NotStarted);
         assert_eq!(pinned.calls.load(SeqCst), 1);
         assert_eq!(peer.journal().connections, 0);
     }
@@ -378,7 +381,7 @@ fn an_unusable_prepared_key_cannot_authorize_the_peer() {
             .unwrap();
     let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
     let error = run(connector, policy, limits()).unwrap_err();
-    connection::check_failure(&error, FailureKind::TlsCertificate);
+    connection::check_failure(&error, FailureKind::TlsCertificate, HttpWrite::NotStarted);
     let event = peer.wait_done(id, TIMEOUT).unwrap();
     assert_eq!(event.outcome, PeerOutcome::TlsFailed);
     assert_eq!(event.request_bytes, 0);
@@ -415,7 +418,11 @@ fn prepared_anchors_retain_their_name_constraints() {
             );
             assert!(event.request && event.resumed == Some(false));
         } else {
-            connection::check_failure(&result.unwrap_err(), FailureKind::TlsCertificate);
+            connection::check_failure(
+                &result.unwrap_err(),
+                FailureKind::TlsCertificate,
+                HttpWrite::NotStarted,
+            );
             assert_eq!(event.outcome, PeerOutcome::TlsFailed);
             assert_eq!(event.request_bytes, 0);
         }
@@ -445,7 +452,7 @@ fn trust_and_hostname_failures_never_advance_to_another_candidate() {
         ] {
             let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
             let error = run(connector, route.clone(), limits()).unwrap_err();
-            connection::check_failure(&error, FailureKind::TlsCertificate);
+            connection::check_failure(&error, FailureKind::TlsCertificate, HttpWrite::NotStarted);
             let event = peer.wait_done(id, TIMEOUT).unwrap();
             assert_eq!(event.outcome, PeerOutcome::TlsFailed);
             assert!(event.tls.is_none());
@@ -486,7 +493,7 @@ fn a_tcp_failure_can_advance_within_the_original_resolution() {
         HttpsTransport::with_root_store(policy.clone(), refused.clone(), prepared(peer.root_der()))
             .unwrap();
     let failure = run(transport, policy.clone(), limits()).unwrap_err();
-    connection::check_failure(&failure, FailureKind::Transport);
+    connection::check_failure(&failure, FailureKind::Transport, HttpWrite::NotStarted);
     assert_eq!(refused.calls.load(SeqCst), 1);
     assert_eq!(peer.journal().connections, 0);
 

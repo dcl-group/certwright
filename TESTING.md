@@ -216,6 +216,11 @@ still requires hold recovery. Test a completed handshake with no ALPN choice, a 
 [canceled handshake and a hard drop](dev/certwright/tests/https/cancellation.rs). A fresh read after
 a stop before HTTP requires settled evidence. An abandoned debit remains fenced.
 
+Stop again at the final authorization check and at the first driver turn. Both peers see zero
+request bytes, but only the earlier stop can rule out HTTP after handoff. In the
+[shared origin test](dev/certwright/tests/https/origin.rs), let one provider record a 429 or 503
+while the other is resolving. Check that the late TLS refusal preserves the original delay.
+
 Compare the [client TLS report](dev/certwright/tests/https/tls.rs) to the mock's own handshake
 observation. Check the actual offered groups. Require an authenticated hybrid peer to work with
 either trust constructor. A TLS 1.2 peer and a TLS 1.3 peer limited to X25519 must receive zero HTTP

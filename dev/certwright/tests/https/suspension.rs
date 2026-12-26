@@ -13,10 +13,10 @@ use std::{
 
 use certwright::{
     AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, Client,
-    CloseRequest, CorrelationToken, Dispatch, DispatchRequest, Failure, FailureKind, HttpWrite,
-    HttpsTransport, JournalId, NegotiatedTls, NeverCancel, Observation, ObservationKind, Observer,
-    OperationContext, OperationId, ProductVersion, RoutingPolicy, Settlement, TokioClock,
-    Transport, TransportIdentity, UnsentProof, VolatileObserver,
+    CloseRequest, CorrelationToken, Deferral, Dispatch, DispatchRequest, Failure, FailureKind,
+    HttpWrite, HttpsTransport, JournalId, NegotiatedTls, NeverCancel, Observation, ObservationKind,
+    Observer, OperationContext, OperationId, ProductVersion, Receipt, RoutingPolicy, Settlement,
+    TokioClock, Transport, TransportIdentity, UnsentProof, VolatileObserver,
 };
 use certwright_mock::{MockError, MockServer, Outcome, TlsVersion};
 use tokio::runtime::Builder;
@@ -34,6 +34,14 @@ enum Check<'a> {
         released: &'a AtomicBool,
     },
     MissingHead(&'a OnceLock<(HttpWrite, Option<NegotiatedTls>, bool)>),
+    Shared(&'a Origin),
+}
+
+// Two provider journals share only their caller's scheduling decision for one origin.
+#[derive(Default)]
+struct Origin {
+    hold: OnceLock<Deferral>,
+    uncertain: AtomicBool,
 }
 
 pub(super) fn missing_head(
@@ -49,9 +57,9 @@ pub(super) fn missing_head(
         check: Check::MissingHead(&settlement),
     };
     let failure = run_observed(adapter, policy.clone(), limits(), observer).unwrap_err();
-    connection::check_failure(&failure, kind);
+    connection::check_failure(&failure, kind, write);
     let row = failure.evidence.decisive_attempt().unwrap();
-    assert_eq!((row.http_write(), row.tls), (write, tls));
+    assert_eq!(row.tls, tls);
     assert_eq!(
         settlement.into_inner(),
         Some((write, tls, write == HttpWrite::Possible))
@@ -69,6 +77,14 @@ impl Observer for Probe<'_> {
     }
 
     async fn admit<'a>(&self, request: AdmissionRequest<'a>) -> AdapterResult<Admission<'a>> {
+        if let Check::Shared(origin) = self.check {
+            if origin.uncertain.load(SeqCst) {
+                return Ok(Admission::Deny);
+            }
+            if let Some(delay) = origin.hold.get() {
+                return Ok(Admission::Defer(*delay));
+            }
+        }
         self.inner.admit(request).await
     }
 
@@ -81,6 +97,16 @@ impl Observer for Probe<'_> {
     }
 
     async fn observe(&self, event: Observation<'_>) -> AdapterResult<()> {
+        if let Check::Shared(origin) = self.check {
+            let Receipt::Headers(head) = event.receipt() else {
+                panic!("expected a reliable hold");
+            };
+            assert!(matches!(head.status(), 429 | 503));
+            let delay = Deferral::new(head.advice().delay().unwrap()).unwrap();
+            self.inner.observe(event).await?;
+            origin.hold.set(delay).unwrap();
+            return Ok(());
+        }
         let Check::Paused { waiter, released } = &self.check else {
             panic!("unexpected response observation");
         };
@@ -102,6 +128,12 @@ impl Observer for Probe<'_> {
     async fn settle(&self, request: Settlement<'_>) -> AdapterResult<()> {
         let row = request.attempt();
         match &self.check {
+            Check::Shared(origin) => {
+                let uncertain = request.may_have_lost_hold();
+                self.inner.settle(request).await?;
+                origin.uncertain.fetch_or(uncertain, SeqCst);
+                return Ok(());
+            }
             Check::Paused { released, .. } => assert!(released.load(SeqCst)),
             Check::MissingHead(settlement) => {
                 assert!(row.dispatched() && row.handed_off() && !row.headers_recorded);
@@ -121,6 +153,9 @@ impl Observer for Probe<'_> {
         self.inner.settle(request).await
     }
 }
+
+#[path = "origin.rs"]
+mod origin;
 
 #[test]
 fn the_peer_observes_closure_only_after_acknowledgment_even_without_a_body_grant() {

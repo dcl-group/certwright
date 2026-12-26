@@ -134,7 +134,8 @@ fn http_write_evidence_follows_the_selected_adapter_and_provider() {
         } else {
             EitherTransport::right(adapter)
         };
-        strict_refusal(&peer, &strict, selected, write);
+        let nested = EitherTransport::<_, HttpsTransport<Pinned>>::left(selected);
+        strict_refusal(&peer, &strict, nested, write);
     }
     assert_eq!(peer.journal().requests, 0);
 
@@ -219,13 +220,13 @@ fn requiring_hybrid_keeps_anchor_and_address_checks() {
         let wrong = Pinned::new(vec![super::Ipv6Addr::LOCALHOST.into()]);
         let adapter = connector(&peer, &policy, store, &wrong);
         let denied = run(adapter, policy.clone(), limits()).unwrap_err();
-        connection::check_failure(&denied, FailureKind::PolicyDenied);
+        connection::check_failure(&denied, FailureKind::PolicyDenied, HttpWrite::NotStarted);
         assert!(denied.evidence.attempts[0].tls.is_none());
 
         let id = peer.enqueue(script(&peer, b"", b"")).unwrap();
         let adapter = connector(&other, &policy, store, &Pinned::new(vec![LOOPBACK]));
         let failure = run(adapter, policy.clone(), limits()).unwrap_err();
-        connection::check_failure(&failure, FailureKind::TlsCertificate);
+        connection::check_failure(&failure, FailureKind::TlsCertificate, HttpWrite::NotStarted);
         let event = peer.wait_done(id, TIMEOUT).unwrap();
         assert_eq!(event.request_bytes, 0);
         assert!(failure.evidence.attempts[0].tls.is_none());
@@ -284,11 +285,7 @@ fn strict_custom_adapters_must_report_the_exact_pair_once() {
         )),
     ] {
         let failure = run(Reporter(reported), strict.clone(), limits()).unwrap_err();
-        connection::check_failure(&failure, FailureKind::PolicyDenied);
-        assert_eq!(
-            failure.evidence.attempts[0].http_write(),
-            HttpWrite::Possible
-        );
+        connection::check_failure(&failure, FailureKind::PolicyDenied, HttpWrite::Possible);
         assert_eq!(failure.evidence.attempts[0].tls, reported);
     }
 }
