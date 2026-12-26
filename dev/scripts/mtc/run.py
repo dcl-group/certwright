@@ -5,11 +5,14 @@ import hashlib
 import io
 import os
 import re
+import selectors
+import signal
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve()
@@ -52,17 +55,48 @@ def checked_inputs(source, expected):
     return files
 
 
-def command(args, cwd, env, limit=LIMIT):
-    with tempfile.TemporaryFile() as output:
-        subprocess.run(
-            args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=output,
-            stderr=subprocess.DEVNULL, check=True, timeout=900,
-        )
-        output.seek(0)
-        data = output.read(limit + 1)
-        if len(data) > limit:
-            raise ValueError
-        return data
+def command(args, cwd, env, limit=LIMIT, *, timeout=900):
+    deadline = time.monotonic() + timeout
+    output = io.BytesIO()
+    with subprocess.Popen(
+        args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, start_new_session=True,
+    ) as child:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(child.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    # A descendant can inherit the pipe after the command exits.
+                    # Check the leader periodically and only drain buffered data on success.
+                    if child.poll():
+                        break
+                    wait = min(remaining, 0.25) if child.returncode is None else 0
+                    if not selector.select(wait):
+                        if child.returncode is not None:
+                            raise ValueError
+                        continue
+                    space = limit - output.tell()
+                    chunk = os.read(child.stdout.fileno(), min(LIMIT, space + 1))
+                    if not chunk:
+                        break
+                    if len(chunk) > space:
+                        raise ValueError
+                    output.write(chunk)
+            # Closing stdout early must not give the process a fresh timeout.
+            status = child.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            # The private session includes build and test children, even if the
+            # leader exited first. Popen's context manager reaps the direct child.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    if status:
+        raise subprocess.CalledProcessError(status, args)
+    return output.getvalue()
 
 
 def prepare(tree, revision, env):
@@ -117,6 +151,9 @@ def replay(args):
     with tempfile.TemporaryDirectory(prefix="mtc-replay-") as work:
         root = Path(work).resolve()
         tree, staged = root / "source", root / "pair"
+        scratch = root / "tmp"
+        scratch.mkdir(mode=0o700)
+        env["TMPDIR"] = str(scratch)
         prepare(tree, args.revision, env)
         staged.mkdir(mode=0o700)
         for name, data in files.items():

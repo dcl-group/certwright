@@ -1,8 +1,9 @@
-"""Synthetic file, archive and test-output checks. No external commands or network."""
+"""Synthetic driver checks with local Python children. No Git, Cargo or network."""
 
 import contextlib
 import io
 import os
+import select
 import subprocess
 import sys
 import tarfile
@@ -23,6 +24,35 @@ SUCCESS = (
     "150 filtered out; finished in 0.55s\n\n"
 ).encode()
 PARENT = "dev/certwright/tests/orders/mtc/restart.rs"
+
+# Both processes hold a private FIFO open. Its reader observes EOF only after
+# both have exited, without depending on when the system reaps an orphan.
+CHILD = """
+import os, signal, sys
+
+mode, watch = sys.argv[1:]
+assert os.getsid(0) == os.getpid()
+writer = os.open(watch, os.O_WRONLY)
+if mode == "invalid":
+    os.write(1, b"private-marker")
+if mode in ("closed", "invalid"):
+    os.close(1)
+pid = os.fork()
+signal.alarm(15)  # Bound the fixture even if driver cleanup regresses.
+if pid == 0:
+    signal.pause()
+    os._exit(1)
+os.write(writer, b"ready")
+os.write(2, b"private-marker")
+if mode == "overflow":
+    sys.stdout.buffer.write(b"x" * 65537)
+    sys.stdout.buffer.flush()
+elif mode == "failure":
+    os._exit(23)
+elif mode == "invalid":
+    os._exit(0)
+signal.pause()
+"""
 
 
 class PairReplay(unittest.TestCase):
@@ -115,21 +145,18 @@ class PairReplay(unittest.TestCase):
         (self.source / "extra").write_bytes(b"ignored")
         calls = []
 
-        def simulate(args, *, cwd, env, stdout, stderr, check, **kwargs):
+        def simulate(args, cwd, env, limit=run.LIMIT):
             calls.append(args[0])
-            self.assertTrue(check)
-            self.assertEqual(stderr, subprocess.DEVNULL)
             self.assertNotIn("RUSTC_WRAPPER", env)
             if args[0] == "git":
                 self.assertNotIn("CERTWRIGHT_PAIR", env)
                 if args[1] == "rev-parse":
                     # Subsequent staging must use the previously checked bytes.
                     (self.source / "leaf.spki").write_bytes(b"changed")
-                    stdout.write((REVISION + "\n").encode())
-                else:
-                    self.assertEqual(args, ["git", "archive", "--format=tar", REVISION])
-                    stdout.write(self.archive())
-                return
+                    return (REVISION + "\n").encode()
+                self.assertEqual(args, ["git", "archive", "--format=tar", REVISION])
+                self.assertEqual(limit, 32 << 20)
+                return self.archive()
             self.assertEqual(args, [
                 "cargo", "+1.99.0", "test", "--frozen", "--offline",
                 "-p", "certwright", "--test", "orders", "--features", "https,mtc",
@@ -139,34 +166,108 @@ class PairReplay(unittest.TestCase):
             self.assertEqual({f.name: f.read_bytes() for f in pair.iterdir()}, self.data)
             self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
             self.assertEqual(env["RUSTUP_AUTO_INSTALL"], "0")
-            for key in ("CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR"):
+            for key in ("CARGO_BUILD_BUILD_DIR", "CARGO_TARGET_DIR", "TMPDIR"):
                 self.assertEqual(Path(env[key]).parent, pair.parent)
             parent = cwd.parent / PARENT
             self.assertEqual(parent.read_bytes(), b'parent\n#[path = "restart/verified.rs"]\nmod verified;\n')
             self.assertEqual((parent.with_suffix("") / "verified.rs").read_bytes(), b"module")
-            self.addCleanup(lambda: self.assertFalse(pair.exists()))
-            stdout.write(SUCCESS)
+            self.addCleanup(lambda: self.assertFalse(pair.parent.exists()))
+            return SUCCESS
 
         output = io.StringIO()
         with (
             patch.object(run, "SCRIPT", self.script),
             patch.dict(os.environ, {"RUSTC_WRAPPER": "private-marker", "CERTWRIGHT_PAIR": "stale"}),
-            patch.object(subprocess, "run", simulate),
+            patch.object(run, "command", simulate),
             contextlib.redirect_stdout(output),
         ):
             self.assertEqual(run.main(self.args), 0)
         self.assertEqual(calls, ["git", "git", "cargo"])
-        self.assertIn(EXPECTED, output.getvalue())
-        self.assertNotIn("private-marker", output.getvalue())
+        self.assertEqual(
+            output.getvalue(), f"One offline pair replay passed. Input SHA-256 {EXPECTED}\n"
+        )
+
+    def test_command_accepts_exact_limit_and_discards_diagnostics(self):
+        limit = run.LIMIT * 2
+        code = f"import sys; sys.stdout.buffer.write(b'x' * {limit})"
+        with patch.object(subprocess, "Popen", wraps=subprocess.Popen) as start:
+            data = run.command([sys.executable, "-I", "-B", "-c", code], self.root, {}, limit)
+        self.assertTrue(data == b"x" * limit)
+        self.assertEqual(start.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertEqual(start.call_args.kwargs["stdout"], subprocess.PIPE)
+        self.assertEqual(start.call_args.kwargs["stderr"], subprocess.DEVNULL)
+
+    def check_cleanup(self, mode, expected):
+        watch = self.root / mode
+        os.mkfifo(watch)
+        reader = os.open(watch, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, reader)
+        command = run.command
+        observed = []
+
+        def simulate(args, cwd, env, limit=run.LIMIT):
+            if args[0] == "git":
+                return (REVISION + "\n").encode() if args[1] == "rev-parse" else self.archive()
+            self.assertEqual(args[0], "cargo")
+            work = Path(env["CERTWRIGHT_PAIR"]).parent
+            self.assertEqual(work.parent, self.root.resolve())
+            for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "TMPDIR"):
+                directory = Path(env[key])
+                self.assertEqual(directory.parent, work)
+                directory.mkdir(exist_ok=True)
+                (directory / "partial").write_bytes(b"private-marker")
+            helper = [sys.executable, "-I", "-B", "-S", "-c", CHILD, mode, str(watch)]
+            # Check the reason separately from the intentionally generic CLI result.
+            try:
+                data = command(helper, cwd, env, limit, timeout=2)
+            except (ValueError, subprocess.SubprocessError) as failure:
+                observed.append(type(failure))
+                raise
+            observed.append(data)
+            return data
+
+        log = io.StringIO()
+        with (
+            patch.object(run, "SCRIPT", self.script),
+            patch.object(run, "command", simulate),
+            patch.object(tempfile, "tempdir", str(self.root)),
+            contextlib.redirect_stdout(log),
+            contextlib.redirect_stderr(log),
+        ):
+            self.assertEqual(run.main(self.args), 1)
+        self.assertEqual(log.getvalue(), "Offline pair replay failed.\n")
+        self.assertEqual(observed, [expected])
+        self.assertFalse(list(self.root.glob("mtc-replay-*")))
+        self.assertEqual(os.read(reader, 5), b"ready")
+        self.assertTrue(select.select([reader], [], [], 2)[0], "child group still running")
+        self.assertEqual(os.read(reader, 1), b"")
+
+    def test_excess_output_stops_a_writer_before_exit(self):
+        self.check_cleanup("overflow", ValueError)
+
+    def test_timeout_cleans_up_with_open_or_closed_stdout(self):
+        for mode in ("silent", "closed"):
+            with self.subTest(mode=mode):
+                self.check_cleanup(mode, subprocess.TimeoutExpired)
+
+    def test_nonzero_exit_cleans_up_descendant_holding_stdout(self):
+        self.check_cleanup("failure", subprocess.CalledProcessError)
+
+    def test_invalid_result_after_success_cleans_up_descendant_without_stdout(self):
+        self.check_cleanup("invalid", b"private-marker")
 
     def test_wrong_revision_changed_module_and_command_errors_are_redacted(self):
         head = (REVISION + "\n").encode()
-        with patch.object(run, "SCRIPT", self.script):
+        with (
+            patch.object(run, "SCRIPT", self.script),
+            patch.object(tempfile, "tempdir", str(self.root)),
+        ):
             for module, answers in (
                 (b"module", [b"private-marker"]),
                 (b"module", [head, self.archive("2" * 40)]),
                 (b"module", [head, self.archive(), b"private-marker"]),
                 (b"module", [head, self.archive(), subprocess.CalledProcessError(1, "private-marker")]),
+                (b"module", [head, self.archive(), FileNotFoundError("private-marker")]),
                 (b"private-marker", [head, self.archive()]),
             ):
                 self.script.with_name("verified.rs").write_bytes(module)
@@ -178,6 +279,7 @@ class PairReplay(unittest.TestCase):
                 ):
                     self.assertEqual(run.main(self.args), 1)
                 self.assertEqual(log.getvalue(), "Offline pair replay failed.\n")
+                self.assertFalse(list(self.root.glob("mtc-replay-*")))
 
 
 if __name__ == "__main__":
