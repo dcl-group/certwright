@@ -13,8 +13,8 @@ use crate::{
 };
 
 use super::{
-    ACCOUNT, AccountRecord, CLASSIC, FINGERPRINT_VERSION, HASH_CHARS, ID_CHARS, RecordVersion,
-    ResumeError, SCHEMA, TEXT_BYTES, utc,
+    ACCOUNT, AccountRecord, FINGERPRINT_VERSION, HASH_CHARS, ID_CHARS, RecordDialect,
+    RecordVersion, ResumeError, SCHEMA, TEXT_BYTES, utc,
 };
 
 pub(super) fn account(
@@ -23,13 +23,16 @@ pub(super) fn account(
     trusted: &AccountReference,
     routing: &RoutingPolicy,
     limits: &Limits,
+    dialect: RecordDialect,
 ) -> Result<AccountRecord, ResumeError> {
     if bytes.len() > limits.resume_bytes() {
         return Err(ResumeError::LimitExceeded);
     }
     let saved: Account = json::decode(bytes, limits.resume_bytes(), limits)
         .map_err(|_| ResumeError::InvalidRecord)?;
-    let observed = saved.header.check(ACCOUNT, expected, routing.scope())?;
+    let observed = saved
+        .header
+        .check(ACCOUNT, expected, routing.scope(), dialect)?;
     let fingerprint = trusted.claim().fingerprint();
     // Design §5.4. Never interpret a digest under a different inventory version.
     let version = required(saved.fingerprint_version)?;
@@ -54,6 +57,7 @@ pub(super) fn account(
         orders,
         routing,
         limits,
+        dialect,
     )
 }
 
@@ -117,10 +121,11 @@ impl Header {
         kind: &str,
         expected: RecordVersion,
         scope: &Scope,
+        dialect: RecordDialect,
     ) -> Result<SystemTime, ResumeError> {
         if required(self.schema)? != SCHEMA
             || required(self.kind)?.as_str() != kind
-            || required(self.dialect)?.as_str() != CLASSIC
+            || required(self.dialect)?.as_str() != dialect.as_str()
         {
             return Err(ResumeError::Unsupported);
         }

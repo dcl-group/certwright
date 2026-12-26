@@ -79,6 +79,16 @@ impl Formats {
         !matches!(self, Self::PemChain | Self::LocalPebble)
     }
 
+    pub(crate) const fn media_types(self) -> &'static [&'static str] {
+        match self {
+            Self::PemChain | Self::LocalPebble => &[PEM_CHAIN],
+            #[cfg(feature = "mtc")]
+            Self::MtcFlexible => &[crate::protocol::PEM_CHAIN_WITH_PROPERTIES, PEM_CHAIN],
+            #[cfg(feature = "mtc")]
+            Self::MtcStrict => &[crate::protocol::PEM_CHAIN_WITH_PROPERTIES],
+        }
+    }
+
     /// The exact ordered Accept list. No implicit content negotiation.
     #[must_use]
     pub const fn accept(self) -> &'static str {

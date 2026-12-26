@@ -5,8 +5,7 @@ use std::time::SystemTime;
 use zeroize::Zeroizing;
 
 use crate::{
-    DnsName, Limits, OrderStatus, Purpose, RecordId, RoutingPolicy, Target, protocol::PEM_CHAIN,
-    resume::TEXT_BYTES,
+    DnsName, Limits, OrderStatus, Purpose, RecordId, RoutingPolicy, Target, resume::TEXT_BYTES,
 };
 
 use super::{
@@ -69,7 +68,8 @@ impl AuthorizationRecord {
             return Err(ResumeError::InvalidRecord);
         }
         let record = Self {
-            meta: Metadata::new(version, parent.version(), observed_at, routing)?,
+            meta: Metadata::new(version, parent.version(), observed_at, routing)?
+                .with_formats(parent.dialect()),
             order: parent.clone(),
             observation: None,
             url: url.clone(),
@@ -97,7 +97,7 @@ impl AuthorizationRecord {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<Self, ResumeError> {
-        let (observed_at, saved) = decode::read::<decode::Authorization>(
+        let (observed_at, saved) = decode::read_for::<decode::Authorization>(
             bytes,
             Self::KIND,
             version,
@@ -105,6 +105,7 @@ impl AuthorizationRecord {
             Some(trusted_url),
             routing,
             limits,
+            parent.dialect(),
         )?;
         let fields = saved.fields(trusted_name)?;
         Self::new(
@@ -207,7 +208,8 @@ impl ChallengeRecord {
             authorize(routing, purpose, url, limits)?;
         }
         Self {
-            meta: Metadata::new(version, parent.version(), observed_at, routing)?,
+            meta: Metadata::new(version, parent.version(), observed_at, routing)?
+                .with_formats(parent.dialect()),
             url: url.clone(),
             status: status(status_text, limits)?,
         }
@@ -229,7 +231,7 @@ impl ChallengeRecord {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<Self, ResumeError> {
-        let (observed_at, saved) = decode::read::<decode::Challenge>(
+        let (observed_at, saved) = decode::read_for::<decode::Challenge>(
             bytes,
             Self::KIND,
             version,
@@ -237,6 +239,7 @@ impl ChallengeRecord {
             Some(trusted_url),
             routing,
             limits,
+            parent.dialect(),
         )?;
         Self::new(
             version,
@@ -268,10 +271,11 @@ impl ChallengeRecord {
     }
 }
 
-/// A primary certificate URL and the fixed classic download format (RFC 8555 §7.4.2).
+/// A primary certificate URL and the order's pinned download formats (RFC 8555 §7.4.2).
 /// Retain the verified identity, original DER, collection and acceptance decisions separately.
 /// This projection cannot authorize a download or establish trust in a certificate.
 pub struct CertificateRecord {
+    formats: crate::Formats,
     meta: Metadata,
     pub(super) order: OrderRecord,
     url: Target,
@@ -305,9 +309,11 @@ impl CertificateRecord {
             return Err(ResumeError::BindingMismatch);
         }
         Self {
-            meta: Metadata::new(version, parent.version(), observed_at, routing)?,
+            meta: Metadata::new(version, parent.version(), observed_at, routing)?
+                .with_formats(parent.dialect()),
             url: url.clone(),
             order: parent.clone(),
+            formats: parent.reference().intent().formats(),
             issuance,
         }
         .measured(limits)
@@ -328,7 +334,7 @@ impl CertificateRecord {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<Self, ResumeError> {
-        let (observed_at, saved) = decode::read::<decode::Certificate>(
+        let (observed_at, saved) = decode::read_for::<decode::Certificate>(
             bytes,
             Self::KIND,
             version,
@@ -336,8 +342,9 @@ impl CertificateRecord {
             Some(trusted_url),
             routing,
             limits,
+            parent.dialect(),
         )?;
-        saved.check(issuance)?;
+        saved.check(issuance, parent.reference().intent().formats())?;
         Self::new(
             version,
             parent,
@@ -355,10 +362,16 @@ impl CertificateRecord {
         &self.url
     }
 
-    /// The immutable, ordered list of accepted media types for classic issuance.
+    /// The immutable, ordered list of accepted media types for this issuance.
     #[must_use]
     pub const fn formats(&self) -> &'static [&'static str] {
-        &[PEM_CHAIN]
+        self.formats.media_types()
+    }
+
+    /// Negotiation policy bound to every path under this certificate record.
+    #[must_use]
+    pub const fn policy(&self) -> crate::Formats {
+        self.formats
     }
 
     /// The caller's protected issuance identity.

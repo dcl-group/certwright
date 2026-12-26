@@ -79,6 +79,17 @@ impl MtcCapability {
     pub fn formats(&self) -> Formats {
         self.0.formats
     }
+
+    // Design §§10.1 and 11.1. Stable local names, never algorithm identifiers on the wire.
+    pub(crate) fn algorithm_name(&self) -> &'static str {
+        match self.algorithm() {
+            KeyAlgorithm::P256 => "P-256",
+            KeyAlgorithm::P384 => "P-384",
+            KeyAlgorithm::MlDsa44 => "ML-DSA-44",
+            KeyAlgorithm::MlDsa65 => "ML-DSA-65",
+            KeyAlgorithm::MlDsa87 => "ML-DSA-87",
+        }
+    }
 }
 
 impl<T: Transport, O: Observer, C: Clock, K> Client<T, O, C, K> {

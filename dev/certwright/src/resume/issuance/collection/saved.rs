@@ -37,6 +37,30 @@ impl Object for Reference {
     }
 }
 
+#[cfg(feature = "mtc")]
+#[derive(Default)]
+struct PollFields {
+    target: Option<Zeroizing<String>>,
+    attempt: Option<Zeroizing<String>>,
+    next_poll: Option<Zeroizing<String>>,
+}
+
+#[cfg(feature = "mtc")]
+impl Object for PollFields {
+    fn read<'de, M: MapAccess<'de>>(mut map: M, _: &Limits) -> Result<Self, M::Error> {
+        let mut row = Self::default();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "target" => row.target = Some(text(&mut map, HASH_CHARS)?),
+                "attempt" => row.attempt = Some(text(&mut map, ID_CHARS)?),
+                "next_poll" => row.next_poll = Some(text(&mut map, utc::MAX_BYTES)?),
+                _ => return Err(M::Error::custom("unknown poll field")),
+            }
+        }
+        Ok(row)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Saved {
     issuance: Option<Zeroizing<String>>,
@@ -46,7 +70,10 @@ pub(super) struct Saved {
     path_limit: Option<u16>,
     targets: Option<Zeroizing<Vec<String>>>,
     edges: Option<Vec<Reference>>,
+    #[cfg(not(feature = "mtc"))]
     pending: bool,
+    #[cfg(feature = "mtc")]
+    pending: Option<Vec<PollFields>>,
     artifacts: Option<Vec<Reference>>,
     ledger: Option<Zeroizing<String>>,
     ledger_revision: Option<u64>,
@@ -75,9 +102,17 @@ impl decode::Fields for Saved {
                 self.edges =
                     Some(map.next_value_seed(Array(MAX_EDGES, || object::<Reference>(limits)))?);
             }
+            #[cfg(not(feature = "mtc"))]
             "pending" => {
                 map.next_value_seed(Array(0, || Text(0)))?;
                 self.pending = true;
+            }
+            #[cfg(feature = "mtc")]
+            "pending" => {
+                self.pending =
+                    Some(map.next_value_seed(Array(limits.collection_paths(), || {
+                        object::<PollFields>(limits)
+                    }))?);
             }
             "artifacts" => {
                 self.artifacts =
@@ -96,7 +131,12 @@ impl decode::Fields for Saved {
 impl Saved {
     pub(super) fn check(&self, input: &Input<'_>) -> Result<(), ResumeError> {
         let snapshot = input.snapshot;
+        #[cfg(not(feature = "mtc"))]
         if !self.pending {
+            return Err(ResumeError::InvalidRecord);
+        }
+        #[cfg(feature = "mtc")]
+        if !required(self.pending.as_ref())?.is_empty() && !input.is_mtc() {
             return Err(ResumeError::InvalidRecord);
         }
         let budget = snapshot.budget;
@@ -140,6 +180,31 @@ impl Saved {
                 .any(|(value, expected)| !matches_binary(value, expected.as_bytes()))
         {
             return Err(ResumeError::BindingMismatch);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "mtc")]
+    pub(super) fn check_pending(&self, polls: &[super::PendingPoll]) -> Result<(), ResumeError> {
+        let saved = required(self.pending.as_deref())?;
+        if saved.len() != polls.len() {
+            return Err(ResumeError::BindingMismatch);
+        }
+        for (row, poll) in saved.iter().zip(polls) {
+            let next = row
+                .next_poll
+                .as_ref()
+                .map(|value| utc::parse(value))
+                .transpose()?;
+            if !matches_binary(required(row.target.as_ref())?, poll.digest().as_bytes())
+                || !matches_binary(
+                    required(row.attempt.as_ref())?,
+                    poll.observed_by().attempt().as_bytes(),
+                )
+                || next != poll.next_poll()
+            {
+                return Err(ResumeError::BindingMismatch);
+            }
         }
         Ok(())
     }

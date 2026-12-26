@@ -1,4 +1,4 @@
-//! Rebind selected ordinary destinations only after live account and order verification.
+//! Rebind selected destinations only after live account and order verification.
 //! No request, admission, key access or grant mutation occurs here (design §§8.2 and 10.1).
 
 use crate::{
@@ -13,7 +13,7 @@ use super::{
 };
 
 impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
-    /// Rebuild one shared graph and return its unfetched ordinary references in publication
+    /// Rebuild one shared graph and return its unfetched references in publication
     /// order, excluding outstanding visits and destinations that would exceed the path grant.
     /// A failed, settled visit keeps its slot. Different sources can name the same destination.
     ///
@@ -23,13 +23,15 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// Project the current order with [its observation](crate::OrderRecord::from_observation)
     /// and revalidate the certificate, artifacts and edges under new child revisions. Use
     /// [the complete history](CollectionRecord::new_with_paths) with this client's routes,
-    /// limits and provider. If supplied, the current nonce endpoint must match the latest
+    /// limits and provider. For MTC, use `decode_mtc` and `new_mtc` with the original visit
+    /// history and active polls. If supplied, the current nonce endpoint must match the latest
     /// directory. Commit the new revision atomically before continuing.
     ///
     /// This local step never downloads, retries, resets credit or establishes trust. The durable
     /// observer must still serialize visits, enforce current status, holds and every original
     /// charge, and recheck all source bindings at admission and dispatch. A separate caller
-    /// decision and [operation](Self::download_alternate) are required for each new request.
+    /// decision and operation are required for each new request. For MTC, use
+    /// `download_mtc_path` and check the restored timer even on a newly ordinary edge.
     ///
     /// # Errors
     ///
@@ -98,6 +100,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             return Ok(Vec::new());
         }
         let mut paths = history.rebind(certificate, collection, &root.0, self.crypto())?;
+        #[cfg(feature = "mtc")]
+        paths.retain(|path| !history.nonce_leases.contains(path.url()));
         let visits = &collection.totals.visits;
         paths.retain(
             |path| match visits.iter().find(|visit| &visit.url == path.url()) {
@@ -129,10 +133,27 @@ impl Restored {
         let materials =
             std::iter::once(root).chain(self.alternates.iter().map(|row| &row.material));
         let mut sources = Vec::new();
+        let formats = self.order.reference().intent().formats();
         for (source, material) in self.sources.iter().zip(materials) {
-            sources.push(source.committed(material, crypto)?);
+            sources.push(source.committed(material, formats, crypto)?);
         }
-        graph::restore(certificate, *collection.budget(), sources.into_iter())
+        #[cfg(feature = "mtc")]
+        for poll in collection.pending() {
+            if crypto
+                .sha256(poll.target().as_str().as_bytes())
+                .map_err(|_| FailureKind::Crypto)?
+                != poll.digest()
+            {
+                return Err(FailureKind::BindingMismatch);
+            }
+        }
+        graph::restore(
+            certificate,
+            *collection.budget(),
+            sources.into_iter(),
+            #[cfg(feature = "mtc")]
+            collection.pending(),
+        )
     }
 }
 
@@ -140,6 +161,7 @@ impl Source {
     fn committed<'a>(
         &'a self,
         material: &'a Material,
+        formats: crate::Formats,
         crypto: &impl Crypto,
     ) -> Result<graph::Committed<'a>, FailureKind> {
         let digest = |bytes| crypto.sha256(bytes).map_err(|_| FailureKind::Crypto);
@@ -157,6 +179,9 @@ impl Source {
             digest: row.digest,
             pem: &material.pem,
             chain: &material.chain,
+            formats,
+            #[cfg(feature = "mtc")]
+            properties: material.properties.as_ref(),
         })
     }
 }

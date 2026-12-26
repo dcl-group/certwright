@@ -8,10 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     DnsName, Limits, OrderDetails, OrderIntent, OrderStatus, RecordId, RoutingPolicy, Target,
-    protocol::{
-        PEM_CHAIN,
-        json::{self, Array, Object, Text},
-    },
+    protocol::json::{self, Array, Object, Text},
     resume::{
         ID_CHARS, TEXT_BYTES,
         decode::{Header, matches_binary, required, text},
@@ -28,7 +25,11 @@ const NAME_BYTES: usize = 239;
 
 type StoredText = Zeroizing<String>;
 
-pub(super) fn read<T: Fields>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the independent parent supplies the expected dialect"
+)]
+pub(super) fn read_for<T: Fields>(
     bytes: &[u8],
     kind: Kind,
     version: RecordVersion,
@@ -36,13 +37,16 @@ pub(super) fn read<T: Fields>(
     trusted_url: Option<&Target>,
     routing: &RoutingPolicy,
     limits: &Limits,
+    selection: impl Into<crate::RecordDialect>,
 ) -> Result<(SystemTime, T), ResumeError> {
     let cap = kind.limit(limits);
     if bytes.len() > cap {
         return Err(ResumeError::LimitExceeded);
     }
     let saved: Row<T> = json::decode(bytes, cap, limits).map_err(|_| ResumeError::InvalidRecord)?;
-    let observed_at = saved.header.check(kind.tag(), version, routing.scope())?;
+    let observed_at = saved
+        .header
+        .check(kind.tag(), version, routing.scope(), selection.into())?;
     if !matches_binary(&required(saved.parent_id)?, parent.id().as_bytes())
         || required(saved.parent_revision)? != parent.revision()
     {
@@ -101,6 +105,10 @@ pub(super) struct Request {
     creation_attempt: Option<StoredText>,
     expected_names: Option<Zeroizing<Vec<String>>>,
     requested_profile: Option<StoredText>,
+    #[cfg(feature = "mtc")]
+    mtc_algorithm: Option<StoredText>,
+    #[cfg(feature = "mtc")]
+    mtc_formats: Option<Vec<String>>,
     replaces: Option<StoredText>,
 }
 
@@ -125,6 +133,12 @@ impl Fields for Request {
             "requested_profile" => {
                 self.requested_profile = Some(text(map, limits.profile_name_bytes())?);
             }
+            #[cfg(feature = "mtc")]
+            "mtc_algorithm" => self.mtc_algorithm = Some(text(map, TEXT_BYTES)?),
+            #[cfg(feature = "mtc")]
+            "mtc_formats" => {
+                self.mtc_formats = Some(map.next_value_seed(Array(2, || Text(TEXT_BYTES)))?);
+            }
             // RFC 9773 §4.1 and design §9.1. 64 and 20 octets encode to 86 and 27
             // unpadded characters, with a single period between them.
             "replaces" => self.replaces = Some(text(map, crate::ari::MAX_ID_CHARS)?),
@@ -136,6 +150,20 @@ impl Fields for Request {
 
 impl Request {
     pub(super) fn check(self, trusted: &OrderIntent) -> Result<(), ResumeError> {
+        #[cfg(feature = "mtc")]
+        match trusted.mtc() {
+            None if self.mtc_algorithm.is_some() || self.mtc_formats.is_some() => {
+                return Err(ResumeError::InvalidRecord);
+            }
+            Some(capability) => {
+                if required(self.mtc_algorithm)?.as_str() != capability.algorithm_name()
+                    || required(self.mtc_formats)? != capability.formats().media_types()
+                {
+                    return Err(ResumeError::BindingMismatch);
+                }
+            }
+            None => {}
+        }
         let creation = trusted.creation();
         let predecessor = self
             .replaces
@@ -346,10 +374,10 @@ impl Fields for Certificate {
         map: &mut M,
         limits: &Limits,
     ) -> Result<(), M::Error> {
-        // RFC 8555 §7.4.2 and design §§8.1 and 10.1. One immutable classic format.
+        // RFC 8555 §7.4.2 and MTC draft 09 §9.2. Check exact order against the parent.
         match key {
             "issuance" => self.issuance = Some(text(map, ID_CHARS)?),
-            "formats" => self.formats = Some(map.next_value_seed(Array(1, || Text(TEXT_BYTES)))?),
+            "formats" => self.formats = Some(map.next_value_seed(Array(2, || Text(TEXT_BYTES)))?),
             _ => header.member(key, map, limits)?,
         }
         Ok(())
@@ -357,8 +385,12 @@ impl Fields for Certificate {
 }
 
 impl Certificate {
-    pub(super) fn check(self, issuance: RecordId) -> Result<(), ResumeError> {
-        if required(self.formats)? != [PEM_CHAIN] {
+    pub(super) fn check(
+        self,
+        issuance: RecordId,
+        expected: crate::Formats,
+    ) -> Result<(), ResumeError> {
+        if required(self.formats)? != expected.media_types() {
             return Err(ResumeError::Unsupported);
         }
         if !matches_binary(&required(self.issuance)?, issuance.as_bytes()) {

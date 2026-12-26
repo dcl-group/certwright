@@ -10,6 +10,8 @@
   extended PEM only or explicitly allow ordinary PEM. Neither policy changes classic orders.
 - Each optional path can return a separately scheduled HTTP 202. Shared destinations retain one
   timer, the original collection grant and every applicable ordinary leaf constraint.
+- MTC account, order and collection checkpoints retain their draft revisions, negotiation policy,
+  exact bodies, ledger charges and pending visits. Classic v1 records keep their original layout.
 
 ## 0.1.0 - 2026-12-24
 

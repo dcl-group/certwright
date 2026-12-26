@@ -5,12 +5,13 @@ use std::time::SystemTime;
 
 use crate::{
     Alternate, Crypto, Digest, Formats, Limits, MediaType, ObservationId, Primary, ReceiptMetadata,
-    RecordId, RecordVersion, ResumeError, certificate::pem, protocol::PEM_CHAIN, resume::utc,
+    RecordId, RecordVersion, ResumeError, certificate::decode_chain, protocol::PEM_CHAIN,
+    resume::utc,
 };
 
 use super::{CertificateRecord, CollectionSnapshot, Input, ledger::Totals};
 
-/// Receipt fields from an authenticated fetch Attempt that committed an ordinary representation.
+/// Receipt fields from an authenticated fetch Attempt that committed a complete representation.
 /// A 200 head alone is insufficient. Supply these only after the artifact commit.
 #[derive(Clone, Copy)]
 pub struct PrimaryReceipt {
@@ -28,7 +29,7 @@ pub struct PrimaryReceipt {
 
 redacted!(PrimaryReceipt);
 
-/// Protected metadata for a committed primary or ordinary alternate. The host authenticates the
+/// Protected metadata for a committed primary or alternate. The host authenticates the
 /// complete row, every reference and any external acceptance decision in the same snapshot.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct PrimaryArtifact<'a> {
@@ -61,7 +62,7 @@ pub struct PrimaryArtifact<'a> {
 redacted!(PrimaryArtifact<'_>);
 
 impl PrimaryArtifact<'static> {
-    /// Prepare an unverified ordinary artifact and its matching fetch receipt for one
+    /// Prepare an unverified artifact and its matching fetch receipt for one
     /// atomic commit. Keep the exact [PEM bytes](Primary::pem) at the named blob revision.
     ///
     /// # Errors
@@ -75,13 +76,16 @@ impl PrimaryArtifact<'static> {
         primary: &Primary,
         crypto: &impl Crypto,
     ) -> Result<(Self, PrimaryReceipt), ResumeError> {
-        if primary.formats() != Formats::PemChain || primary.media_type() != MediaType::PemChain {
+        if primary.formats() == Formats::LocalPebble {
             return Err(ResumeError::Unsupported);
         }
         parent
             .order
             .compare_observation(primary.order_observation())?;
-        if primary.source() != parent.url() || primary.budget().issuance() != parent.issuance() {
+        if primary.source() != parent.url()
+            || primary.formats() != parent.policy()
+            || primary.budget().issuance() != parent.issuance()
+        {
             return Err(ResumeError::BindingMismatch);
         }
         Self::prepare(
@@ -99,7 +103,7 @@ impl PrimaryArtifact<'static> {
         )
     }
 
-    /// Prepare a committed ordinary alternate using its actual destination, fetch and
+    /// Prepare a committed alternate using its actual destination, fetch and
     /// media type. Preserve the [advertising attempt](Alternate::advertised_by) separately
     /// in the immutable [source receipt](crate::PathReceipt).
     ///
@@ -117,11 +121,12 @@ impl PrimaryArtifact<'static> {
         parent
             .order
             .compare_observation(alternate.order_observation())?;
-        if alternate.formats() != Formats::PemChain || alternate.media_type() != MediaType::PemChain
-        {
+        if alternate.formats() == Formats::LocalPebble {
             return Err(ResumeError::Unsupported);
         }
-        if alternate.source() == parent.url() || alternate.budget().issuance() != parent.issuance()
+        if alternate.source() == parent.url()
+            || alternate.formats() != parent.policy()
+            || alternate.budget().issuance() != parent.issuance()
         {
             return Err(ResumeError::BindingMismatch);
         }
@@ -150,6 +155,9 @@ impl PrimaryArtifact<'static> {
     ) -> Result<(Self, PrimaryReceipt), ResumeError> {
         let observed_at = head.observed_at();
         utc::observation(observed_at)?;
+        if head.status() != 200 || !parent.policy().permits(head.info()) {
+            return Err(ResumeError::BindingMismatch);
+        }
         let target = crypto
             .sha256(head.target().as_str().as_bytes())
             .map_err(|_| ResumeError::Crypto)?;
@@ -161,7 +169,7 @@ impl PrimaryArtifact<'static> {
             target,
             fetch,
             observed_at,
-            media_type: PEM_CHAIN,
+            media_type: media_name(head.info().media_type())?,
             size,
             digest,
             body,
@@ -178,12 +186,22 @@ impl PrimaryArtifact<'static> {
     }
 }
 
-/// A historical primary reparsed from a protected, byte-exact ordinary body.
+// RFC 8555 §9.1 and TAI-08 §§7.3–7.4. Store the actual type, never the Accept list.
+pub(super) fn media_name(media: MediaType) -> Result<&'static str, ResumeError> {
+    match media {
+        MediaType::PemChain => Ok(PEM_CHAIN),
+        #[cfg(feature = "mtc")]
+        MediaType::PemChainWithProperties => Ok(crate::protocol::PEM_CHAIN_WITH_PROPERTIES),
+        _ => Err(ResumeError::BindingMismatch),
+    }
+}
+
+/// A historical primary reparsed from a protected, byte-exact body.
 /// Always recheck the certificate, identity, trust and revocation before use.
 pub struct RecoveredPrimary(pub(super) Material);
 
-/// A historical alternate with the original primary's exact leaf. Its incoming
-/// edges, intermediates, acceptance and current trust are independent observations.
+/// An unverified historical alternate. Ordinary links require the advertising source's
+/// exact leaf. The caller verifies issuance identity independently for optional links.
 pub struct RecoveredAlternate {
     pub(super) material: Material,
     pub(super) advertised_by: ObservationId,
@@ -194,6 +212,8 @@ pub(super) struct Material {
     pub(super) url: crate::Target,
     pub(super) pem: Box<[u8]>,
     pub(super) chain: Vec<Vec<u8>>,
+    #[cfg(feature = "mtc")]
+    pub(super) properties: Option<crate::CertificateProperties>,
 }
 
 macro_rules! recovered {
@@ -222,6 +242,14 @@ macro_rules! recovered {
             /// The original DER blocks in response order. No path validation is implied.
             pub fn certificates(&self) -> impl ExactSizeIterator<Item = &[u8]> {
                 self.$field.chain.iter().map(Vec::as_slice)
+            }
+
+            /// Unverified selection hints from this exact path. Ordinary PEM has no list.
+            /// An encoded empty list is present (TAI-08 §7.3).
+            #[cfg(feature = "mtc")]
+            #[must_use]
+            pub const fn properties(&self) -> Option<&crate::CertificateProperties> {
+                self.$field.properties.as_ref()
             }
         }
     };
@@ -273,10 +301,11 @@ pub(super) fn recover(
 ) -> Result<Material, ResumeError> {
     let snapshot = input.snapshot;
     let receipt = fetch.receipt;
-    // RFC 8555 §§7.4.2 and 9.1. The fixture-only charset extension never enters storage.
+    // RFC 8555 §§7.4.2 and 9.1, TAI-08 §7.3. The fixture exception never enters storage.
+    let media_type = media_name(receipt.media_type)?;
     if receipt.status != 200
-        || receipt.media_type != MediaType::PemChain
-        || row.media_type != PEM_CHAIN
+        || row.media_type != media_type
+        || !snapshot.formats.permits_media(receipt.media_type)
         || row.fetch != fetch.id
         || row.version != receipt.artifact
         || row.certificate != input.parent.version()
@@ -297,19 +326,19 @@ pub(super) fn recover(
     if crypto.sha256(body).map_err(|_| ResumeError::Crypto)? != row.digest {
         return Err(ResumeError::BindingMismatch);
     }
-    let chain = pem::decode(body, limits).map_err(|_| ResumeError::InvalidRecord)?;
+    let decoded =
+        decode_chain(body, receipt.media_type, limits).map_err(|_| ResumeError::InvalidRecord)?;
     let mut pem = Vec::new();
     pem.try_reserve_exact(body.len())
         .map_err(|_| ResumeError::Capacity)?;
     pem.extend_from_slice(body);
     Ok(Material {
-        artifact: PrimaryArtifact {
-            media_type: PEM_CHAIN,
-            ..*row
-        },
+        artifact: PrimaryArtifact { media_type, ..*row },
         url: fetch.url.clone(),
         pem: pem.into_boxed_slice(),
-        chain,
+        chain: decoded.chain,
+        #[cfg(feature = "mtc")]
+        properties: decoded.properties,
     })
 }
 

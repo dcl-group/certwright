@@ -186,18 +186,45 @@ impl AccountSnapshot {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<AccountRecord, ResumeError> {
-        let listing = match &self.listing {
-            ListingCapability::Available(target) => Some(target),
-            ListingCapability::Missing | ListingCapability::Malformed => None,
-        };
         AccountRecord::new(
             version,
             self.reference.reference(),
             self.observed_at,
             self.status.as_str(),
-            listing,
+            self.listing_url(),
             routing,
             limits,
         )
+    }
+
+    /// Project this observation into a separate account record for MTC orders.
+    /// Keep a distinct record ID even when sharing the same current account.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same scope, route, time and storage errors as [`AccountRecord::new_mtc`].
+    #[cfg(feature = "mtc")]
+    pub fn mtc_record(
+        &self,
+        version: RecordVersion,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+    ) -> Result<AccountRecord, ResumeError> {
+        AccountRecord::new_mtc(
+            version,
+            self.reference.reference(),
+            self.observed_at,
+            self.status.as_str(),
+            self.listing_url(),
+            routing,
+            limits,
+        )
+    }
+
+    fn listing_url(&self) -> Option<&Target> {
+        match &self.listing {
+            ListingCapability::Available(target) => Some(target),
+            ListingCapability::Missing | ListingCapability::Malformed => None,
+        }
     }
 }

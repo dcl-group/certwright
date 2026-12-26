@@ -9,7 +9,7 @@ use std::{
 use crate::{
     DnsName, Limits, OrderReference, Target,
     resume::{
-        CLASSIC, SCHEMA,
+        SCHEMA,
         encode::{Document, storage},
         utc,
     },
@@ -88,7 +88,7 @@ impl Output<'_> {
         self.binary("scope", meta.scope.provider().as_bytes())?;
         self.number("generation", meta.scope.generation())?;
         self.text("directory", meta.scope.directory().as_str())?;
-        self.text("dialect", CLASSIC)?;
+        self.text("dialect", meta.dialect.as_str())?;
         self.time("observed_at", meta.observed_at)?;
         self.binary("parent_id", meta.parent.id().as_bytes())?;
         self.number("parent_revision", meta.parent.revision())?;
@@ -148,6 +148,15 @@ impl Output<'_> {
         self.array("expected_names", intent.names().iter().map(DnsName::as_str))?;
         if let Some(profile) = intent.requested_profile() {
             self.text("requested_profile", profile)?;
+        }
+        #[cfg(feature = "mtc")]
+        if let Some(capability) = intent.mtc() {
+            // Design §§10.1 and 11.1. Bind these choices before the certificate URL exists.
+            self.text("mtc_algorithm", capability.algorithm_name())?;
+            self.array(
+                "mtc_formats",
+                capability.formats().media_types().iter().copied(),
+            )?;
         }
         // RFC 9773 §5 and design §10.1. The authenticated request supplies the identity.
         if let Some(predecessor) = intent.predecessor() {
@@ -304,6 +313,9 @@ impl Fields for super::CollectionRecord {
         )?;
         output.hashes("targets", self.targets())?;
         output.references("edges", self.paths().iter().map(super::PathRecord::version))?;
+        #[cfg(feature = "mtc")]
+        output.polls(self.pending())?;
+        #[cfg(not(feature = "mtc"))]
         output.array("pending", [])?;
         output.references("artifacts", self.artifacts())?;
         output.binary("ledger", self.ledger().id().as_bytes())?;
@@ -335,6 +347,36 @@ impl Output<'_> {
             self.doc.write_char('{').map_err(capacity)?;
             self.binary("id", version.id().as_bytes())?;
             self.number("revision", version.revision())?;
+            self.doc.write_char('}').map_err(capacity)?;
+            self.doc.members = outer;
+        }
+        self.doc.write_char(']').map_err(capacity)
+    }
+}
+
+#[cfg(feature = "mtc")]
+impl Output<'_> {
+    fn polls(&mut self, polls: &[crate::PendingPoll]) -> Result<(), ResumeError> {
+        self.depth = self.depth.max(2);
+        self.doc.key("pending").map_err(capacity)?;
+        self.doc.write_char('[').map_err(capacity)?;
+        for (index, poll) in polls.iter().enumerate() {
+            if index != 0 {
+                self.doc.write_char(',').map_err(capacity)?;
+            }
+            // Design §10.1. Count the object, two values and any optional UTC instant.
+            self.depth = 3;
+            self.elements = self
+                .elements
+                .checked_add(if poll.next_poll().is_some() { 4 } else { 3 })
+                .ok_or(ResumeError::LimitExceeded)?;
+            let outer = std::mem::take(&mut self.doc.members);
+            self.doc.write_char('{').map_err(capacity)?;
+            self.binary("target", poll.digest().as_bytes())?;
+            self.binary("attempt", poll.observed_by().attempt().as_bytes())?;
+            if let Some(time) = poll.next_poll() {
+                self.time("next_poll", time)?;
+            }
             self.doc.write_char('}').map_err(capacity)?;
             self.doc.members = outer;
         }

@@ -34,22 +34,26 @@ pub(super) struct Visit {
     completed: bool,
 }
 
-pub(super) fn check(
+fn check_grant(
     version: RecordVersion,
     input: &Input<'_>,
     routing: &RoutingPolicy,
     limits: &Limits,
-    crypto: &impl Crypto,
-) -> Result<Totals, ResumeError> {
+) -> Result<u32, ResumeError> {
     let parent = input.parent;
     let snapshot = input.snapshot;
     let grant = &snapshot.budget;
-    if snapshot.formats != Formats::PemChain {
+    if snapshot.formats == Formats::LocalPebble {
+        return Err(ResumeError::Unsupported);
+    }
+    #[cfg(feature = "mtc")]
+    if snapshot.formats.is_mtc() != input.is_mtc() {
         return Err(ResumeError::Unsupported);
     }
     let order = &parent.order;
     order.recheck(routing, limits)?;
     if version.id() != grant.collection()
+        || parent.policy() != snapshot.formats
         || parent.issuance() != grant.issuance()
         || order.reference().intent().creation().journal() != snapshot.journal
     {
@@ -87,6 +91,20 @@ pub(super) fn check(
     if let Some(paths) = input.paths() {
         paths.check_inputs(limits)?;
     }
+    Ok(attempts)
+}
+
+pub(super) fn check(
+    version: RecordVersion,
+    input: &Input<'_>,
+    routing: &RoutingPolicy,
+    limits: &Limits,
+    crypto: &impl Crypto,
+) -> Result<Totals, ResumeError> {
+    let attempts = check_grant(version, input, routing, limits)?;
+    let parent = input.parent;
+    let snapshot = input.snapshot;
+    let grant = &snapshot.budget;
     let mut totals = Totals {
         attempts,
         ..Totals::default()
@@ -317,6 +335,19 @@ fn operations(input: &Input<'_>) -> Result<(), ResumeError> {
         let heads = count(Method::Head);
         if heads > 1 || count(Method::Get) > heads || count(Method::Post) > usize::from(MAX_POSTS) {
             return Err(ResumeError::InvalidRecord);
+        }
+        // A nonce child must settle before its fallback or parent can dispatch.
+        if input.snapshot.formats.is_mtc()
+            && group.iter().any(|row| {
+                row.charge == CollectionCharge::Reserved
+                    && match row.method {
+                        Method::Head => group.len() != 1,
+                        Method::Get => count(Method::Post) != 0,
+                        Method::Post => false,
+                    }
+            })
+        {
+            return Err(ResumeError::BindingMismatch);
         }
     }
     if history.is_some_and(|remaining| remaining.count() != 0) {

@@ -10,7 +10,7 @@ use std::{
 use crate::{
     CertificateRecord, Crypto, Digest, DownloadHead, FramingPolicy, IndexStatus, Limits,
     ObservationId, OrderRecord, PathRecord, Purpose, ReceiptMetadata, RecordId, RecordVersion,
-    ResumeError, RoutingPolicy, Target, certificate::graph, resume::issuance::authorize,
+    Relation, ResumeError, RoutingPolicy, Target, certificate::graph, resume::issuance::authorize,
 };
 
 use super::{
@@ -27,6 +27,10 @@ pub(super) struct Restored {
     pub(super) sources: Vec<Source>,
     pub(super) paths: Vec<PathRecord>,
     pub(super) alternates: Vec<RecoveredAlternate>,
+    #[cfg(feature = "mtc")]
+    pub(super) pending: Vec<super::PendingPoll>,
+    #[cfg(feature = "mtc")]
+    pub(super) nonce_leases: Vec<Target>,
 }
 
 pub(super) struct Source {
@@ -96,11 +100,6 @@ pub(super) fn check(
             return Err(ResumeError::BindingMismatch);
         }
         let material = artifact::recover(input, &row.artifact, row.body, fetch, limits, crypto)?;
-        // RFC 8555 §7.4.2 and design §8.2. Compare DER itself even when all stored
-        // digests agree. Intermediates and the original PEM layout can differ.
-        if material.chain.first() != primary.and_then(|root| root.0.chain.first()) {
-            return Err(ResumeError::BindingMismatch);
-        }
         replay.publish(&row.receipt, &material, crypto)?;
         alternates.push(RecoveredAlternate {
             material,
@@ -113,6 +112,7 @@ pub(super) fn check(
     if replay.remaining.len() != 0 {
         return Err(ResumeError::BindingMismatch);
     }
+    ordinary_edges(snapshot.paths, primary, &alternates)?;
     replay.operations()?;
     Ok(Some(Box::new(Restored {
         order: input.parent.order.clone(),
@@ -122,7 +122,39 @@ pub(super) fn check(
         sources: replay.sources,
         paths: snapshot.paths.to_vec(),
         alternates,
+        #[cfg(feature = "mtc")]
+        pending: super::pending::check(input)?,
+        #[cfg(feature = "mtc")]
+        nonce_leases: super::pending::nonce_leases(input, totals)?,
     })))
+}
+
+// RFC 8555 §7.4.2 and MTC-09 §9.1. Compare exact DER at both ends of every ordinary
+// edge, even when the source itself was optional, the link also named the optional
+// relation, or the destination was committed before this edge appeared.
+fn ordinary_edges(
+    paths: &[PathRecord],
+    primary: Option<&RecoveredPrimary>,
+    alternates: &[RecoveredAlternate],
+) -> Result<(), ResumeError> {
+    let materials = primary
+        .map(|root| &root.0)
+        .into_iter()
+        .chain(alternates.iter().map(|row| &row.material));
+    for path in paths {
+        if path.relations().contains(&Relation::Alternate)
+            && let Some(target) = materials.clone().find(|row| &row.url == path.url())
+        {
+            let source = materials
+                .clone()
+                .find(|row| row.artifact.fetch == path.source_attempt())
+                .ok_or(ResumeError::BindingMismatch)?;
+            if source.chain.first() != target.chain.first() {
+                return Err(ResumeError::BindingMismatch);
+            }
+        }
+    }
+    Ok(())
 }
 
 impl<'a> Replay<'a> {
@@ -149,6 +181,9 @@ impl<'a> Replay<'a> {
             return Err(ResumeError::BindingMismatch);
         }
         let head = receipt.head.check(row, self.routing, self.limits)?;
+        if !receipt.formats.permits(head.info()) {
+            return Err(ResumeError::BindingMismatch);
+        }
         let prior = self
             .sources
             .iter()

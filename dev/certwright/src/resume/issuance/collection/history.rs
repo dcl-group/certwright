@@ -46,6 +46,7 @@ pub(super) fn check(
         let order = &earlier.order;
         let next = &later.order;
         if earlier.issuance() != later.issuance()
+            || earlier.policy() != later.policy()
             || earlier.url() != later.url()
             || !order.reference().same_resource(next.reference())
         {

@@ -1,4 +1,4 @@
-//! Authenticated caller tables for the complete classic collection (design §§8 and 10.1).
+//! Authenticated caller tables for a complete graph (design §§8, 10.1 and 11.2).
 //! These values are inert. V1 contains neither the store's proof nor live signing permissions.
 
 use std::time::SystemTime;
@@ -20,7 +20,7 @@ pub struct PathOperation<'a> {
     pub binding: CollectionOperation<'a>,
     /// Complete original collection grant. No field may be increased on restart.
     pub budget: CollectionBudget,
-    /// Original ordered negotiation policy. Only ordinary PEM is portable.
+    /// Original ordered negotiation policy, including the requirement for properties.
     pub formats: Formats,
     /// The exact approved path revision under the operation's certificate. Absent for primary.
     pub path: Option<&'a PathRecord>,
@@ -250,7 +250,7 @@ pub struct AlternateArtifact<'a> {
 
 redacted!(AlternateArtifact<'_>);
 
-/// Full ordinary collection at one authenticated store revision. Supply every row, including
+/// Complete graph at one authenticated store revision. Supply every row, including
 /// failed and interrupted work. Authenticate chronology, fencing, holds, admission, refunds,
 /// the complete original receipts and each revalidation separately before projection or restore.
 /// A row omitted from all independently authenticated tables cannot be detected by comparison.
@@ -306,7 +306,8 @@ impl PathSnapshot<'_> {
             if receipt.formats != self.collection.formats
                 || receipt.budget != self.collection.budget
                 || head.status != 200
-                || head.media_type != MediaType::PemChain
+                || !receipt.formats.permits_media(head.media_type)
+                || super::artifact::media_name(head.media_type)? != receipt.original.media_type
                 || !matches!(
                     head.coding,
                     ContentCoding::Missing | ContentCoding::Identity

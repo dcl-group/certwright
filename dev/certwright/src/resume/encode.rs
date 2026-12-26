@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::Limits;
 
-use super::{ACCOUNT, AccountRecord, CLASSIC, HASH_CHARS, ResumeError, SCHEMA, utc};
+use super::{ACCOUNT, AccountRecord, HASH_CHARS, ResumeError, SCHEMA, utc};
 
 pub(super) fn measure(record: &AccountRecord, limits: &Limits) -> Result<usize, ResumeError> {
     let mut size = Document::default();
@@ -87,7 +87,7 @@ impl Document<'_> {
         self.binary("scope", scope.provider().as_bytes())?;
         self.number("generation", scope.generation())?;
         self.text("directory", scope.directory().as_str())?;
-        self.text("dialect", CLASSIC)?;
+        self.text("dialect", record.dialect().as_str())?;
         self.key("observed_at")?;
         // Civil Display uses the shortest lossless fraction, including before the epoch.
         write!(self, r#""{observed}Z""#)?;

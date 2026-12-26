@@ -1,4 +1,4 @@
-//! One inert, source-specific ordinary edge (RFC 8555 §7.4.2, RFC 8288 §3 and design §10.1).
+//! One inert, source-specific edge (RFC 8555 §7.4.2, MTC-09 §9.1 and design §10.1).
 //! The destination need not have been visited. Only a complete collection can prove membership.
 
 use std::time::SystemTime;
@@ -38,7 +38,7 @@ pub struct PathRecordFields<'a> {
 
 redacted!(PathRecordFields<'_>);
 
-/// One ordinary edge under a pinned certificate revision. An edge never authorizes
+/// One edge under a pinned certificate revision. An edge never authorizes
 /// a request by itself. Use [the complete history](crate::CollectionRecord) for recovery.
 ///
 /// ```compile_fail
@@ -97,14 +97,18 @@ impl PathRecord {
         {
             return Err(ResumeError::BindingMismatch);
         }
-        // RFC 8555 §7.4.2. Optional-only advertisements are inert in classic collections.
+        // RFC 8555 §7.4.2 and MTC-09 §9.1. Only the pinned dialect activates optional links.
         check_relations(fields.relations)?;
-        if !fields.relations.contains(&Relation::Alternate) {
+        if !(fields.relations.contains(&Relation::Alternate)
+            || (parent.policy().is_mtc()
+                && fields.relations.contains(&Relation::OptionalAlternate)))
+        {
             return Err(ResumeError::Unsupported);
         }
         authorize(routing, Purpose::Download, fields.url, limits)?;
         Self {
-            meta: Metadata::new(version, parent.version(), fields.observed_at, routing)?,
+            meta: Metadata::new(version, parent.version(), fields.observed_at, routing)?
+                .with_formats(parent.policy()),
             order: parent.order.clone(),
             certificate_observed_at: parent.observed_at(),
             url: fields.url.clone(),
@@ -132,7 +136,10 @@ impl PathRecord {
     ) -> Result<Self, ResumeError> {
         parent.order.compare_observation(path.order_observation())?;
         let source = path.source_metadata();
-        if path.budget().issuance() != parent.issuance() || source.scope() != routing.scope() {
+        if path.budget().issuance() != parent.issuance()
+            || path.formats() != parent.policy()
+            || source.scope() != routing.scope()
+        {
             return Err(ResumeError::BindingMismatch);
         }
         if source.info().link_count() > limits.links() {
@@ -172,7 +179,7 @@ impl PathRecord {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<Self, ResumeError> {
-        let (at, saved) = decode::read::<Saved>(
+        let (at, saved) = decode::read_for::<Saved>(
             bytes,
             Self::KIND,
             version,
@@ -180,6 +187,7 @@ impl PathRecord {
             Some(fields.url),
             routing,
             limits,
+            parent.policy(),
         )?;
         let record = Self::new(version, parent, fields, routing, limits)?;
         if at != record.observed_at()
@@ -240,6 +248,8 @@ impl PathRecord {
     ) -> Result<(), ResumeError> {
         let expected = &parent.order;
         if self.parent() != parent.version()
+            || self.dialect() != parent.dialect()
+            || self.order.reference().intent().formats() != parent.policy()
             || self.certificate_observed_at != parent.observed_at()
             || self.order.version() != expected.version()
             || self.order.parent() != expected.parent()

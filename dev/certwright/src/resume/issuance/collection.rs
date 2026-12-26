@@ -1,4 +1,4 @@
-//! Inert ordinary collection checkpoints (design §§8.3 and 10.1).
+//! Inert collection checkpoints (design §§8.3, 10.1 and 11.2).
 //! The host authenticates the complete dispatch and debit sets independently of the
 //! portable record. Comparing the sets cannot detect a row omitted from both sources.
 
@@ -17,12 +17,16 @@ mod artifact;
 mod history;
 mod ledger;
 mod paths;
+#[cfg(feature = "mtc")]
+mod pending;
 mod rebind;
 mod replay;
 mod saved;
 
 pub use artifact::{PrimaryArtifact, PrimaryReceipt, RecoveredAlternate, RecoveredPrimary};
 pub use paths::*;
+#[cfg(feature = "mtc")]
+pub use pending::*;
 
 /// Body accounting for one dispatch. Use the independent Attempt and ledger facts
 /// from the same authoritative transaction. An unresolved hold remains charged in full.
@@ -116,7 +120,7 @@ redacted!(CollectionDebit);
 pub struct CollectionSnapshot<'a> {
     /// Independent original collection grant. Its ID is the resource ID.
     pub budget: CollectionBudget,
-    /// Original negotiation profile. Only ordinary parameter-free PEM is portable here.
+    /// Original negotiation profile. MTC requires the explicit graph and poll history.
     pub formats: Formats,
     /// Exact authenticated ledger ID and revision.
     pub ledger: RecordVersion,
@@ -149,6 +153,8 @@ struct Input<'a> {
 enum History<'a> {
     Primary(&'a [CollectionOperation<'a>]),
     Paths(&'a PathSnapshot<'a>),
+    #[cfg(feature = "mtc")]
+    Mtc(&'a MtcSnapshot<'a>),
 }
 
 impl<'a> History<'a> {
@@ -156,6 +162,8 @@ impl<'a> History<'a> {
         match self {
             Self::Primary(history) => history.len(),
             Self::Paths(paths) => paths.operations.len(),
+            #[cfg(feature = "mtc")]
+            Self::Mtc(snapshot) => snapshot.paths.operations.len(),
         }
     }
 
@@ -163,6 +171,8 @@ impl<'a> History<'a> {
         let (primary, paths) = match self {
             Self::Primary(history) => (history, &[][..]),
             Self::Paths(snapshot) => (&[][..], snapshot.operations),
+            #[cfg(feature = "mtc")]
+            Self::Mtc(snapshot) => (&[][..], snapshot.paths.operations),
         };
         primary
             .iter()
@@ -174,12 +184,19 @@ impl<'a> Input<'a> {
     fn paths(&self) -> Option<&'a PathSnapshot<'a>> {
         match self.history {
             Some(History::Paths(paths)) => Some(paths),
+            #[cfg(feature = "mtc")]
+            Some(History::Mtc(snapshot)) => Some(&snapshot.paths),
             _ => None,
         }
     }
+
+    #[cfg(feature = "mtc")]
+    fn is_mtc(&self) -> bool {
+        matches!(self.history, Some(History::Mtc(_)))
+    }
 }
 
-/// A historical ordinary collection. Rechecking it never grants a download, resets a
+/// A historical collection. Rechecking it never grants a download, resets a
 /// reservation, supplies an account permission or makes a certificate trusted.
 pub struct CollectionRecord {
     meta: Metadata,
@@ -455,7 +472,8 @@ impl Input<'_> {
         limits: &Limits,
         crypto: &impl Crypto,
     ) -> Result<CollectionRecord, ResumeError> {
-        let meta = Metadata::new(version, self.parent.version(), observed_at, routing)?;
+        let meta = Metadata::new(version, self.parent.version(), observed_at, routing)?
+            .with_formats(self.parent.policy());
         let totals = ledger::check(version, self, routing, limits, crypto)?;
         let primary = artifact::check(self, &totals, limits, crypto)?;
         let restored = replay::check(self, &totals, primary.as_ref(), routing, limits, crypto)?;
@@ -478,7 +496,7 @@ impl Input<'_> {
         limits: &Limits,
         crypto: &impl Crypto,
     ) -> Result<CollectionRecord, ResumeError> {
-        let (observed_at, fields) = decode::read::<saved::Saved>(
+        let (observed_at, fields) = decode::read_for::<saved::Saved>(
             bytes,
             CollectionRecord::KIND,
             version,
@@ -486,10 +504,13 @@ impl Input<'_> {
             None,
             routing,
             limits,
+            self.parent.policy(),
         )?;
         fields.check(self)?;
         let record = self.project(version, observed_at, routing, limits, crypto)?;
         fields.check_targets(record.targets())?;
+        #[cfg(feature = "mtc")]
+        fields.check_pending(record.pending())?;
         Ok(record)
     }
 }

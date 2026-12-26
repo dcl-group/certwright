@@ -43,7 +43,6 @@ impl fmt::Debug for EncodedRecord {
 
 // Design §10.1 defines these local storage tags and the decoded text ceiling.
 const SCHEMA: u8 = 1;
-const CLASSIC: &str = "classic";
 const ACCOUNT: &str = "account";
 const TEXT_BYTES: usize = 256;
 // Design §§5.4 and 10.1. Only the version 1 canonical SPKI digest has a v1 representation.
@@ -51,6 +50,40 @@ const FINGERPRINT_VERSION: u8 = 1;
 // RFC 7515 §2 and RFC 4648 §§3.5 and 5. Unpadded text for 16 and 32 octets.
 const ID_CHARS: usize = 22;
 const HASH_CHARS: usize = 43;
+
+/// Exact decoding rules for an authenticated v1 resource and its parent (design §10.1).
+/// Never infer a dialect from the contents of an untrusted document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RecordDialect {
+    /// Conventional ACME resources.
+    Classic,
+    /// MTC draft 09 and Trust Anchor IDs draft 08 together.
+    #[cfg(feature = "mtc")]
+    Mtc09Tai08,
+}
+
+impl RecordDialect {
+    /// Stable v1 storage spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            #[cfg(feature = "mtc")]
+            Self::Mtc09Tai08 => "mtc-09+tai-08",
+        }
+    }
+}
+
+impl From<crate::Formats> for RecordDialect {
+    fn from(formats: crate::Formats) -> Self {
+        match formats {
+            crate::Formats::PemChain | crate::Formats::LocalPebble => Self::Classic,
+            #[cfg(feature = "mtc")]
+            crate::Formats::MtcFlexible | crate::Formats::MtcStrict => Self::Mtc09Tai08,
+        }
+    }
+}
 
 /// Coordinates of one resource in the caller's authenticated store.
 ///
@@ -122,6 +155,7 @@ impl fmt::Debug for RecordVersion {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct AccountRecord {
+    dialect: RecordDialect,
     version: RecordVersion,
     reference: AccountReference,
     observed_at: SystemTime,
@@ -171,11 +205,48 @@ impl AccountRecord {
             orders.cloned(),
             routing,
             limits,
+            RecordDialect::Classic,
         )
+    }
+
+    /// Project a freshly validated account observation for the pinned MTC dialect.
+    ///
+    /// Use a separate record identity from conventional issuance, even when the
+    /// confirmed account is shared. No profile or algorithm is selected by this step.
+    ///
+    /// # Errors
+    ///
+    /// Rejects any failure of [projection](Self::new) or a record exceeding the limits.
+    #[cfg(feature = "mtc")]
+    pub fn new_mtc(
+        version: RecordVersion,
+        reference: &AccountReference,
+        observed_at: SystemTime,
+        status: &str,
+        orders: Option<&Target>,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+    ) -> Result<Self, ResumeError> {
+        let mut record = Self::new(
+            version,
+            reference,
+            observed_at,
+            status,
+            orders,
+            routing,
+            limits,
+        )?;
+        record.dialect = RecordDialect::Mtc09Tai08;
+        record.encoded_len = encode::measure(&record, limits)?;
+        Ok(record)
     }
 
     // Both paths bound the status before copying. Move the decoder's wiping buffer directly
     // into the observation so restoration requires no second copy of the remote text.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "check the protected dialect independently of the account fields"
+    )]
     fn checked(
         version: RecordVersion,
         reference: &AccountReference,
@@ -184,6 +255,7 @@ impl AccountRecord {
         orders: Option<Target>,
         routing: &RoutingPolicy,
         limits: &Limits,
+        dialect: RecordDialect,
     ) -> Result<Self, ResumeError> {
         if reference.scope() != routing.scope()
             || reference.claim().check_scope(routing.scope()).is_err()
@@ -210,6 +282,7 @@ impl AccountRecord {
             return Err(ResumeError::InvalidRecord);
         }
         let mut record = Self {
+            dialect,
             version,
             reference: reference.clone(),
             observed_at,
@@ -243,7 +316,44 @@ impl AccountRecord {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<Self, ResumeError> {
-        decode::account(bytes, expected, trusted, routing, limits)
+        decode::account(
+            bytes,
+            expected,
+            trusted,
+            routing,
+            limits,
+            RecordDialect::Classic,
+        )
+    }
+
+    /// Restore an authenticated account projection under the original pinned MTC dialect.
+    /// Authenticate and check freshness as for [classic accounts](Self::decode).
+    ///
+    /// # Errors
+    ///
+    /// Rejects a different dialect or any invalid binding, encoding or limit.
+    #[cfg(feature = "mtc")]
+    pub fn decode_mtc(
+        bytes: &[u8],
+        expected: RecordVersion,
+        trusted: &AccountReference,
+        routing: &RoutingPolicy,
+        limits: &Limits,
+    ) -> Result<Self, ResumeError> {
+        decode::account(
+            bytes,
+            expected,
+            trusted,
+            routing,
+            limits,
+            RecordDialect::Mtc09Tai08,
+        )
+    }
+
+    /// The caller-selected dialect of the stored account and its children.
+    #[must_use]
+    pub const fn dialect(&self) -> RecordDialect {
+        self.dialect
     }
 
     /// Emits compact UTF-8 JSON for protected storage. The returned bytes are plaintext.

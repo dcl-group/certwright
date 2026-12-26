@@ -91,7 +91,8 @@ impl ListCursorRecord {
             authorize(routing, Purpose::ListOrders, target, limits)?;
         }
         Self {
-            meta: Metadata::new(version, parent.version(), observed_at, routing)?,
+            meta: Metadata::new(version, parent.version(), observed_at, routing)?
+                .with_formats(parent.dialect()),
             cursor,
         }
         .measured(limits)
@@ -116,7 +117,7 @@ impl ListCursorRecord {
         limits: &Limits,
         crypto: &impl Crypto,
     ) -> Result<Self, ResumeError> {
-        let (observed_at, fields) = decode::read::<Saved>(
+        let (observed_at, fields) = decode::read_for::<Saved>(
             bytes,
             Self::KIND,
             version,
@@ -124,6 +125,7 @@ impl ListCursorRecord {
             None,
             routing,
             limits,
+            parent.dialect(),
         )?;
         let root = parent.orders().ok_or(ResumeError::BindingMismatch)?;
         if !matches_binary(&required(fields.intent)?, budget.intent().as_bytes())

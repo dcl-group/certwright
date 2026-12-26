@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use crate::{CollectionBudget, FailureKind, ObservationId, Target};
+use crate::{CollectionBudget, FailureKind, ObservationId, PendingPoll, Target};
 
 /// Shared timing evidence for one optional destination (MTC draft 09 §9.1).
 /// All references to the same URL in this collection observe the same schedule.
@@ -18,6 +18,16 @@ pub struct PollSchedule {
 redacted!(PollSchedule);
 
 impl PollSchedule {
+    pub(super) fn restored(poll: &PendingPoll, budget: CollectionBudget) -> Self {
+        Self {
+            target: poll.target().clone(),
+            budget,
+            attempt: poll.observed_by(),
+            observed_at: poll.observed_at(),
+            next_poll: poll.next_poll(),
+        }
+    }
+
     /// The exact pending destination. Keep it in protected storage.
     #[must_use]
     pub const fn target(&self) -> &Target {

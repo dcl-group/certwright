@@ -47,6 +47,7 @@ impl Kind {
 
 #[derive(Clone)]
 struct Metadata {
+    dialect: crate::RecordDialect,
     version: RecordVersion,
     parent: RecordVersion,
     observed_at: SystemTime,
@@ -55,6 +56,11 @@ struct Metadata {
 }
 
 impl Metadata {
+    fn with_formats(mut self, selection: impl Into<crate::RecordDialect>) -> Self {
+        self.dialect = selection.into();
+        self
+    }
+
     fn new(
         version: RecordVersion,
         parent: RecordVersion,
@@ -65,6 +71,7 @@ impl Metadata {
             return Err(ResumeError::VersionMismatch);
         }
         Ok(Self {
+            dialect: crate::RecordDialect::Classic,
             version,
             parent,
             observed_at,
@@ -111,6 +118,12 @@ macro_rules! record {
             #[must_use]
             pub const fn version(&self) -> RecordVersion {
                 self.meta.version
+            }
+
+            /// Exact dialect checked against the protected parent record.
+            #[must_use]
+            pub const fn dialect(&self) -> crate::RecordDialect {
+                self.meta.dialect
             }
 
             /// The exact parent record and revision required by this observation.
@@ -175,7 +188,8 @@ impl ProvisionalOrderRecord {
         check_account(parent, reference)?;
         check_reference(reference, routing, limits)?;
         Self {
-            meta: Metadata::new(version, parent.version(), observed_at, routing)?,
+            meta: Metadata::new(version, parent.version(), observed_at, routing)?
+                .with_formats(parent.dialect()),
             reference: reference.clone(),
         }
         .measured(limits)
@@ -196,7 +210,7 @@ impl ProvisionalOrderRecord {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<Self, ResumeError> {
-        let (observed_at, request) = decode::read::<decode::Request>(
+        let (observed_at, request) = decode::read_for::<decode::Request>(
             bytes,
             Self::KIND,
             version,
@@ -204,6 +218,7 @@ impl ProvisionalOrderRecord {
             Some(trusted.url()),
             routing,
             limits,
+            parent.dialect(),
         )?;
         request.check(trusted.intent())?;
         Self::new(version, parent, trusted, observed_at, routing, limits)
@@ -246,7 +261,8 @@ impl OrderRecord {
     ) -> Result<Self, ResumeError> {
         check_account(parent, reference)?;
         let record = Self {
-            meta: Metadata::new(version, parent.version(), observed_at, routing)?,
+            meta: Metadata::new(version, parent.version(), observed_at, routing)?
+                .with_formats(parent.dialect()),
             reference: reference.clone(),
             observation: None,
         };
@@ -273,7 +289,7 @@ impl OrderRecord {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<Self, ResumeError> {
-        let (observed_at, order) = decode::read::<decode::Order>(
+        let (observed_at, order) = decode::read_for::<decode::Order>(
             bytes,
             Self::KIND,
             version,
@@ -281,6 +297,7 @@ impl OrderRecord {
             Some(trusted.url()),
             routing,
             limits,
+            parent.dialect(),
         )?;
         let details = order.details(trusted.intent(), limits)?;
         let reference = trusted.clone().bound(details);
@@ -318,8 +335,8 @@ impl OrderRecord {
 }
 
 fn check_account(parent: &AccountRecord, reference: &OrderReference) -> Result<(), ResumeError> {
-    if reference.intent().formats().is_mtc() {
-        return Err(ResumeError::Unsupported);
+    if parent.dialect() != reference.intent().formats().into() {
+        return Err(ResumeError::BindingMismatch);
     }
     let trusted = parent.reference();
     let account = reference.intent().account();

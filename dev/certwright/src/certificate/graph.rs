@@ -226,6 +226,9 @@ pub(super) fn start(primary: &Arc<Candidate>) -> Result<Arc<[PathRef]>, FailureK
 // These are verified, committed sources only. A successful reconstruction shares one
 // graph across all returned references. No historical bytes can supply the live order.
 pub(crate) struct Committed<'a> {
+    pub(crate) formats: Formats,
+    #[cfg(feature = "mtc")]
+    pub(crate) properties: Option<&'a crate::CertificateProperties>,
     pub(crate) head: &'a ReceiptMetadata,
     pub(crate) fetch: ObservationId,
     pub(crate) digest: Digest,
@@ -237,6 +240,7 @@ pub(crate) fn restore<'a>(
     certificate: &crate::CertificateRef,
     budget: CollectionBudget,
     sources: impl Iterator<Item = Committed<'a>>,
+    #[cfg(feature = "mtc")] pending: &[crate::PendingPoll],
 ) -> Result<Vec<PathRef>, FailureKind> {
     let mut candidates = sources.map(|source| {
         let (leaf, rest) = source
@@ -246,9 +250,9 @@ pub(crate) fn restore<'a>(
         Ok(Arc::new(Candidate {
             certificate: certificate.clone(),
             budget,
-            formats: Formats::PemChain,
+            formats: source.formats,
             #[cfg(feature = "mtc")]
-            properties: None,
+            properties: source.properties.cloned(),
             observed_by: source.fetch,
             metadata: source.head.clone(),
             digest: source.digest,
@@ -266,6 +270,12 @@ pub(crate) fn restore<'a>(
     let mut paths = Vec::new();
     for candidate in std::iter::once(Ok(primary)).chain(candidates) {
         paths.extend(graph.publish(&collection, &candidate?)?.iter().cloned());
+    }
+    #[cfg(feature = "mtc")]
+    for timer in pending {
+        graph
+            .pending
+            .push(super::PollSchedule::restored(timer, budget));
     }
     paths.retain(|path| {
         !graph
