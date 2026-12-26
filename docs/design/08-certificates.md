@@ -108,9 +108,12 @@ checks and publication in the protected store.
 
 On cancellation or deadline expiry after handoff of an alternate, the volatile observer closes that
 destination regardless of decoding progress. Reject visits through any alias before allocating
-another attempt. The original debit survives. Independent destinations can use the remaining grant
-if no scope-wide hold applies. A caller with durable records must reconcile uncertainty in its own
-store.
+another attempt. The volatile journal withholds the visit from settlement through the last
+publication check. Losing the settlement acknowledgment or dropping the operation during this
+interval leaves the destination closed. A decoded 202 can retain its timing evidence without
+authorizing another request. Retain the measured body charge or forfeit the unread grant.
+Independent destinations can use the remaining credit if no scope-wide hold applies. A caller with
+durable records must reconcile uncertainty in its own store.
 
 The [live timer](../../dev/certwright/src/certificate/poll.rs) carries a paired UTC and monotonic
 observation. For the first visit pass no approval. For a later visit call `PathRef::pending`, apply

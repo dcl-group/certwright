@@ -35,8 +35,9 @@
   successor could have used them. Keep terminal charges when no successor was sent.
 - Recognize an unambiguous HTTP 400 `invalidProfile` refusal on a profiled order or submission.
   Preserve the selected profile and require a fresh decision before any further work.
-- Keep an interrupted alternate closed in the volatile observer after cancellation or deadline
-  expiry following handoff. Preserve its charge and the accepted primary.
+- Keep an interrupted alternate and its aliases closed in the volatile observer after cancellation
+  or deadline expiry following handoff, including during settlement. Preserve its charge and the
+  accepted primary.
 - Retire older MTC paths and queued polls after a successful recovery, even when outstanding
   reservations leave no credit for a new path.
 

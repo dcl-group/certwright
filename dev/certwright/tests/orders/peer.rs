@@ -581,6 +581,32 @@ impl Peer {
         log.after_head = Some((method, Box::new(action)));
     }
 
+    pub(super) fn interrupt_download(
+        &self,
+        ticks: Arc<AtomicU64>,
+        expire: bool,
+        settled: bool,
+    ) -> Arc<Stop> {
+        let stop = Arc::new(Stop::default());
+        let signal = Arc::clone(&stop);
+        let interrupt = move || {
+            if expire {
+                ticks.store(1, Relaxed);
+            } else {
+                signal.0.store(true, Relaxed);
+            }
+        };
+        if settled {
+            self.log.lock().unwrap().after_settlement = Some(Box::new(interrupt));
+        } else {
+            self.after_head(Method::Post, move || {
+                interrupt();
+                Ok(())
+            });
+        }
+        stop
+    }
+
     pub(super) fn stop_at_order_commit(&self, signal: Arc<Stop>) {
         self.log.lock().unwrap().stop_at_order_commit = Some(signal);
     }

@@ -200,14 +200,25 @@ fn a_stopped_or_truncated_202_never_commits_a_body_or_new_edges() {
 
 #[test]
 fn an_interrupted_202_closes_every_alias_even_with_spare_credit() {
+    interrupted_visit(202, false);
+}
+
+#[test]
+fn stopping_after_settlement_cannot_reopen_a_decoded_202_or_200() {
+    for status in [202, 200] {
+        interrupted_visit(status, true);
+    }
+}
+
+fn interrupted_visit(status: u16, settled: bool) {
     for expire in [false, true] {
-        mtc(Formats::MtcFlexible, 9, |p, account, capability| {
+        mtc(Formats::MtcFlexible, 11, |p, account, capability| {
             let original = body();
-            let budget = grant(p, 3, 2_097_152, 6);
-            let links = format!("{OPTIONAL}, <{SIDE}>; rel=alternate");
+            let budget = grant(p, 4, if settled { 16_384 } else { 2_097_152 }, 7);
+            let links = format!("{OPTIONAL}, <{SIDE}>; rel=alternate, </other>; rel=alternate");
             let main = primary(p, account, &capability, &budget, &original, &links);
-            let [first, side] = main.paths() else {
-                panic!("two paths")
+            let [first, side, independent] = main.paths() else {
+                panic!("three paths")
             };
             queue(
                 p,
@@ -226,24 +237,13 @@ fn an_interrupted_202_closes_every_alias_even_with_spare_credit() {
             assert_ne!(other.source_attempt(), first.source_attempt());
             assert_eq!(other.url(), first.url());
             assert_eq!(other.incoming_sources().unwrap().len(), 2);
-            queue(
-                p,
-                LATER,
-                "Bg",
-                FLEXIBLE,
-                &Reply::json(202, "wait").field("Retry-After", "5"),
-            );
-            let stop = Arc::new(crate::peer::Stop::default());
-            let signal = Arc::clone(&stop);
-            let ticks = Arc::clone(&p.ticks);
-            p.after_head(Method::Post, move || {
-                if expire {
-                    ticks.store(1, Relaxed);
-                } else {
-                    signal.0.store(true, Relaxed);
-                }
-                Ok(())
-            });
+            let (reply, length) = if status == 202 {
+                (Reply::json(202, "wait").field("Retry-After", "0"), 4)
+            } else {
+                (Reply::json(200, &original).media(ORDINARY), original.len())
+            };
+            queue(p, LATER, "Bg", FLEXIBLE, &reply);
+            let stop = p.interrupt_download(Arc::clone(&p.ticks), expire, settled);
             let mut op = p.op();
             op.deadline = p.client.deadline_after(Duration::from_secs(1)).unwrap();
             op.cancellation = stop.as_ref();
@@ -251,7 +251,7 @@ fn an_interrupted_202_closes_every_alias_even_with_spare_credit() {
             let failure = p
                 .run(p.client.download_mtc_path(&op, account, other, None))
                 .unwrap_err();
-            let row = post(&failure.evidence, Purpose::Download, 202, NotApplicable);
+            let row = post(&failure.evidence, Purpose::Download, status, NotApplicable);
             assert_eq!(
                 failure.kind,
                 if expire {
@@ -260,21 +260,89 @@ fn an_interrupted_202_closes_every_alias_even_with_spare_credit() {
                     FailureKind::Cancelled
                 }
             );
-            assert_eq!(
-                (row.stage, row.body_grant, row.body_bytes),
-                (Stage::Headers, Some(1_048_576), None)
-            );
+            let charge = if settled {
+                assert_eq!(
+                    (row.stage, row.body_bytes),
+                    (Stage::Validated, Some(length))
+                );
+                assert_eq!(row.issuance.pending_download().is_some(), status == 202);
+                length
+            } else {
+                assert_eq!(
+                    (row.stage, row.body_grant, row.body_bytes),
+                    (Stage::Headers, Some(1_048_576), None)
+                );
+                1_048_576
+            };
             let before = p.signatures();
             for path in [first, other] {
-                assert!(path.pending().unwrap().is_none());
+                let timer = path.pending().unwrap();
+                let approval = timer.map(|schedule| schedule.approve(at(0)).unwrap());
                 assert!(path.fetched_by().unwrap().is_none());
-                let denied = get(p, account, path, None).unwrap_err();
+                let denied = get(p, account, path, approval.as_ref()).unwrap_err();
                 super::local(&denied, FailureKind::PolicyDenied, NotApplicable);
             }
             assert_eq!(p.signatures(), before);
+            p.nonce("CA");
+            queue(
+                p,
+                "/other",
+                "CA",
+                FLEXIBLE,
+                &Reply::json(200, &original).media(ORDINARY),
+            );
+            let next = get(p, account, independent, None).unwrap();
+            let completed = post(&next.evidence, Purpose::Download, 200, NotApplicable);
+            assert_eq!(
+                completed.body_grant,
+                budget
+                    .byte_limit()
+                    .checked_sub(original.len())
+                    .and_then(|bytes| bytes.checked_sub(original.len()))
+                    .and_then(|bytes| bytes.checked_sub(charge))
+            );
             assert!(main.pem() == original.as_bytes());
         });
     }
+}
+
+#[test]
+fn loss_of_the_settlement_reply_cannot_authorize_the_next_poll() {
+    mtc(Formats::MtcFlexible, 8, |p, account, capability| {
+        let original = body();
+        let budget = grant(p, 2, 8192, 5);
+        let root = primary(p, account, &capability, &budget, &original, OPTIONAL);
+        let path = &root.paths()[0];
+        queue(
+            p,
+            LATER,
+            "BQ",
+            FLEXIBLE,
+            &Reply::json(202, "wait").field("Retry-After", "0"),
+        );
+        let recorded = Arc::new(AtomicBool::new(false));
+        p.log.lock().unwrap().on_settlement = Some(Arc::clone(&recorded));
+        let op = p.op();
+        p.expect_collection(budget);
+        let mut work = Box::pin(p.client.download_mtc_path(&op, account, path, None));
+        p.runtime.block_on(poll_fn(|cx| {
+            assert!(work.as_mut().poll(cx).is_pending());
+            if recorded.load(Relaxed) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }));
+        drop(work);
+        let _lost = mem::take(&mut *p.log.lock().unwrap());
+        p.debits.set(p.debits.get().checked_add(1).unwrap());
+        let before = p.signatures();
+        let poll = path.pending().unwrap().unwrap().approve(at(0)).unwrap();
+        let denied = get(p, account, path, Some(&poll)).unwrap_err();
+        super::local(&denied, FailureKind::PolicyDenied, NotApplicable);
+        assert_eq!(p.signatures(), before);
+        assert!(root.pem() == original.as_bytes());
+    });
 }
 
 #[test]

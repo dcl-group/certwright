@@ -240,15 +240,21 @@ impl Collections {
                     })
                     .ok_or(AdapterError::Failed)?;
                 let facts = &settlement.attempt().issuance;
+                if let Some(path) = request.path()
+                    && settlement.attempt().handed_off()
+                {
+                    // Cancellation, expiry or loss can occur after this transaction.
+                    path.withhold_until_delivery()
+                        .map_err(|_| AdapterError::Failed)?;
+                }
                 let state = match (request.path(), facts.primary(), facts.alternate()) {
-                    (Some(path), _, _)
+                    (Some(_), _, _)
                         if settlement.attempt().handed_off()
                             && matches!(
                                 settlement.failure(),
                                 Some(FailureKind::Cancelled | FailureKind::Deadline)
                             ) =>
                     {
-                        path.interrupt().map_err(|_| AdapterError::Failed)?;
                         State::Interrupted
                     }
                     (None, Some(primary), None) => {

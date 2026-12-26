@@ -65,6 +65,7 @@ pub(super) struct Log {
     pub(super) after_dispatch: Option<DispatchAction>,
     pub(super) during_resolution: Option<Box<dyn FnOnce() + Send>>,
     pub(super) after_head: Option<(Method, HeadAction)>,
+    pub(super) after_settlement: Option<Box<dyn FnOnce() + Send>>,
     #[cfg(feature = "mtc")]
     pub(super) before_receipt: Option<Box<dyn FnOnce() + Send>>,
     #[cfg(feature = "mtc")]
@@ -695,6 +696,10 @@ impl Observer for Journal {
         }
         self.inner.settle(settlement).await?;
         self.log.lock().unwrap().facts.push(fact);
+        let action = self.log.lock().unwrap().after_settlement.take();
+        if let Some(action) = action {
+            action();
+        }
         #[cfg(feature = "mtc")]
         {
             let signal = self.log.lock().unwrap().on_settlement.take();

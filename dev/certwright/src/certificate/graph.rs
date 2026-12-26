@@ -3,7 +3,10 @@
 //! joins successful results in this process without granting restart authority.
 
 use std::{
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -40,6 +43,26 @@ pub struct PathRef {
 }
 
 redacted!(PathRef);
+
+// Only the graph and the operation own a visit. A plan or a receipt can outlive
+// the operation without keeping it active. Volatile settlement can finish before
+// the operation returns. Until delivery, losing the operation closes every alias.
+#[derive(Clone, Default)]
+pub(super) struct Visit(Arc<AtomicBool>);
+
+impl Visit {
+    fn active(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
+    fn withheld(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub(super) fn delivered(self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 impl PathRef {
     /// Exact resolved destination for a separate, authenticated POST-as-GET.
@@ -110,16 +133,16 @@ impl PathRef {
         Ok(())
     }
 
-    // The volatile observer cannot independently reconcile an interrupted response.
-    // Fence every alias of this target before releasing the active visit.
-    pub(crate) fn interrupt(&self) -> Result<(), FailureKind> {
-        let mut graph = self.collection.lock()?;
-        if !graph.interrupted.contains(self.url()) {
-            if graph.interrupted.len() >= self.budget().path_limit() {
-                return Err(FailureKind::BudgetExhausted);
-            }
-            graph.interrupted.push(self.url().clone());
-        }
+    // Called by volatile settlement while the operation still has exclusive ownership.
+    // No second observer transaction is needed if delivery is interrupted.
+    pub(crate) fn withhold_until_delivery(&self) -> Result<(), FailureKind> {
+        let graph = self.collection.lock()?;
+        let (_, visit) = graph
+            .active
+            .iter()
+            .find(|(url, visit)| url == self.url() && visit.active())
+            .ok_or(FailureKind::BindingMismatch)?;
+        visit.0.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -192,9 +215,8 @@ impl PathRef {
         Ok(self.formats().is_mtc().then(|| graph.watch(self.url())))
     }
 
-    // Only the operation owns a strong reference. A dropped future cannot be
-    // kept active by clones of its plan. The journal fences any unresolved debit.
-    pub(super) fn begin(&self, request: &Download) -> Result<Arc<()>, FailureKind> {
+    // An unsettled debit is still fenced separately by the observer.
+    pub(super) fn begin(&self, request: &Download) -> Result<Visit, FailureKind> {
         let mut graph = self.collection.lock()?;
         graph.check_visit(self)?;
         if request.target() != self.url() {
@@ -203,7 +225,9 @@ impl PathRef {
         if graph.completed(self.primary(), self.url())?.is_some() {
             return Err(FailureKind::PolicyDenied);
         }
-        graph.active.retain(|(_, owner)| owner.strong_count() != 0);
+        graph
+            .active
+            .retain(|(_, visit)| visit.active() || visit.withheld());
         if graph.active.iter().any(|(url, _)| url == self.url()) {
             return Err(FailureKind::Deferred(
                 Deferral::new(Duration::from_secs(1)).map_err(|_| FailureKind::PolicyDenied)?,
@@ -211,11 +235,9 @@ impl PathRef {
         }
         #[cfg(feature = "mtc")]
         graph.check_approval(self, request.poll())?;
-        let owner = Arc::new(());
-        graph
-            .active
-            .push((self.url().clone(), Arc::downgrade(&owner)));
-        Ok(owner)
+        let visit = Visit::default();
+        graph.active.push((self.url().clone(), visit.clone()));
+        Ok(visit)
     }
 
     pub(super) fn attach(&self, result: &Arc<Candidate>) -> Result<Arc<[Self]>, FailureKind> {
@@ -333,8 +355,7 @@ struct Source {
 #[derive(Default)]
 struct Graph {
     sources: Vec<Source>,
-    active: Vec<(Target, Weak<()>)>,
-    interrupted: Vec<Target>,
+    active: Vec<(Target, Visit)>,
     // One withdrawal handle per selected destination. A pending signature, nonce
     // request or socket can observe a conflict without acquiring the graph lock.
     watches: Vec<(Target, Arc<()>)>,
@@ -408,7 +429,11 @@ impl Graph {
 
     fn check_visit(&self, path: &PathRef) -> Result<(), FailureKind> {
         self.check_edge(path)?;
-        if self.interrupted.contains(path.url()) {
+        if self
+            .active
+            .iter()
+            .any(|(target, visit)| target == path.url() && !visit.active() && visit.withheld())
+        {
             return Err(FailureKind::PolicyDenied);
         }
         self.required_leaf(path.url())?;

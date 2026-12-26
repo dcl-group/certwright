@@ -310,32 +310,30 @@ fn the_full_graph_retains_512_edges_but_never_fetches_a_seventeenth_target() {
 // volatile journal cannot reconcile this destination, even with ample credit.
 #[test]
 fn cancelling_an_alternate_after_headers_closes_only_that_destination() {
-    interrupted_after_headers(false);
+    interrupted_visit(false, false);
 }
 
 #[test]
 fn an_expired_alternate_closes_only_that_destination_and_keeps_its_charge() {
-    interrupted_after_headers(true);
+    interrupted_visit(true, false);
 }
 
-fn interrupted_after_headers(expire: bool) {
+#[test]
+fn an_interruption_at_settlement_keeps_the_exact_charge_and_closes_the_visit() {
+    for expire in [false, true] {
+        interrupted_visit(expire, true);
+    }
+}
+
+fn interrupted_visit(expire: bool, settled: bool) {
     crate::peer::timed(12, &[3, 5, 7], |p, account, ticks| {
         let (cert, first, original) = certificate(p, account);
-        let budget = grant(p, 3, 2_097_152, 8);
+        let budget = grant(p, 3, if settled { 16_384 } else { 2_097_152 }, 8);
         let main = primary(p, account, &cert, &budget, &root(&original));
         let [left, right] = main.paths() else {
             panic!("two paths")
         };
-        let stop = Arc::new(crate::peer::Stop::default());
-        let signal = Arc::clone(&stop);
-        p.after_head(Method::Post, move || {
-            if expire {
-                ticks.store(1, Relaxed);
-            } else {
-                signal.0.store(true, Relaxed);
-            }
-            Ok(())
-        });
+        let stop = p.interrupt_download(ticks, expire, settled);
         queue(p, LEFT, "Bg", &Reply::json(200, &first).media(MEDIA));
         let mut op = p.op();
         op.deadline = p.client.deadline_after(Duration::from_secs(1)).unwrap();
@@ -356,9 +354,17 @@ fn interrupted_after_headers(expire: bool) {
                 FailureKind::Cancelled
             }
         );
-        assert_eq!(attempt.stage, Stage::Headers);
-        assert!(attempt.headers_recorded && attempt.settled && attempt.body_bytes.is_none());
-        assert_eq!(attempt.body_grant, Some(1_048_576));
+        let charge = if settled {
+            assert_eq!(attempt.stage, Stage::Validated);
+            assert!(attempt.issuance.alternate().is_some());
+            assert_eq!(attempt.body_bytes, Some(first.len()));
+            first.len()
+        } else {
+            assert_eq!(attempt.stage, Stage::Headers);
+            assert!(attempt.body_bytes.is_none());
+            assert_eq!(attempt.body_grant, Some(1_048_576));
+            1_048_576
+        };
         let before = p.signatures();
         local(
             &get(p, account, left).unwrap_err(),
@@ -372,7 +378,7 @@ fn interrupted_after_headers(expire: bool) {
             .byte_limit()
             .checked_sub(original.len())
             .unwrap()
-            .checked_sub(1_048_576)
+            .checked_sub(charge)
             .unwrap();
         let other = checked(p, account, right, &first, remaining);
         assert_eq!(right.fetched_by().unwrap(), Some(other.observed_by()));

@@ -708,7 +708,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             .issue_plan(op, account, Issuance::Download(request.clone()))
             .map_err(local)?;
         // One owner spans nonce work, every authorized retry and the final publication.
-        let _visit = request
+        let visit = request
             .path()
             .map(|path| path.begin(&request))
             .transpose()
@@ -721,10 +721,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 .check_elapsed(self.time.clock().now())
                 .map_err(local)?;
         }
-        let Observed {
-            mut value,
-            mut evidence,
-        } = self
+        let outcome = self
             .issue(op, account, &plan, &[], |reply| {
                 // Observation precedes the journal callback. A clock correction during
                 // that callback cannot legitimize an early or expired receipt on replay.
@@ -744,23 +741,31 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 reply.facts.download = Some(result.clone());
                 Ok(Decoded::confirmed(result))
             })
-            .await?;
-
-        // Settlement can outlive an order observation or the collection. Recheck
-        // all live authority after clock and cancellation callbacks, before publication.
-        let now = self.time.clock().utc();
-        let publication = self
-            .time
-            .check(&op.deadline, op.cancellation)
-            .and_then(|()| plan.check(now))
-            .and_then(|()| value.publish(&request));
-        match publication {
-            Ok(()) => Ok(Observed { value, evidence }),
-            Err(kind) => {
-                evidence.sample_stop(op);
-                Err(evidence.failure(kind))
-            }
+            .await
+            .and_then(|mut observed| {
+                // Settlement can outlive an order or collection. Recheck live authority
+                // after clock and cancellation callbacks, before publication.
+                let now = self.time.clock().utc();
+                let publication = self
+                    .time
+                    .check(&op.deadline, op.cancellation)
+                    .and_then(|()| plan.check(now))
+                    .and_then(|()| observed.value.publish(&request));
+                if let Err(kind) = publication {
+                    observed.evidence.sample_stop(op);
+                    return Err(observed.evidence.failure(kind));
+                }
+                Ok(observed)
+            });
+        // A volatile visit is held from settlement through the last publication
+        // check. A lost acknowledgment, dropped future or stop cannot reopen it.
+        if let Some(visit) = visit
+            && !matches!(&outcome, Err(failure) if matches!(failure.kind,
+                FailureKind::Cancelled | FailureKind::Deadline | FailureKind::Observer))
+        {
+            visit.delivered();
         }
+        outcome
     }
 }
 
