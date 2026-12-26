@@ -1,6 +1,9 @@
 //! MTC draft 09 §§9.1–9.2, Trust Anchor IDs draft 08 §§7–7.4 and design §§8 and 11.
 //! These synthetic conventional DER envelopes exercise delivery. They carry no valid MTC proof.
 
+#[path = "mtc/restart.rs"]
+mod restart;
+
 use std::{
     sync::atomic::Ordering::Relaxed,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -390,3 +393,6 @@ fn a_new_ordinary_edge_preserves_the_original_wait_and_then_requires_status_200(
         assert!(main.pem() == original.as_bytes());
     });
 }
+
+#[path = "mtc/constraints.rs"]
+mod constraints;

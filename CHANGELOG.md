@@ -12,6 +12,8 @@
   timer, the original collection grant and every applicable ordinary leaf constraint.
 - MTC account, order and collection checkpoints retain their draft revisions, negotiation policy,
   exact bodies, ledger charges and pending visits. Classic v1 records keep their original layout.
+- Compare independent MTC verification results for one issuance across live and restored paths.
+  Applications still verify signatures, inclusion, consistency, trust, names, time and keys.
 
 ## 0.1.0 - 2026-12-24
 

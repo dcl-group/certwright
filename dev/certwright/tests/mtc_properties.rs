@@ -272,6 +272,45 @@ fn full_wire_widths_preserve_arbitrary_precision_and_exact_lengths() {
 }
 
 #[test]
+fn external_issuance_identity_checks_relative_oid_and_log_boundaries() {
+    use certwright::{Digest, KeyFingerprint, MtcIdentity};
+    // MTC draft 09 §§5.1–5.2. Include the separator and every log-number octet.
+    let identity = |ca: &[u8], log, index| {
+        MtcIdentity::new(
+            ca,
+            log,
+            index,
+            Digest::new([3; 32]),
+            Digest::new([4; 32]),
+            KeyFingerprint::from_v1([5; 32]),
+        )
+    };
+    for malformed in [&[][..], &[0x80], &[0x80, 0], &[1, 0x81]] {
+        assert!(identity(malformed, 1, 0).is_err());
+    }
+    assert!(identity(&[0], 0, 0).is_err());
+    assert!(identity(&[0], 1, 0xffff_ffff_ffff).is_err());
+    for (log, cap) in [
+        (1, 30),
+        (127, 30),
+        (128, 29),
+        (16_383, 29),
+        (16_384, 28),
+        (u16::MAX, 28),
+    ] {
+        let ca = vec![1; cap];
+        let id = identity(&ca, log, 0xffff_ffff_fffe).unwrap();
+        assert_eq!(id.ca_id(), ca);
+        assert_eq!(id.log_number(), log);
+        assert_eq!(id.entry_index(), 0xffff_ffff_fffe);
+        assert_eq!(id.entry_hash(), Digest::new([3; 32]));
+        assert_eq!(id.contents_digest(), Digest::new([4; 32]));
+        assert_eq!(id.key(), KeyFingerprint::from_v1([5; 32]));
+        assert!(identity(&vec![1; cap + 1], log, 0).is_err());
+    }
+}
+
+#[test]
 fn group_membership_needs_equal_arity_and_inclusive_arbitrary_precision_bounds() {
     use certwright::TrustAnchorId;
     // Trust Anchor IDs draft 08 §5.3.1. 32473.{123-456}.{789-}.

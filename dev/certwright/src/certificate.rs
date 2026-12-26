@@ -27,6 +27,10 @@ macro_rules! redacted {
 
 pub(crate) mod graph;
 #[cfg(feature = "mtc")]
+mod identity;
+#[cfg(feature = "mtc")]
+pub use identity::*;
+#[cfg(feature = "mtc")]
 mod poll;
 #[cfg(feature = "mtc")]
 pub(crate) mod properties;
