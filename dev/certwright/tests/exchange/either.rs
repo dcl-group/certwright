@@ -208,6 +208,34 @@ fn both_body_types_keep_one_dispatch_and_the_selected_policy() {
 }
 
 #[test]
+fn a_scope_only_adapter_cannot_opt_in_to_required_hybrid_by_accident() {
+    let f = Fixture::new();
+    let transport = f.accepted(true);
+    let strict = RoutingPolicy::new(scope()).with_tls_policy(certwright::TlsPolicy::RequireHybrid);
+    // This existing adapter only compares scopes and implements no TLS reporting.
+    assert!(transport.supports(&strict));
+    assert_eq!(transport.tls_policy(), certwright::TlsPolicy::PreferHybrid);
+    let client = Client::new(
+        transport,
+        Journal {
+            storage: &f.storage,
+            lost: Lost::None,
+        },
+        Frozen(&f.script),
+        Limits::new(SECOND, SECOND).unwrap(),
+        strict,
+        TransportIdentity::new(ProductVersion::new("memory/1").unwrap(), None),
+    );
+    let failure = drive(fetch(&client, 1)).unwrap_err();
+    assert_eq!(
+        (failure.kind, failure.stage),
+        (FailureKind::Unsupported, Stage::Local)
+    );
+    assert!(failure.evidence.attempts.is_empty());
+    assert_eq!(f.script.counts(), (0, 0));
+}
+
+#[test]
 fn either_preflight_can_stop_before_allocation() {
     fn check(f: &Fixture, transport: impl Transport) {
         assert_eq!(transport.preflight(), Err(AdapterError::Failed));
