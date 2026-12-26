@@ -420,9 +420,13 @@ history, prior scheduling decisions, holds and fencing outside the codec. Rows o
 authenticated inputs cannot be detected by the decoder.
 
 After revalidation use `resume_paths`. Establish a new clock origin and require fresh
-[poll approval](08-certificates.md#82-link-traversal). Never persist a monotonic tick, an active
-permit or a poll approval. A reconstructed head has no negotiated TLS report. Keep any historical
-connection evidence with the original protected attempt.
+[poll approval](08-certificates.md#82-link-traversal) on a fresh client. Within the same client
+retain the first timing sample and latest approved floor for each current pending response. After a
+lost settlement, authenticate which response the store kept and replay its complete history,
+including charges for any uncommitted successor. Reapply the caller's persisted scheduling floor on
+a new client. Never persist a monotonic tick, an active permit or a poll approval. A reconstructed
+head has no negotiated TLS report. Keep any historical connection evidence with the original
+protected attempt.
 
 ### Completed downloads
 

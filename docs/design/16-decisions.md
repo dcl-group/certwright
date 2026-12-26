@@ -815,3 +815,16 @@ representation. The volatile journal cannot reconcile an interrupted result. Kee
 closed after cancellation or expiry following handoff. This may leave an optional path unavailable
 for the rest of the collection. A completed primary remains available. A durable observer can use
 its own independently authenticated recovery process.
+
+## 16.33 Scheduling a replacement poll
+
+Approving a time commits the application's earliest chosen instant for this pending response.
+Keeping independent choices on cloned schedules could let an old, earlier decision dispatch after a
+later hold. Apply a higher floor to the current response and recheck it before transfer. The cost is
+that speculative approval can delay work. Inspect the advice before committing a time.
+
+A replacement 202 can reach the decoder before its journal reply. Discarding the old sample at that
+point could remap a previous wait through a corrected wall clock. Keep one committed sample and at
+most one observed successor for each destination. A successful graph update chooses the matching
+sample. A fresh client starts with trusted UTC and the caller's persisted policy. The record format
+remains unchanged.

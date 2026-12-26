@@ -242,11 +242,23 @@ impl OrderBook {
         attempt: ObservationId,
         sample: crate::certificate::PollOrigin,
         budget: crate::CollectionBudget,
-    ) -> Result<Arc<crate::certificate::PollOrigin>, FailureKind> {
+    ) -> Result<Arc<crate::certificate::PollClock>, FailureKind> {
         let mut table = self.table()?;
         self.current(guard)?;
         let row = table.by_guard(guard)?;
-        Arc::make_mut(&mut row.poll_origins).bind(target, attempt, sample, budget)
+        Arc::make_mut(&mut row.poll_origins).observe(target, attempt, sample, budget)
+    }
+
+    #[cfg(feature = "mtc")]
+    pub(crate) fn commit_poll(
+        &self,
+        guard: &Guard,
+        schedule: &crate::PollSchedule,
+    ) -> Result<(), FailureKind> {
+        let mut table = self.table()?;
+        self.current(guard)?;
+        let row = table.by_guard(guard)?;
+        Arc::make_mut(&mut row.poll_origins).confirm(schedule)
     }
 
     pub(super) fn begin(

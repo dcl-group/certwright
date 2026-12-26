@@ -750,7 +750,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                     .time
                     .check(&op.deadline, op.cancellation)
                     .and_then(|()| plan.check(now))
-                    .and_then(|()| observed.value.publish(&request));
+                    .and_then(|()| {
+                        observed.value.publish(
+                            &request,
+                            #[cfg(feature = "mtc")]
+                            &self.orders,
+                        )
+                    });
                 if let Err(kind) = publication {
                     observed.evidence.sample_stop(op);
                     return Err(observed.evidence.failure(kind));
@@ -806,7 +812,11 @@ impl DownloadEvidence {
         })
     }
 
-    fn publish(&mut self, request: &Download) -> Result<(), FailureKind> {
+    fn publish(
+        &mut self,
+        request: &Download,
+        #[cfg(feature = "mtc")] orders: &crate::order::OrderBook,
+    ) -> Result<(), FailureKind> {
         match (self, request.path()) {
             (Self::Primary(Primary(chain)), None) => {
                 if request.formats() != Formats::LocalPebble {
@@ -821,7 +831,10 @@ impl DownloadEvidence {
                 })?;
             }
             #[cfg(feature = "mtc")]
-            (Self::Pending(pending), Some(path)) => path.confirm_poll(pending.schedule())?,
+            (Self::Pending(pending), Some(path)) => {
+                path.confirm_poll(pending.schedule())?;
+                orders.commit_poll(&request.certificate.view.guard, pending.schedule())?;
+            }
             _ => return Err(FailureKind::BindingMismatch),
         }
         Ok(())

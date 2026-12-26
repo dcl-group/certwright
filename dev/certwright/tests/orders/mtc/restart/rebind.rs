@@ -56,7 +56,7 @@ fn overlap(
     })
 }
 
-fn capture_certificate(
+pub(super) fn capture_certificate(
     p: &Peer,
     client: &Host<'_>,
     log: &std::sync::Mutex<journal::Log>,
@@ -152,13 +152,14 @@ fn exercise(case: Case) {
                         FailureKind::BindingMismatch
                     );
                     reject_cross_rebind(p, &client, &active, path, &poll);
+                    drop(paths);
                     let next = fresh[0]
                         .pending()
                         .unwrap()
                         .unwrap()
                         .approve(at(90))
                         .unwrap();
-                    capture(&fresh[0], &next);
+                    capture_certificate(p, &client, &log, &active, &fresh[0], &next);
                 }
             }
             assert_eq!(before, p.signatures());

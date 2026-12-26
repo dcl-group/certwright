@@ -105,6 +105,7 @@ impl Graph {
 
 impl PollApproval {
     pub(crate) fn check_time(&self, now: SystemTime) -> Result<(), FailureKind> {
+        self.check_decision()?;
         if now >= self.not_before() {
             return Ok(());
         }

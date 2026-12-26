@@ -25,6 +25,8 @@ mod rebind;
 mod retry;
 #[path = "restart/state.rs"]
 mod state;
+#[path = "restart/timers.rs"]
+mod timers;
 
 use journal::{Host, restart};
 use state::{Completion, Saved};

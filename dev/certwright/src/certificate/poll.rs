@@ -1,7 +1,7 @@
 //! Polling is an explicit caller decision. An optional 202 never starts a timer or a request.
 
 use std::{
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -12,36 +12,102 @@ use crate::{CollectionBudget, FailureKind, ObservationId, PendingPoll, Target};
 // The collection has at most one current 202 per destination (design §§8.2–8.3).
 pub(crate) type PollOrigin = (SystemTime, Duration);
 
+pub(crate) struct PollClock {
+    attempt: ObservationId,
+    sample: PollOrigin,
+    // An approval is an explicit decision. Retain the latest UTC floor and
+    // always map it through the same monotonic sample in this client.
+    approved: Mutex<Option<SystemTime>>,
+}
+
+// Keep at most one committed response and one observed successor per target.
+// The observer may need either sample to reconcile a lost settlement.
+#[derive(Clone)]
+struct Destination {
+    target: Target,
+    committed: Option<Arc<PollClock>>,
+    observed: Option<Arc<PollClock>>,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct PollOrigins(Vec<(Target, ObservationId, PollOrigin)>);
+pub(crate) struct PollOrigins(Vec<Destination>);
 
 impl PollOrigins {
-    pub(crate) fn bind(
+    pub(crate) fn observe(
         &mut self,
         target: &Target,
         attempt: ObservationId,
         sample: PollOrigin,
         budget: CollectionBudget,
-    ) -> Result<Arc<PollOrigin>, FailureKind> {
-        let rows = &mut self.0;
-        if let Some((_, id, origin)) = rows.iter_mut().find(|(url, ..)| url == target) {
-            if *id != attempt {
-                // A new 202 supersedes the old one. The observer authenticates that order.
-                *id = attempt;
-                *origin = sample;
+    ) -> Result<Arc<PollClock>, FailureKind> {
+        let row = if let Some(row) = self.0.iter_mut().find(|row| row.target == *target) {
+            row
+        } else {
+            if self.0.len() >= budget.path_limit() {
+                return Err(FailureKind::BudgetExhausted);
             }
-            // Same numeric floor, fresh authority for this particular rebind.
-            return Ok(Arc::new(*origin));
+            self.0
+                .try_reserve(1)
+                .map_err(|_| FailureKind::BudgetExhausted)?;
+            self.0.push(Destination {
+                target: target.clone(),
+                committed: None,
+                observed: None,
+            });
+            self.0.last_mut().ok_or(FailureKind::BindingMismatch)?
+        };
+        if let Some(clock) = row
+            .committed
+            .iter()
+            .chain(&row.observed)
+            .find(|clock| clock.attempt == attempt)
+        {
+            return Ok(Arc::clone(clock));
         }
-        if rows.len() >= budget.path_limit() {
-            return Err(FailureKind::BudgetExhausted);
+        let clock = Arc::new(PollClock {
+            attempt,
+            sample,
+            approved: Mutex::default(),
+        });
+        row.observed = Some(Arc::clone(&clock));
+        Ok(clock)
+    }
+
+    pub(crate) fn confirm(&mut self, schedule: &PollSchedule) -> Result<(), FailureKind> {
+        let row = self
+            .0
+            .iter_mut()
+            .find(|row| row.target == schedule.target)
+            .ok_or(FailureKind::BindingMismatch)?;
+        let clock = &schedule.origin.clock;
+        if !row
+            .committed
+            .iter()
+            .chain(&row.observed)
+            .any(|saved| Arc::ptr_eq(saved, clock))
+        {
+            return Err(FailureKind::BindingMismatch);
         }
-        rows.try_reserve(1)
-            .map_err(|_| FailureKind::BudgetExhausted)?;
-        rows.push((target.clone(), attempt, sample));
-        Ok(Arc::new(sample))
+        row.committed = Some(Arc::clone(clock));
+        row.observed = None;
+        Ok(())
     }
 }
+
+// Equality describes the historical timing facts. Applying an approval also
+// requires the exact live origin, independently of equality.
+struct LiveOrigin {
+    clock: Arc<PollClock>,
+    guard: crate::order::Guard,
+}
+
+impl PartialEq for LiveOrigin {
+    fn eq(&self, other: &Self) -> bool {
+        self.clock.sample == other.clock.sample
+    }
+}
+
+impl Eq for LiveOrigin {}
 
 /// Shared timing evidence for one optional destination (MTC draft 09 §9.1).
 /// All references to the same URL in this collection observe the same schedule.
@@ -54,7 +120,7 @@ pub struct PollSchedule {
     pub(super) next_poll: Option<SystemTime>,
     // Samples can have the same numeric values across independent rebinds. Only clones
     // of this live timer share its origin. Never serialize that authority.
-    origin: Arc<PollOrigin>,
+    origin: Arc<LiveOrigin>,
 }
 
 redacted!(PollSchedule);
@@ -65,15 +131,22 @@ impl PollSchedule {
         budget: CollectionBudget,
         sample: PollOrigin,
         origins: &mut PollOrigins,
+        guard: &crate::order::Guard,
     ) -> Result<Self, FailureKind> {
-        Ok(Self {
+        let clock = origins.observe(poll.target(), poll.observed_by(), sample, budget)?;
+        let schedule = Self {
             target: poll.target().clone(),
             budget,
             attempt: poll.observed_by(),
             observed_at: poll.observed_at(),
             next_poll: poll.next_poll(),
-            origin: origins.bind(poll.target(), poll.observed_by(), sample, budget)?,
-        })
+            origin: Arc::new(LiveOrigin {
+                clock,
+                guard: guard.clone(),
+            }),
+        };
+        origins.confirm(&schedule)?;
+        Ok(schedule)
     }
 
     /// The exact pending destination. Keep it in protected storage.
@@ -108,14 +181,18 @@ impl PollSchedule {
 
     /// Apply a caller scheduling decision without performing any I/O.
     ///
-    /// Persist the decision and enforce any additional holds in the observer.
+    /// A successful approval commits a minimum wait for this response in this
+    /// client. A later choice may extend the wait and supersedes earlier approvals.
+    /// Rebinding the same response does not release that wait. Persist the
+    /// decision and enforce any additional holds in the observer.
     /// Without usable advice choose a positive wait after receipt. A valid zero
     /// Retry-After can authorize the receipt instant itself (RFC 9110 §10.2.3).
     ///
     /// # Errors
     ///
     /// Rejects a time before the required delay, a missing fallback delay, or a time
-    /// at or beyond the collection expiry. Rejects an unrepresentable monotonic wait.
+    /// at or beyond the collection expiry. Rejects an unrepresentable monotonic wait,
+    /// a retired path generation or a decision earlier than an existing approval.
     pub fn approve(&self, not_before: SystemTime) -> Result<PollApproval, FailureKind> {
         if not_before >= self.budget.expires() {
             return Err(FailureKind::Deadline);
@@ -128,11 +205,25 @@ impl PollSchedule {
         {
             return Err(FailureKind::PolicyDenied);
         }
-        let (utc, tick) = *self.origin;
+        let (utc, tick) = self.origin.clock.sample;
         // Design §4.4. Rebase elapsed advice on trusted UTC at restart. Once a
         // clock domain is established, wall-clock jumps cannot shorten the wait.
         let delay = not_before.duration_since(utc).unwrap_or_default();
         let due = tick.checked_add(delay).ok_or(FailureKind::PolicyDenied)?;
+        let mut approved = self
+            .origin
+            .clock
+            .approved
+            .lock()
+            .map_err(|_| FailureKind::Observer)?;
+        if !self.origin.guard.live() {
+            return Err(FailureKind::BindingMismatch);
+        }
+        if approved.is_some_and(|prior| not_before < prior) {
+            return Err(FailureKind::PolicyDenied);
+        }
+        *approved = Some(not_before);
+        drop(approved);
         Ok(PollApproval {
             schedule: self.clone(),
             not_before,
@@ -159,12 +250,28 @@ impl PollApproval {
     }
 
     pub(super) fn check_elapsed(&self, now: Duration) -> Result<(), FailureKind> {
+        self.check_decision()?;
         if self.due > now {
             let delay = self.due.saturating_sub(now);
             return Err(crate::Deferral::new(delay)
                 .map_or(FailureKind::PolicyDenied, FailureKind::Deferred));
         }
         Ok(())
+    }
+
+    pub(super) fn check_decision(&self) -> Result<(), FailureKind> {
+        let current = self
+            .schedule
+            .origin
+            .clock
+            .approved
+            .lock()
+            .map_err(|_| FailureKind::Observer)?;
+        if *current == Some(self.not_before) {
+            Ok(())
+        } else {
+            Err(FailureKind::BindingMismatch)
+        }
     }
 
     /// Original timer and exact target approved by the caller.
@@ -233,13 +340,16 @@ impl PendingDownload {
             attempt,
             observed_at: head.observed_at(),
             next_poll: head.advice().earliest(),
-            origin: orders.poll_origin(
-                &path.primary().certificate.view.guard,
-                path.url(),
-                attempt,
-                (head.observed_at(), received),
-                *path.budget(),
-            )?,
+            origin: Arc::new(LiveOrigin {
+                clock: orders.poll_origin(
+                    &path.primary().certificate.view.guard,
+                    path.url(),
+                    attempt,
+                    (head.observed_at(), received),
+                    *path.budget(),
+                )?,
+                guard: path.primary().certificate.view.guard.clone(),
+            }),
         };
         path.remember_poll(&schedule)?;
         Ok(Self(Arc::new(PendingResponse {

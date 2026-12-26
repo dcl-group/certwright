@@ -325,6 +325,12 @@ impl Observer for Store<'_> {
                     assert!(rejected.acknowledged && rejected.reason == Rejection::BadNonce);
                     assert_eq!(log.rejection, Some((settlement.plan().operation(), row.id)));
                     assert!(row.issuance.alternate().is_none());
+                } else if status == 202 {
+                    // The supervisor records the exact usage. Until it reconciles
+                    // the lost reply, the replacement timer stays uncommitted.
+                    assert!(row.issuance.pending_download().is_some());
+                    assert_eq!(row.body_bytes, Some(0));
+                    assert_eq!(log.lose_settlement, Some(202));
                 } else {
                     assert_eq!(status, 200);
                     assert!(row.issuance.alternate().is_some());

@@ -42,6 +42,8 @@
   reservations leave no credit for a new path.
 - Validate digests before replacing recovery state. A failed or superseded rebind preserves the
   current paths and monotonic poll delays.
+- Keep approved MTC poll times from moving earlier within a client. A lost acknowledgment for a
+  replacement 202 preserves the timing samples needed to reconcile either outcome.
 
 ## 0.1.0 - 2026-12-24
 

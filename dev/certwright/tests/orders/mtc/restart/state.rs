@@ -55,7 +55,7 @@ pub(super) struct Exchange {
     purpose: Purpose,
     reserved: usize,
     charge: CollectionCharge,
-    replacement: Option<(std::time::SystemTime, std::time::SystemTime)>,
+    pub(super) replacement: Option<(std::time::SystemTime, std::time::SystemTime)>,
 }
 
 impl Exchange {

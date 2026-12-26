@@ -19,6 +19,46 @@ use super::{
 };
 
 #[test]
+fn a_later_scheduling_decision_withdraws_an_earlier_poll_during_signing() {
+    mtc(Formats::MtcFlexible, 8, |p, account, capability| {
+        let budget = grant(p, 2, 8192, 4);
+        let original = body();
+        let root = primary(p, account, &capability, &budget, &original, OPTIONAL);
+        let path = &root.paths()[0];
+        queue(
+            p,
+            LATER,
+            "BQ",
+            FLEXIBLE,
+            &Reply::json(202, "").field("Retry-After", "0").nonce("Bg"),
+        );
+        let receipt = pending(p, account, path, None);
+        let early = receipt.schedule().approve(at(0)).unwrap();
+        let signatures = p.signatures();
+        p.pause_signing();
+        let op = p.op();
+        p.expect_collection(budget);
+        let mut work = pin!(p.client.download_mtc_path(&op, account, path, Some(&early)));
+        p.runtime.block_on(poll_fn(|cx| {
+            assert!(work.as_mut().poll(cx).is_pending());
+            if p.signatures() == signatures {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        }));
+        let later = path.pending().unwrap().unwrap().approve(at(30)).unwrap();
+        let denied = p.runtime.block_on(work).unwrap_err();
+        assert_eq!(denied.kind, FailureKind::BindingMismatch);
+        mem::take(&mut *p.log.lock().unwrap()).check_withdrawn_poll(&denied.evidence);
+        let wait = get(p, account, path, Some(&later)).unwrap_err();
+        assert!(matches!(wait.kind, FailureKind::Deferred(_)));
+        assert!(wait.evidence.attempts.is_empty());
+        assert!(root.pem() == original.as_bytes());
+    });
+}
+
+#[test]
 fn a_new_ordinary_constraint_withdraws_an_in_flight_signature_before_debit() {
     mtc(Formats::MtcFlexible, 9, |p, account, capability| {
         let links = format!("{OPTIONAL}, <{SIDE}>; rel=alternate");

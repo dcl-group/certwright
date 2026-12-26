@@ -308,41 +308,64 @@ fn interrupted_visit(status: u16, settled: bool) {
 
 #[test]
 fn loss_of_the_settlement_reply_cannot_authorize_the_next_poll() {
-    mtc(Formats::MtcFlexible, 8, |p, account, capability| {
-        let original = body();
-        let budget = grant(p, 2, 8192, 5);
-        let root = primary(p, account, &capability, &budget, &original, OPTIONAL);
-        let path = &root.paths()[0];
-        queue(
-            p,
-            LATER,
-            "BQ",
-            FLEXIBLE,
-            &Reply::json(202, "wait").field("Retry-After", "0"),
-        );
-        let recorded = Arc::new(AtomicBool::new(false));
-        p.log.lock().unwrap().on_settlement = Some(Arc::clone(&recorded));
-        let op = p.op();
-        p.expect_collection(budget);
-        let mut work = Box::pin(p.client.download_mtc_path(&op, account, path, None));
-        p.runtime.block_on(poll_fn(|cx| {
-            assert!(work.as_mut().poll(cx).is_pending());
-            if recorded.load(Relaxed) {
-                Poll::Ready(())
+    for status in [200, 202] {
+        mtc(Formats::MtcFlexible, 10, |p, account, capability| {
+            let original = body();
+            let budget = grant(p, 3, 16_384, 6);
+            let links = format!("{OPTIONAL}, <{SIDE}>; rel=alternate");
+            let root = primary(p, account, &capability, &budget, &original, &links);
+            let path = &root.paths()[0];
+            let (reply, charged) = if status == 200 {
+                (Reply::json(200, &original).media(ORDINARY), original.len())
             } else {
-                Poll::Pending
-            }
-        }));
-        drop(work);
-        let _lost = mem::take(&mut *p.log.lock().unwrap());
-        p.debits.set(p.debits.get().checked_add(1).unwrap());
-        let before = p.signatures();
-        let poll = path.pending().unwrap().unwrap().approve(at(0)).unwrap();
-        let denied = get(p, account, path, Some(&poll)).unwrap_err();
-        super::local(&denied, FailureKind::PolicyDenied, NotApplicable);
-        assert_eq!(p.signatures(), before);
-        assert!(root.pem() == original.as_bytes());
-    });
+                (Reply::json(202, "wait").field("Retry-After", "0"), 4)
+            };
+            queue(p, LATER, "BQ", FLEXIBLE, &reply);
+            let recorded = Arc::new(AtomicBool::new(false));
+            p.log.lock().unwrap().on_settlement = Some(Arc::clone(&recorded));
+            let op = p.op();
+            p.expect_collection(budget);
+            let mut work = Box::pin(p.client.download_mtc_path(&op, account, path, None));
+            p.runtime.block_on(poll_fn(|cx| {
+                assert!(work.as_mut().poll(cx).is_pending());
+                if recorded.load(Relaxed) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }));
+            drop(work);
+            let _lost = mem::take(&mut *p.log.lock().unwrap());
+            p.debits.set(p.debits.get().checked_add(1).unwrap());
+            let before = p.signatures();
+            let poll = path
+                .pending()
+                .unwrap()
+                .map(|timer| timer.approve(at(0)).unwrap());
+            assert_eq!(poll.is_some(), status == 202);
+            let denied = get(p, account, path, poll.as_ref()).unwrap_err();
+            super::local(&denied, FailureKind::PolicyDenied, NotApplicable);
+            assert_eq!(p.signatures(), before);
+            p.nonce("CA");
+            queue(
+                p,
+                SIDE,
+                "CA",
+                FLEXIBLE,
+                &Reply::json(200, &original).media(ORDINARY),
+            );
+            let next = get(p, account, &root.paths()[1], None).unwrap();
+            let row = post(&next.evidence, Purpose::Download, 200, NotApplicable);
+            assert_eq!(
+                row.body_grant,
+                budget
+                    .byte_limit()
+                    .checked_sub(original.len())
+                    .and_then(|n| n.checked_sub(charged))
+            );
+            assert!(root.pem() == original.as_bytes());
+        });
+    }
 }
 
 #[test]

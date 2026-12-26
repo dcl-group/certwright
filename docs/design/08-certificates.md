@@ -120,20 +120,27 @@ observation. For the first visit pass no approval. For a later visit call `PathR
 the caller's policy and use `PollSchedule::approve` with the chosen UTC instant. Compare the
 attempt, collection, destination and timer again before using that decision. A forward UTC
 correction cannot shorten the monotonic interval. A backward correction can delay dispatch or stop
-transport handoff. On recovery compute the remaining interval from trusted UTC once in a fresh
-client clock domain. Rebinding the same pending attempt in that client preserves its first monotonic
-floor and requires a new approval. A successful MTC rebind retires the earlier path handles on that
-order, including attempts still waiting to dispatch. This also applies when outstanding reservations
-leave no credit and the rebind returns no handles. Recheck all source and poll digests before
-committing even an empty result. A still-current certificate from a plan can be used for this check.
-Replace its path generation only, preserving all other restrictions.
+transport handoff. Approval commits a scheduling floor for this response within the current client.
+The caller may extend it. A later choice withdraws earlier approvals, including work still waiting
+to dispatch. Reject attempts to lower the committed floor. Inspect the advice before approving a
+time. An obsolete graph cannot extend a current wait.
+
+On recovery compute the remaining interval from trusted UTC once in a fresh client clock domain.
+Rebinding the same pending attempt in that client preserves its first monotonic floor and requires a
+new approval. A successful MTC rebind retires the earlier path handles on that order, including
+attempts still waiting to dispatch. This also applies when outstanding reservations leave no credit
+and the rebind returns no handles. Recheck all source and poll digests before committing even an
+empty result. A still-current certificate from a plan can be used for this check. Replace its path
+generation only, preserving all other restrictions.
 
 Stage the timing origins privately and install them with the new path generation after the final
 authority checks. A failed rebind changes neither. An overlapping rebind or 202 that updates the
-same order first invalidates the earlier proposal. Keep one origin per destination in the bounded
-order lineage. Only a new 202 replaces it. Persist the original advice and caller decision
-separately. Never serialize ticks, transfer an approval between clients or infer an immediate poll
-from missing advice. A provider hold is independent and can stop the entire scope.
+same order first invalidates the earlier proposal. Keep the committed timing origin and at most one
+observed successor per destination in the bounded order lineage. Decoding a replacement 202 does not
+retire the previous origin. Successful publication or authenticated reconciliation selects the
+response to keep. Persist the original advice and caller decision separately. Never serialize ticks,
+transfer an approval between clients or infer an immediate poll from missing advice. A provider hold
+is independent and can stop the entire scope.
 
 Charge a collection for primary and subsequent path retrievals. Bound unique paths, elapsed time,
 bytes and admitted attempts including retries. Persist visited targets and remaining budgets across

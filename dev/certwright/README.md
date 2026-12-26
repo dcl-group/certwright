@@ -410,9 +410,11 @@ only.
 4. For one selected `PathRef`, call `download_mtc_path(&op, &account, path, None)`. A 202 on an
    exclusively optional path yields `MtcPath::Pending`. Persist the attempt, byte charge and
    schedule. Get the current schedule from `path.pending()`, check provider holds and call
-   `schedule.approve(not_before)`. Choose a positive delay if usable advice is missing. When due,
-   start a new operation with `Some(&approval)`. The original collection still limits attempts,
-   bytes, paths and expiry. The library never sleeps or polls on your behalf.
+   `schedule.approve(not_before)`. Choose a positive delay if usable advice is missing. Approval
+   commits the earliest permitted time for that response within this client. You may extend it but
+   cannot move it earlier. An extension invalidates prior approvals. When due, start a new operation
+   with `Some(&approval)`. The original collection still limits attempts, bytes, paths and expiry.
+   The library never sleeps or polls on your behalf.
 5. Treat every `MtcPath::Complete` as unverified. Independently check the issuer, trust data, log
    consistency, cosigners, inclusion, time, names, usage and reserved key. Bind each result with
    `MtcVerification` to its fetch and response digest. `Primary::compare_mtc` checks your supplied
@@ -422,10 +424,10 @@ For restart, use `AccountRecord::new_mtc` or `AccountSnapshot::mtc_record` and a
 `OrderIntent::with_mtc` binding. Store the complete `PathSnapshot`, each alternate POST in
 publication order and the latest pending rows. Supply these as an `MtcSnapshot` to
 `CollectionRecord::new_mtc` or `decode_mtc`. Revalidate before `resume_paths`. Approve restored
-timers again and compare fresh verification results with `CollectionRecord::compare_mtc`. Use only
-the latest returned handles. A successful MTC rebind supersedes earlier paths on the same order in
-this client. Keep MTC renewal and revocation disabled until issuer-specific support has been
-established.
+timers again using the saved caller decision and compare fresh verification results with
+`CollectionRecord::compare_mtc`. Use only the latest returned handles. A successful MTC rebind
+supersedes earlier paths on the same order in this client. Keep MTC renewal and revocation disabled
+until issuer-specific support has been established.
 
 ### Recover an interrupted order
 

@@ -299,7 +299,15 @@ pub(crate) fn restore<'a>(
         let origin = (clock.utc(), clock.now());
         pending
             .iter()
-            .map(|poll| super::PollSchedule::restored(poll, budget, origin, origins))
+            .map(|poll| {
+                super::PollSchedule::restored(
+                    poll,
+                    budget,
+                    origin,
+                    origins,
+                    &certificate.view.guard,
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?
     };
     let mut candidates = sources.map(|source| {

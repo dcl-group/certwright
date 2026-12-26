@@ -73,6 +73,23 @@ pub(super) struct Log {
 }
 
 impl Log {
+    #[cfg(feature = "mtc")]
+    pub(super) fn check_withdrawn_poll(&self, evidence: &Evidence) {
+        let [row] = evidence.attempts.as_slice() else {
+            panic!("expected one withdrawn poll")
+        };
+        assert_eq!(row.stage, Stage::Signed);
+        assert!(!row.dispatched() && !row.handed_off() && row.tls.is_none());
+        assert_eq!(
+            self.facts,
+            [
+                Fact::Allocate(evidence.operation, AttemptOrigin::Initial, false),
+                Fact::Admit(row.id, Purpose::Download, true),
+                Fact::Close(row.id),
+            ]
+        );
+    }
+
     // One slot is occupied by a sibling response. Both the second branch and its
     // nonce child have permits, without any further dispatch (design §§4.1 and 8.3).
     pub(super) fn check_waiting_download(&self, operation: OperationId) {
