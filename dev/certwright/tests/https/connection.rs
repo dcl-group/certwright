@@ -88,6 +88,42 @@ fn the_connection_deadline_drops_the_lookup_without_a_socket() {
 }
 
 #[test]
+fn a_tls_probe_applies_the_connection_deadline_to_its_only_lookup() {
+    let peer = MockServer::start().unwrap();
+    let limits = Limits::new(Duration::from_secs(1), TIMEOUT).unwrap();
+    let route = routes(&peer.origin(), &limits);
+    let count = Arc::new(AtomicUsize::new(0));
+    let adapter = HttpsTransport::new(
+        route.clone(),
+        Waiting(Arc::clone(&count)),
+        &[peer.root_der()],
+    )
+    .unwrap();
+    let client = cancellation::client_with_limits(adapter, route, limits);
+    let op = OperationContext {
+        scope: client.scope(),
+        operation: OperationId::new([1; 16]).unwrap(),
+        correlation: &CorrelationToken::new("probe").unwrap(),
+        deadline: client.deadline_after(TIMEOUT).unwrap(),
+        cancellation: &NeverCancel,
+        attempt_limit: 2,
+        commit_timeout: Duration::from_secs(1),
+    };
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let failure = rt
+        .block_on(client.probe_tls(&op, Purpose::Directory, client.scope().directory().target()))
+        .unwrap_err();
+    assert_eq!(failure.kind, FailureKind::Deadline);
+    assert!(client.remaining(&op.deadline).is_ok());
+    assert_eq!(failure.evidence.attempts.len(), 1);
+    let row = failure.evidence.decisive_attempt().unwrap();
+    assert!(row.settled && row.handed_off() && row.tls.is_none());
+    assert_eq!(row.http_write(), HttpWrite::NotStarted);
+    assert_eq!(count.load(SeqCst), 2);
+    assert_eq!(peer.shutdown().unwrap().connections, 0);
+}
+
+#[test]
 fn dropping_a_tls_probe_releases_the_lookup_but_keeps_the_unsettled_debit() {
     let peer = MockServer::start().unwrap();
     let route = routes(&peer.origin(), &limits());

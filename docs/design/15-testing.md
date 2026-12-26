@@ -17,6 +17,13 @@ a missing local capability and force each incompatible version or group independ
 connections and HTTP bytes under the [required policy](04-transport.md#tls-key-exchange-policy).
 Keep ACME transport negotiation separate from the relying party's selection of an issued path.
 
+For the [TLS-only operation](04-transport.md#tls-only-checks), compare both ends of a single
+authorized handshake. Check a separate ARI origin, wrong-purpose refusal before DNS, the connection
+deadline, TCP fallback within the original resolution, no second handshake and zero HTTP bytes.
+Require an authenticated close on success. Exercise cancellation at setup and slot release, loss of
+a settlement reply and a real hold. A selected custom adapter must stop locally. See the
+[loopback checks](../../TESTING.md#loopback-https-and-worker-loss).
+
 | Test       | Required observation                                                                                                                                                                                           |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | BUILD      | MSRV and stable, feature matrix, no unintended provider or ambient I/O                                                                                                                                         |

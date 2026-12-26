@@ -466,12 +466,12 @@ fn trust_and_hostname_failures_never_advance_to_another_candidate() {
     assert_eq!(unused.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
-#[test]
-fn a_tcp_failure_can_advance_within_the_original_resolution() {
+fn with_refused_ipv6(
+    rt: &tokio::runtime::Runtime,
+) -> (MockServer, (tokio::net::TcpStream, TcpListener)) {
     // A merely bound TCP socket can silently drop SYNs on macOS. Reserve the port as
     // the source of an established loopback connection so new connections get a refusal.
-    let rt = Builder::new_current_thread().enable_all().build().unwrap();
-    let (peer, _reserved) = paired_loopbacks(|addr| {
+    paired_loopbacks(|addr| {
         let socket = TcpSocket::new_v6()?;
         socket.bind(addr)?;
         let sink = TcpListener::bind((Ipv6Addr::LOCALHOST, 0))?;
@@ -479,7 +479,13 @@ fn a_tcp_failure_can_advance_within_the_original_resolution() {
             tokio::time::timeout(TIMEOUT, socket.connect(sink.local_addr()?)).await?
         })?;
         Ok((source, sink))
-    });
+    })
+}
+
+#[test]
+fn a_tcp_failure_can_advance_within_the_original_resolution() {
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    let (peer, _reserved) = with_refused_ipv6(&rt);
     let ipv6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
     let pinned = Pinned::new(vec![ipv6, LOOPBACK]);
     let policy = routes(&peer.origin(), &limits());

@@ -148,12 +148,20 @@ pub(super) fn client<T: Transport>(
     connector: T,
     policy: RoutingPolicy,
 ) -> Client<T, VolatileObserver, TokioClock> {
+    client_with_limits(connector, policy, limits())
+}
+
+pub(super) fn client_with_limits<T: Transport>(
+    connector: T,
+    policy: RoutingPolicy,
+    limits: certwright::Limits,
+) -> Client<T, VolatileObserver, TokioClock> {
     let observer = VolatileObserver::new(JournalId::new([2; 16]).unwrap(), policy.scope().clone());
     Client::new(
         connector,
         observer,
         TokioClock::new(),
-        limits(),
+        limits,
         policy,
         TransportIdentity::new(
             ProductVersion::new("hyper/1.13.1").unwrap(),

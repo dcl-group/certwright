@@ -201,11 +201,12 @@ and lockfiles.
 
 The [TLS-only checks](dev/certwright/tests/https/probe.rs) run in the same HTTPS suite. Compare the
 peer's selection with the exact attempt. Require one connection, zero HTTP bytes and no retry on a
-TLS refusal. Check both policies, a separate renewal origin, an unauthorized purpose, mixed
-addresses, a foreign root, missing ALPN and a selected custom wrapper. At the
-[observer boundary](dev/certwright/tests/https/probe_journal.rs) verify the method, one debit, zero
-grant, no header transaction, a stop after debit, lost settlement and a real hold. Force a queued
-waiter to cancel delivery when the first probe releases its slot. Require an authenticated
+TLS refusal. Check the original connection budget during resolution and allow a refused TCP
+candidate to advance within that lookup. Check both policies, a separate renewal origin, an
+unauthorized purpose, mixed addresses, a foreign root, missing ALPN and a selected custom wrapper.
+At the [observer boundary](dev/certwright/tests/https/probe_journal.rs) verify the method, one
+debit, zero grant, no header transaction, a stop after debit, lost settlement and a real hold. Force
+a queued waiter to cancel delivery when the first probe releases its slot. Require an authenticated
 [TLS close](dev/mock/tests/transport.rs) before any request byte on success. Drop a
 [pending lookup](dev/certwright/tests/https/connection.rs) and confirm that the next operation
 cannot spend another credit on an unreconciled volatile journal.

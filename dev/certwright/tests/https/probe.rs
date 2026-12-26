@@ -213,6 +213,24 @@ fn check_ari_route(left: bool) {
 }
 
 #[test]
+fn a_refused_tcp_candidate_allows_one_tls_connection_on_the_same_lookup() {
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let (peer, _reserved) = crate::with_refused_ipv6(&runtime);
+    let ipv6 = std::net::Ipv6Addr::LOCALHOST.into();
+    let resolver = Pinned::new(vec![ipv6, LOOPBACK]);
+    let policy = routes(&peer.origin(), &limits()).with_tls_policy(TlsPolicy::RequireHybrid);
+    let target = policy.scope().directory().target().clone();
+    let policy = policy
+        .with_address(Purpose::Directory, &target, ipv6)
+        .unwrap();
+    let adapter = connector(&peer, &policy, false, &resolver);
+    peer.enqueue(script(&peer, b"", b"")).unwrap();
+    let result = probe(adapter, &policy, Purpose::Directory, &target, &NeverCancel);
+    check_connection(peer, &resolver, Purpose::Directory, &result);
+    assert_eq!(result.unwrap().value, HYBRID);
+}
+
+#[test]
 fn local_checks_and_every_resolved_address_still_govern_the_probe() {
     let peer = MockServer::start().unwrap();
     let route = routes(&peer.origin(), &limits());
