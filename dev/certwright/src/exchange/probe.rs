@@ -15,7 +15,8 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     ///
     /// Pass the same purpose and target used for routing. For example, use
     /// [`Purpose::RenewalInfo`] with the [advertised base](crate::DirectoryData::renewal_info).
-    /// A separate origin requires explicit approval for that purpose. This checks only
+    /// A renewal base must have no query. A separate origin requires explicit
+    /// approval for that purpose. This checks only
     /// the connection, including server authentication, TLS policy and HTTP/1.1 ALPN.
     /// It cannot establish resource availability or authorize a later request.
     ///

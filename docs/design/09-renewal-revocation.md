@@ -52,6 +52,12 @@ withdrawal on the transport path. An unsigned GET carries `Accept: application/j
 [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1) and cannot supply the next
 signed exchange with a nonce. An absent endpoint reports `Unsupported` before allocation.
 
+After releasing the slot, check the operation, the retained endpoint guard and the predecessor
+again. Its approval can expire or be withdrawn while the response is settling or a queued waiter is
+waking. Withhold the window, preserve the original evidence and leave the acknowledged charge in
+place. A [TLS-only check](04-transport.md#tls-only-checks) uses the same query-free base rule but
+requests no certificate information.
+
 Require HTTP 200 with a JSON object and an ordered RFC 3339 window with start strictly before end.
 Missing or invalid window data is a failed response. Return a valid window as
 `Ok(Observed<RenewalInfo>)` even with missing or unusable Retry-After. Expose Valid, Missing,

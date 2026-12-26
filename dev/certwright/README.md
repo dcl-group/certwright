@@ -256,7 +256,8 @@ With `https`, call `Client::probe_tls` to check a provider before saving a conne
 fresh operation context. To check the configured directory, pass `Purpose::Directory` and
 `client.scope().directory().target()`. If a directory advertises a separate renewal information
 origin, approve it for `Purpose::RenewalInfo` when constructing the route. You can check that base
-directly, without a certificate identifier.
+directly, without a certificate identifier. A renewal information target must have no query,
+including an empty one.
 
 ```rust
 use certwright::Purpose;
@@ -571,11 +572,13 @@ the chosen instant in a real scheduler. The example fixes two offsets for repeat
 
 Call `approve` after checking that the certificate still needs renewal. A client with no signer can
 use that approval and a current directory for one `renewal_info` GET. A missing endpoint yields
-`Unsupported`. Select a randomized instant between `start()` and `end()` using your own scheduler.
-Inspect the decisive receipt's retry advice separately. A usable window survives missing or invalid
-advice. Back off polling and still act on urgent renewal, subject to holds. Keep the explanation URL
-inert. At replacement persist the decision and call `withdraw` on the shared predecessor. Recheck
-that decision across workers and after restart.
+`Unsupported`. If the approval expires or is withdrawn before delivery, the operation returns the
+evidence of any settled response without publishing a renewal window. Select a randomized instant
+between `start()` and `end()` using your own scheduler. Inspect the decisive receipt's retry advice
+separately. A usable window survives missing or invalid advice. Back off polling and still act on
+urgent renewal, subject to holds. Keep the explanation URL inert. At replacement persist the
+decision and call `withdraw` on the shared predecessor. Recheck that decision across workers and
+after restart.
 
 To request a replacement, pass `OrderInput::new(names).replacing(&approved)` to `new_order`. Use the
 same account and at least one identical identifier, including its wildcard marker. Preserve the

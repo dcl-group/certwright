@@ -35,6 +35,9 @@
 
 ### Fixed
 
+- Recheck renewal approval and the endpoint revision after returning the connection slot. Keep the
+  settled GET evidence if the window can no longer be delivered. Direct TLS checks for renewal
+  information reject a query just as directory validation does.
 - A proven pre-HTTP stop no longer reports a potentially lost response hold at settlement. Keep the
   original handoff, charges, mutation certainty and all existing holds. Custom transports retain the
   conservative result after handoff.

@@ -838,6 +838,7 @@ def verify_pair(output, roots, package, cargo, locked):
             "tls::probe::cancellation_during_the_handshake_settles_without_http: test",
             "tls::probe::journal::admission_debit_and_settlement_remain_distinct_without_http: test",
             "tls::probe::journal::a_waiter_can_cancel_probe_delivery_during_slot_release: test",
+            "renewal::a_waiter_can_retire_the_predecessor_before_window_delivery: test",
             "tls::probe::journal::probes_neither_publish_a_directory_nor_bypass_an_existing_hold: test",
             "tls::probe::a_refused_tcp_candidate_allows_one_tls_connection_on_the_same_lookup: test",
             "connection::a_tls_probe_applies_the_connection_deadline_to_its_only_lookup: test",

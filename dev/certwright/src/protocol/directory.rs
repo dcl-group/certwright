@@ -220,7 +220,7 @@ impl Object for DirectoryData {
                 // RFC 9773 §§3 and 4.1 concatenate a path suffix to the exact base.
                 "renewalInfo" => {
                     let base = endpoint(&mut map, limits)?;
-                    if base.as_str().contains('?') {
+                    if base.has_query() {
                         return Err(M::Error::custom("invalid renewal base"));
                     }
                     renewal = Some(base);

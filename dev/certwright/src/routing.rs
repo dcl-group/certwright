@@ -229,7 +229,8 @@ impl RoutingPolicy {
     ///
     /// # Errors
     ///
-    /// Rejects a changed directory, excess length, forbidden origin or disallowed literal.
+    /// Rejects a changed directory, excess length, forbidden origin, disallowed literal or
+    /// a renewal information URL with a query, including an empty one.
     /// Reserved localhost names require explicit loopback pins before admission.
     pub fn authorize(
         &self,
@@ -300,6 +301,11 @@ impl RoutingPolicy {
         };
         if target.as_str().len() > limit {
             return Err(RouteError::TooLong);
+        }
+        // RFC 9773 §§3 and 4.1. The certificate ID is a path component.
+        // Apply the same rule to a caller-supplied base on a TLS-only check.
+        if purpose == Purpose::RenewalInfo && target.has_query() {
+            return Err(RouteError::InvalidUrl);
         }
         let pins = self.pins(purpose, target)?;
         if (target.is_localhost() && pins.is_none())

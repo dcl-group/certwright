@@ -80,6 +80,7 @@ fn check_connection(
     let event = peer.wait_done(1, TIMEOUT).unwrap();
     compare(&event, row);
     if result.is_ok() {
+        assert!(event.sni_present);
         assert_eq!(event.close_notify_before_request, Some(true));
     }
     let expected = if event.tls.is_some() {
@@ -182,6 +183,23 @@ fn check_ari_route(left: bool) {
         .unwrap();
     let resolver = Pinned::new(vec![LOOPBACK]);
     ari.enqueue(script(&ari, b"", b"")).unwrap();
+    for suffix in ["?", "?x=1"] {
+        let query = Target::parse(&format!("{}{suffix}", target.as_str()), &limits()).unwrap();
+        let denied = probe(
+            connector(&ari, &policy, true, &resolver),
+            &policy,
+            Purpose::RenewalInfo,
+            &query,
+            &NeverCancel,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (denied.kind, denied.stage),
+            (FailureKind::PolicyDenied, Stage::Local)
+        );
+        assert!(denied.evidence.attempts.is_empty());
+        assert_eq!(resolver.calls.load(SeqCst), 0);
+    }
     let run = |custom, purpose| {
         let https = connector(&ari, &policy, true, &resolver);
         let selected = if custom {

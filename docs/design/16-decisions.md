@@ -878,3 +878,9 @@ Existing callers do not start probes automatically. Before enabling the operatio
 observer to authorize and persist the new method, count the dispatch and settle with no HTTP headers
 and zero body credit. Older journals may deny the new method. No saved ACME resource format changes.
 Leave uncertain historical records under their existing recovery rules.
+
+The route check enforces the same query-free ARI target rule for direct callers as for directory
+input. Other purposes keep their exact query spelling. Renewal window delivery also depends on the
+predecessor and the retained endpoint revision after slot release. A queued task can retire the
+predecessor while waking. Preserve validation and settlement evidence in that case, since returning
+a stale window could cause the caller to schedule work for a retired certificate.

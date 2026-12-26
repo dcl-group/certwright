@@ -267,9 +267,10 @@ reliable status if the adapter omitted or contradicted its report.
 configured directory or a target allowed by the caller's routing policy for the supplied resource
 class. For example, check the
 [advertised ARI base](https://www.rfc-editor.org/rfc/rfc9773#section-3) as `Purpose::RenewalInfo`
-without appending a certificate identifier. An advertised URL alone grants no permission. Reject
-unsupported `KeyChange` and `NewAuthz` purposes. Only the bundled connector and its selection
-through `EitherTransport` support this check.
+without appending a certificate identifier. Reject any query for this purpose, including a trailing
+empty query, before allocation. An advertised URL alone grants no permission. Reject unsupported
+`KeyChange` and `NewAuthz` purposes. Only the bundled connector and its selection through
+`EitherTransport` support this check.
 
 Use the operation's full scope, one initial allocation, a single-use permit, the shared slot, the
 ordinary hold checks and one dispatch debit. Record `Method::TlsProbe` with the routing purpose.

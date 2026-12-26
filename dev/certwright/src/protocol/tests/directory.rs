@@ -139,6 +139,7 @@ fn invalid_or_duplicate_endpoint_and_metadata_members_fail_closed() {
     for extra_field in [
         r#""new\u004frder":"https://ca.example/x""#,
         r#""renewalInfo":"https://ca.example/ari?""#,
+        r#""renewalInfo":"https://ca.example/ari?x=1""#,
         r#""renewalInfo":"https://ca.example/ari#fragment""#,
         r#""meta":null"#,
         r#""meta":[]"#,

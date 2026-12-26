@@ -1,7 +1,13 @@
 //! RFC 9773 §§3–5. Verify the observed GET and protected POST separately on both TLS versions.
 
 use std::{
-    sync::atomic::Ordering,
+    future::poll_fn,
+    pin::pin,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -76,6 +82,102 @@ fn approved(p: &Peer) -> EligiblePredecessor {
     previous(p, &issuer(p, ACCOUNT), &["leaf.test"])
         .approve()
         .unwrap()
+}
+
+// A waiting task can finish the original certificate's lifecycle as the sole
+// connection slot is returned, after the GET and its settlement have completed.
+enum Retire {
+    Withdraw(Predecessor),
+    Expire(Arc<AtomicU64>),
+}
+
+impl Wake for Retire {
+    fn wake(self: Arc<Self>) {
+        match self.as_ref() {
+            Self::Withdraw(prior) => prior.withdraw(),
+            Self::Expire(utc) => utc.store(END, Ordering::SeqCst),
+        }
+    }
+}
+
+#[test]
+fn a_waiter_can_retire_the_predecessor_before_window_delivery() {
+    use certwright_mock::Barrier;
+
+    for expire in [true, false] {
+        reader(2, |p, client| {
+            let origin = p.server.origin();
+            let body = format!(
+                r#"{{"newNonce":"{origin}/nonce","newAccount":"{origin}/account","newOrder":"{origin}/order","renewalInfo":"{origin}{BASE}"}}"#
+            );
+            p.queue(p.step("GET", DIRECTORY, &Reply::json(200, &body)));
+            let op = || {
+                let mut op = p.op();
+                op.deadline = client.deadline_after(WAIT).unwrap();
+                op
+            };
+            let directory = client.scope().directory();
+            let snapshot = p
+                .runtime
+                .block_on(client.directory(&op(), directory))
+                .unwrap()
+                .value;
+            let approved = approved(p);
+            let retirement = if expire {
+                Retire::Expire(Arc::clone(&p.utc))
+            } else {
+                Retire::Withdraw(approved.certificate().clone())
+            };
+            let at = Barrier::BeforeHandshake;
+            let id = p
+                .server
+                .enqueue(
+                    p.step("GET", PATH, &Reply::json(200, WINDOW))
+                        .expect_header("accept", b"application/json")
+                        .unwrap()
+                        .pause_at(at)
+                        .unwrap(),
+                )
+                .unwrap();
+            let result = p.runtime.block_on(async {
+                let active = op();
+                let waiting = op();
+                let mut call = Box::pin(client.renewal_info(&active, &snapshot, &approved));
+                poll_fn(|cx| {
+                    assert!(call.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                p.server.wait_paused(id, at, WAIT).unwrap();
+                let waker = Waker::from(Arc::new(retirement));
+                let mut waiter = pin!(client.directory(&waiting, directory));
+                assert!(
+                    waiter
+                        .as_mut()
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending()
+                );
+                assert!(!approved.certificate().is_withdrawn());
+                assert!(p.utc.load(Ordering::SeqCst) < END);
+                p.server.release(id, at).unwrap();
+                call.await
+            });
+            assert!(approved.certificate().is_withdrawn() || p.utc.load(Ordering::SeqCst) == END);
+            let failed = result.unwrap_err();
+            assert_eq!(
+                failed.kind,
+                if expire {
+                    FailureKind::Deadline
+                } else {
+                    FailureKind::PolicyDenied
+                }
+            );
+            let row = failed.evidence.decisive_attempt().unwrap();
+            assert_eq!((row.stage, row.status), (Stage::Validated, Some(200)));
+            assert!(row.settled && row.headers_recorded && row.tls.is_some());
+            assert_eq!(row.body_bytes, Some(WINDOW.len()));
+        });
+    }
 }
 
 fn get(p: &Peer, path: &str, reply: &Reply<'_>) {

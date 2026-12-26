@@ -212,7 +212,9 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     ///
     /// Returns [`FailureKind::Unsupported`] if the directory has no renewal endpoint. Rejects
     /// stale or expired approval, scope and routing mismatches, failed exchanges and invalid
-    /// windows. Missing or unusable polling advice alone does not invalidate a window.
+    /// windows. Approval and the current endpoint revision must still be live when
+    /// delivering a settled response. Missing or unusable polling advice alone does
+    /// not invalidate a window.
     pub async fn renewal_info(
         &self,
         op: &OperationContext<'_>,
@@ -246,6 +248,9 @@ fn renewal_target(
     id: &AriIdentifier,
     limits: &Limits,
 ) -> Result<Target, FailureKind> {
+    if base.has_query() {
+        return Err(FailureKind::InvalidInput);
+    }
     let length = base
         .as_str()
         .len()
@@ -279,6 +284,14 @@ mod tests {
             .unwrap();
         let base = Target::parse("https://ari.example/info/%41/", &limits).unwrap();
         let id = AriIdentifier::from_canonical("AQID.AIA").unwrap();
+        for suffix in ["?", "?x=1"] {
+            let queried =
+                Target::parse(&format!("https://ari.example/info{suffix}"), &limits).unwrap();
+            assert_eq!(
+                renewal_target(&queried, &id, &limits).unwrap_err(),
+                FailureKind::InvalidInput
+            );
+        }
         assert!(
             renewal_target(&base, &id, &limits)
                 .unwrap()
