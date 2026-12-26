@@ -20,6 +20,7 @@
   Applications still verify signatures, inclusion, consistency, trust, names, time and keys.
 - Run the offline `mtc` example to follow a caller-signed ML-DSA-44 order and a delayed path under
   one collection grant.
+- Replay a separately verified pair of MTC paths with the repository-only test driver.
 
 ### Changed
 
@@ -36,6 +37,8 @@
   Preserve the selected profile and require a fresh decision before any further work.
 - Keep an interrupted alternate closed in the volatile observer after cancellation or deadline
   expiry following handoff. Preserve its charge and the accepted primary.
+- Retire older MTC paths and queued polls after a successful recovery, even when outstanding
+  reservations leave no credit for a new path.
 
 ## 0.1.0 - 2026-12-24
 

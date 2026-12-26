@@ -38,9 +38,10 @@ a supplied transport.
 
 ## Before support claims or publication
 
-For an MTC support claim require an independent two-path MTC run with the pinned dialect, named
-verifier, log, trust data and proof failures. Test ARI and revocation targets separately. Until then
-keep both representations unqualified. This does not block conventional releases.
+The [two-path MTC experiment](../verification/phase-9.md) covers synthetic issuances under fixed
+trust data. For a provider support claim require a separate run with the provider's pinned dialect,
+named verifier, log, trust data and proof failures. Qualify ARI and revocation targets separately.
+These checks do not block conventional releases.
 
 Verify that the [selected repository](16-decisions.md#162-version-and-release-discipline) is
 publicly reachable and that both package archives point to it. Check package name availability,
