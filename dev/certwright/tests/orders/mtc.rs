@@ -279,6 +279,11 @@ fn one_optional_timer_spends_exact_bytes_and_no_additional_path_slot() {
         assert_eq!(delay.delay(), Duration::from_secs(30));
         assert!(jumped.evidence.attempts.is_empty());
         p.ticks.store(100, Relaxed);
+        // Approving the same instant after dispatch must preserve the original permit.
+        let same = timer.clone();
+        p.after_dispatch(Purpose::Download, move || {
+            assert_eq!(same.approve(at(100)).unwrap().not_before(), at(100));
+        });
         p.nonce("Bg");
         queue(
             p,

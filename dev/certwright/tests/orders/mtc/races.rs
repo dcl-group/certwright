@@ -124,6 +124,14 @@ fn extend_after_dispatch(method: Method, resolving: bool) {
         p.expect_no_request();
         let before = p.signatures();
         let failure = get(p, account, path, Some(&early)).unwrap_err();
+        assert_eq!(
+            failure.kind,
+            if resolving {
+                FailureKind::PolicyDenied
+            } else {
+                FailureKind::BindingMismatch
+            }
+        );
         let attempt = failure.evidence.decisive_attempt().unwrap();
         assert_eq!((attempt.purpose, attempt.method), (purpose, method));
         assert!(attempt.dispatched() && attempt.settled);

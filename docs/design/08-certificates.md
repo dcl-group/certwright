@@ -121,9 +121,11 @@ the caller's policy and use `PollSchedule::approve` with the chosen UTC instant.
 attempt, collection, destination and timer again before using that decision. A forward UTC
 correction cannot shorten the monotonic interval. A backward correction can delay dispatch or stop
 transport handoff. Approval commits a scheduling floor for this response within the current client.
-The caller may extend it. A later choice withdraws earlier approvals, including work still waiting
-to dispatch. Reject attempts to lower the committed floor. Inspect the advice before approving a
-time. An obsolete graph cannot extend a current wait.
+The caller may extend it. Approving the same instant preserves outstanding permits. A later choice
+withdraws earlier approvals. Check the decision again after dispatch and during resolution,
+including any requests for a nonce. Withdrawal cannot undo a write or refund an admitted attempt.
+Reject attempts to lower the committed floor. Inspect the advice before approving a time. An
+obsolete graph cannot extend a current wait.
 
 On recovery compute the remaining interval from trusted UTC once in a fresh client clock domain.
 Rebinding the same pending attempt in that client preserves its first monotonic floor and requires a
