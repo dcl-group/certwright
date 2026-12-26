@@ -602,6 +602,23 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
     /// admission and byte accounting, including for nonce requests and retries.
     /// No automatic polling occurs. A complete candidate is unverified.
     ///
+    /// ```
+    /// use certwright::{
+    ///     Account, Client, Clock, Crypto, MtcPath, Observer, OperationContext, Outcome,
+    ///     PathRef, PollApproval, Registry, Signer, Transport,
+    /// };
+    ///
+    /// fn visit(
+    ///     client: &Client<impl Transport, impl Observer, impl Clock, impl Crypto>,
+    ///     op: &OperationContext<'_>,
+    ///     account: &Account<'_, impl Signer, impl Registry>,
+    ///     path: &PathRef,
+    ///     approval: Option<&PollApproval>,
+    /// ) -> impl Future<Output = Outcome<MtcPath>> + Send {
+    ///     client.download_mtc_path(op, account, path, approval)
+    /// }
+    /// ```
+    ///
     /// # Cancellation
     ///
     /// Keep every debit. Reconcile the original dispatch, any observed advice and

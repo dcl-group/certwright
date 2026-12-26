@@ -30,6 +30,14 @@ fn close(req: CloseRequest<'_>) -> UnsentProof { req.closed() }
 fn start<T: Transport>(t: &T, req: Dispatched<'_>) { let _future = t.start(req); }
 fn consume_safely(req: Dispatched<'_>) -> AdapterResult<Received<()>> { req.refuse_local(503, []) }
 fn redacted(s: DirectorySnapshot) -> String { format!("{s:?}") }
+fn transport_policy(route: RoutingPolicy, request: &Dispatched<'_>, observed: NegotiatedTls,
+                    attempt: &AttemptSummary, head: &Receipt) -> AdapterResult<()> {
+    let strict = route.with_tls_policy(TlsPolicy::RequireHybrid);
+    let _: TlsPolicy = strict.tls_policy();
+    let _: (TlsVersion, u16) = (observed.version(), observed.group().iana_id());
+    let _: Option<NegotiatedTls> = attempt.tls.or_else(|| head.tls());
+    request.record_tls(observed)
+}
 
 // Check each borrowed future and its owned outcome without starting a runtime.
 fn send<R: Send + 'static>(_: impl Future<Output = R> + Send) {}
