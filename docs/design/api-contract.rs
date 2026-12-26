@@ -80,6 +80,8 @@ opaque!(
     CertificateRef,
     PathRef,
     Formats,
+    MtcPath,
+    PollApproval,
     CollectionBudget,
     Primary,
     Alternate,
@@ -1133,6 +1135,14 @@ pub trait Operations {
         formats: &Formats,
         budget: &CollectionBudget,
     ) -> impl Future<Output = Outcome<Alternate>> + Send;
+    /// With the mtc feature, one visit under the original grant and format policy.
+    fn download_mtc_path(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, impl Signer, impl Registry>,
+        path: &PathRef,
+        poll: Option<&PollApproval>,
+    ) -> impl Future<Output = Outcome<MtcPath>> + Send;
     /// One unsigned check. The application schedules future checks and renewal.
     fn renewal_info(
         &self,

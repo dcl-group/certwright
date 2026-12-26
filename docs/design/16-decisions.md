@@ -775,3 +775,27 @@ custom implementations must enforce and report it to opt in. Keep one small obse
 dispatch. A shared last-connection value would confuse concurrent operations, nonce requests and
 retries. Store only version and group, independent of rustls types and protocol payloads. Recovery
 of an old certificate body establishes no connection facts.
+
+## 16.31 Explicit MTC selection and portable records
+
+An advertised profile cannot prove that the issuer implements a particular draft, and a leaf
+algorithm does not determine the representation. Require three independent choices for new work.
+Compile the decoder, enable a reviewed scope capability and select it for one order. Requiring only
+a feature flag would change behavior for unrelated users of the same dependency graph. The
+capability is part of the order intent so a restart or a different worker cannot silently change the
+accepted formats. Keep the existing classic v1 encoding. MTC projections use a distinct dialect with
+[two additional order fields](10-recovery.md#101-durable-records). A deployment must retain the
+decoder and authenticated intent until that work has ended.
+
+An optional path may use a different end-entity representation. A shared URL still has to meet every
+ordinary leaf constraint. Keep one schedule per destination. A current list of pending targets alone
+loses superseded observations and the order in which stricter constraints arrived. Require an
+[independent transition journal](10-recovery.md#rebuilding-an-mtc-graph) alongside the portable
+snapshot. This adds a bounded row per alternate POST and a current timer table to the caller's
+store. A missing journal prevents continued use of the grant.
+
+Compare the consumer's independently verified entry and contents across representations. Whole leaf
+equality would exclude different proof forms, and advertised identifiers have no authority to
+establish trust. The library stays independent of log distribution and cosigner policies. Changing
+the draft pair requires a reviewed decoder and migration. Preserve the old decoder until all
+affected work has completed or been explicitly retired.

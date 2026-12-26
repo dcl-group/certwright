@@ -375,6 +375,42 @@ visit cannot replenish credits. Nonce requests spend HTTP credit. An interrupted
 entire byte allowance. Only a successful operation result carries outgoing path references. Keep the
 original PEM and the response's actual media type in protected storage.
 
+### Retrieve Merkle Tree Certificates
+
+Enable `mtc` alongside your chosen transport and provider. Use the
+[offline example](examples/mtc/main.rs) to follow an ES256 account, a caller-signed ML-DSA-44
+request and two representations of an issuance. It uses synthetic inputs and demonstrates retrieval
+only.
+
+1. Review the issuer's exact profile, leaf key algorithm and support for MTC draft 09 and Trust
+   Anchor IDs draft 08. Create `MtcCapability::new` with that scope, profile, algorithm, format
+   policy and limits. Use `Formats::MtcFlexible` to offer extended PEM first and allow ordinary PEM,
+   or `Formats::MtcStrict` to require extended PEM. The choice holds for every path.
+2. Enable creation with `client.with_mtc(capability.clone())`. Select the advertised profile on the
+   current directory and call `OrderInput::new(names).with_mtc(profile, &capability)`. Submit the
+   matching signed CSR when ready. An algorithm or profile alone never opts in. Call
+   `client.without_mtc()` to stop new MTC orders while retaining the decoder for existing work.
+3. Use `download` with the original formats and collection grant. Keep the primary available
+   independently of later visits. Inspect `properties()` on each candidate. `None` means ordinary
+   PEM. An encoded empty list is present. Preserve the exact response bytes with their fetch ID.
+4. For one selected `PathRef`, call `download_mtc_path(&op, &account, path, None)`. A 202 on an
+   exclusively optional path yields `MtcPath::Pending`. Persist the attempt, byte charge and
+   schedule. Get the current schedule from `path.pending()`, check provider holds and call
+   `schedule.approve(not_before)`. Choose a positive delay if usable advice is missing. When due,
+   start a new operation with `Some(&approval)`. The original collection still limits attempts,
+   bytes, paths and expiry. The library never sleeps or polls on your behalf.
+5. Treat every `MtcPath::Complete` as unverified. Independently check the issuer, trust data, log
+   consistency, cosigners, inclusion, time, names, usage and reserved key. Bind each result with
+   `MtcVerification` to its fetch and response digest. `Primary::compare_mtc` checks your supplied
+   issuance identities. It cannot verify the proofs or authenticate your evidence.
+
+For restart, use `AccountRecord::new_mtc` or `AccountSnapshot::mtc_record` and an authenticated
+`OrderIntent::with_mtc` binding. Store the complete `PathSnapshot`, each alternate POST in
+publication order and the latest pending rows. Supply these as an `MtcSnapshot` to
+`CollectionRecord::new_mtc` or `decode_mtc`. Revalidate before `resume_paths`. Approve restored
+timers again and compare fresh verification results with `CollectionRecord::compare_mtc`. Keep MTC
+renewal and revocation disabled until issuer-specific support has been established.
+
 ### Recover an interrupted order
 
 Always preserve the operation evidence, including on failure. After a failed `new_order` use
@@ -510,7 +546,8 @@ acceptance are outside this scope.
 ## Build status
 
 Rust 2024, MSRV 1.99.0. The `https` feature includes `aws-lc-rs`. Both require native build tools.
-Tracing and Merkle Tree Certificate parsing are planned separately. No public CA has been qualified.
+The `mtc` feature adds no dependencies. Tracing is planned separately. No public CA has been
+qualified for the MTC dialect.
 
 Review API and recovery format changes before adopting a new minor version. The default client
 requires no bundled runtime or TLS stack. See `docs/design/README.md` at the repository root for

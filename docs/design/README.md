@@ -17,8 +17,11 @@ replacement and revocation. Separate tests exercise
 visits under a shared grant. The [restart example](../../dev/certwright/examples/restart/main.rs)
 keeps primary and alternate representations across worker exits. The
 [replacement recovery tests](../../dev/certwright/tests/replacement_recovery.rs) check which actions
-a new worker may take after an interrupted order. MTC remains a design contract. Names and
-signatures may change before API stabilization. Consult the
+a new worker may take after an interrupted order. The
+[MTC example](../../dev/certwright/examples/mtc/main.rs) retrieves ordinary and extended
+representations with separate caller verification. The
+[TLS policy](04-transport.md#tls-key-exchange-policy) applies to all HTTPS requests independently of
+certificate format. Names and signatures may change before API stabilization. Consult the
 [verification records](../verification/README.md) for tested scope.
 
 ## 1. Scope and ownership

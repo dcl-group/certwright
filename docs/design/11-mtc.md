@@ -24,6 +24,13 @@ account-authorized revocation using approved original DER remain independent. An
 requires a new capability, reviewed wire diff, fresh vectors and explicit migration. Never decode
 persisted data using a newer dialect by default.
 
+Enable the `mtc` feature and build an [MtcCapability](../../dev/certwright/src/order/mtc.rs). Both
+`Client::with_mtc` and `OrderInput::with_mtc` are required for new orders. Check the advertisement
+in the current directory and require the exact profile echo. Bind the caller-signed CSR to the
+selected algorithm. `Client::without_mtc` leaves existing requests under their original policy.
+Preserve [that binding](10-recovery.md#rebuilding-an-mtc-graph) across workers. The
+[ACME transport policy](04-transport.md#tls-key-exchange-policy) is independent of MTC.
+
 ## 11.2 Download sequence
 
 [MTC-09 §9.1](https://datatracker.ietf.org/doc/html/draft-ietf-plants-merkle-tree-certs-09#section-9.1)
@@ -49,6 +56,13 @@ leaf DER and ordinary success status. Do not convert a 202 there to Pending.
    due, obtain a new permit and fresh nonce for a new POST-as-GET under the original collection
    expiry. A complete 200 response is another unverified candidate. An optional path need not be
    landmark-relative. Require evidence before classification. Keep ordinary links separate.
+
+Use `Formats::MtcStrict` for the extended type only and `Formats::MtcFlexible` for the ordered pair
+above. Call `Client::download` for the primary and `Client::download_mtc_path` for one selected
+destination. Use no approval on the first fetch. For `MtcPath::Pending` recheck `PathRef::pending`
+and [approve the current schedule](../../dev/certwright/src/certificate/poll.rs). Only a new
+operation with a matching approval can revisit the target. For `MtcPath::Complete` retain the
+original bytes and actual response metadata alongside the primary.
 
 ## 11.3 Property decoding
 
@@ -82,6 +96,12 @@ unknowns. Keep unknown data opaque. Type 2 has no legacy semantics here. A decod
 Expose typed and original serialized properties together with the exact path. Reject conflicting
 metadata. These are selection hints. Never import them as trust.
 
+The [decoder](../../dev/certwright/src/certificate/properties.rs) reads at most 65,537 bytes
+including the two-byte length. Enforce at most 256 entries and 256 group patterns under the
+[local ceilings](04-transport.md#43-bounds). Preserve the exact list once and iterate over borrowed
+entries. Use `TrustAnchorPattern::contains` on a complete group identifier. Every component must fit
+its range and both sequences must end together.
+
 ## 11.4 Consumer verification
 
 The client reports syntax and provenance. The consumer supplies independent authenticated trust
@@ -91,6 +111,14 @@ checks alongside
 A standalone case needs an accepted cosigner policy. A landmark-relative case needs an authenticated
 current subtree and matching inclusion proof. A failed matching subtree cannot be repaired by
 ignoring it.
+
+After external verification bind an
+[MtcVerification](../../dev/certwright/src/certificate/identity.rs) to the observed fetch, SHA-256
+of the entire response representation, proof class and `MtcIdentity`. The latter includes SHA-256 of
+the exact DER TBSCertificate and the verified public key fingerprint in addition to the
+authenticated entry coordinates. Compare the standalone primary and an additional path using
+`Primary::compare_mtc` or, after recovery, `CollectionRecord::compare_mtc`. Matching reports cannot
+authenticate their source.
 
 A current subtree must also be consistent with authenticated checkpoints satisfying cosigner policy.
 Require evidence locally or from a trusted updater under

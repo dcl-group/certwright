@@ -224,6 +224,13 @@ authenticated predecessor, digest, names and expiry outside the document. Bind t
 with `OrderIntent::with_replacement` before decoding either order form. Expiry and withdrawal stop
 new checks and replacement attempts. They do not erase the expected echo.
 
+For `mtc-09+tai-08` require `requested_profile`, `mtc_algorithm: text` and `mtc_formats: text[]` on
+both order forms. Omit `replaces`. Compare the algorithm (`P-256`, `P-384`, `ML-DSA-44`, `ML-DSA-65`
+or `ML-DSA-87`) and the [ordered media types](11-mtc.md#112-download-sequence) with the caller's
+original `MtcCapability` on `OrderIntent::with_mtc`. The two MTC fields are forbidden on classic
+records. Validate the dialect against the trusted parent or explicit account decoder at every level,
+including provisional orders, cursors, paths and collections.
+
 | Kind                | Parent        | Fields in addition to the common fields                                                                                                                                                                                                                                                 |
 | ------------------- | ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `account`           | Root          | `url: url`, `fingerprint_version: u8` equal to 1, `fingerprint: hash`, `orders?: url`, `status: text`                                                                                                                                                                                   |
@@ -303,10 +310,10 @@ serializer-specific opaque blob is required.
 ### Current issuance projections
 
 The [issuance codec](../../dev/certwright/src/resume/issuance.rs) implements the two order forms,
-authorization, challenge, certificate, list cursor, ordinary path and collection. Replacement orders
-preserve their original comparison identifier. Scheduling remains with the application. Pending
-polls and MTC properties describe later work. Use the same checked limits and purpose-specific
-routing on save and restore. Unsupported data stops the restore. Keep the protected original intact.
+authorization, challenge, certificate, list cursor, path and collection. Replacement orders preserve
+their original comparison identifier. Scheduling remains with the application. Use the same checked
+limits and purpose-specific routing on save and restore. Unsupported data stops the restore. Keep
+the protected original intact.
 
 - Use `ProvisionalOrderRecord::new` only with the original creation attempt and validated Location.
   Authenticate the creation, intent and current lack of quarantine separately. A complete order
@@ -341,7 +348,8 @@ routing on save and restore. Unsupported data stops the restore. Keep the protec
   the exact PEM bytes at their own pinned revision. The codec compares the receipt, artifact, ledger
   and original body and reparses the ordered chain. A `RecoveredPrimary` is evidence for an
   independent trust check. The caller validates any linked acceptance record. Only
-  `Formats::PemChain` is portable here. The local Pebble exception is excluded.
+  `Formats::PemChain` is portable for classic collections. Use the dedicated MTC snapshot for
+  extended or flexible collections. The local Pebble exception is excluded.
 
 The [packaged consumer](../../dev/scripts/provider_consumer/checkpoints.rs) demonstrates these joins
 in memory. Storage authentication, power-loss behavior and agreement among workers remain caller
@@ -379,6 +387,37 @@ decoded order has no live observation. A concurrent change to the directory endp
 reconstruction invalidates the selection. Check the endpoint revision again before returning the
 graph. A volatile observer cannot restore credits. Only the durable observer can serialize a later
 visit against all prior attempts.
+
+### Rebuilding an MTC graph
+
+Use the [dedicated codec](../../dev/certwright/src/resume/issuance/collection/pending.rs). Choose
+`AccountRecord::new_mtc` or `AccountSnapshot::mtc_record` and decode with
+`AccountRecord::decode_mtc`. A shared signing account can have separate protected projections. Keep
+the original order capability independently of the client's current creation setting.
+
+Supply `CollectionRecord::new_mtc` or `decode_mtc` with an authenticated `MtcSnapshot`. Its `paths`
+has the same source, receipt, dispatch and ledger joins as an ordinary graph. Provide `visits` in
+protected publication order, one `MtcVisit` per alternate POST, including retries. Exclude primary
+requests and auxiliary nonce exchanges from this list only. They still spend their grants. Record
+the count of published sources immediately before each transition. Put open dispatches last. The
+visit outcome determines the target update.
+
+- `Pending` retains the observation time, original advice if usable and exact settled byte count of
+  an exclusively optional 202. Discard its body. A new 202 supersedes the old timer.
+- `Completed` links the committed representation and removes the timer.
+- `Failed` retires the timer on settled terminal failure, including a new ordinary 202.
+- `Unchanged` leaves the target untouched for uncertain work, holds and retries.
+
+Compare the independently stored active `pending` rows to the reconstructed transitions and the
+portable array in the same order. Check that each path was available when used. Retain the original
+delay if another source later adds an ordinary constraint. Preserve the publication order, admission
+history, prior scheduling decisions, holds and fencing outside the codec. Rows omitted from all
+authenticated inputs cannot be detected by the decoder.
+
+After revalidation use `resume_paths`. Establish a new clock origin and require fresh
+[poll approval](08-certificates.md#82-link-traversal). Never persist a monotonic tick, an active
+permit or a poll approval. A reconstructed head has no negotiated TLS report. Keep any historical
+connection evidence with the original protected attempt.
 
 ### Completed downloads
 

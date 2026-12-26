@@ -12,6 +12,11 @@ observable requests and actual connection failures, and a separate CA for intero
 reuse the client parser in the mock. Compare client permits and committed attempts to server-side
 request and effect counters. Keep the CA alive while restarting the worker.
 
+Check the negotiated TLS version and group on both sides. Inspect the client's offered groups, test
+a missing local capability and force each incompatible version or group independently. Measure
+connections and HTTP bytes under the [required policy](04-transport.md#tls-key-exchange-policy).
+Keep ACME transport negotiation separate from the relying party's selection of an issued path.
+
 | Test       | Required observation                                                                                                                                                                                           |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | BUILD      | MSRV and stable, feature matrix, no unintended provider or ambient I/O                                                                                                                                         |

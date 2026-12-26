@@ -27,7 +27,9 @@ and problem documents and provides the shared JSON boundary. Keep each resource'
 beside its typed operations, as in the [account codec](../../dev/certwright/src/account/wire.rs).
 [Order plans](../../dev/certwright/src/order/plan.rs) bind signed actions before admission.
 `validation` owns authorization freshness and DNS-01. `listing` tracks search history. `certificate`
-decodes one ordinary primary. The [observer ledger](../../dev/certwright/src/exchange/volatile.rs)
+decodes ordinary chains and optional extended representations. Its shared graph tracks sources, leaf
+constraints, active visits and pending polls. The `tls` module holds transport policy and
+per-dispatch evidence. The [observer ledger](../../dev/certwright/src/exchange/volatile.rs)
 serializes their local updates. The [record codec](../../dev/certwright/src/resume.rs) shares
 structural checks and UTC arithmetic. `routing` handles URI syntax and peer authorization. A checked
 clock domain is shared only within the owning client. The private modules can evolve without

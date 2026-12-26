@@ -17,7 +17,7 @@ expose lookup, explicit registration, refresh and contact changes through the pr
 reads and submission of a caller-signed CSR. The same client exposes
 [DNS-01](../../dev/certwright/src/validation/operations.rs),
 [read-only listing](../../dev/certwright/src/listing/operations.rs) and
-[ordinary primary download](../../dev/certwright/src/certificate.rs),
+[certificate downloads](../../dev/certwright/src/certificate.rs) including opt-in [MTC](11-mtc.md),
 [renewal information](../../dev/certwright/src/renewal.rs) and
 [issuing-account revocation](../../dev/certwright/src/account/revocation/operations.rs). Local
 operations include `resume_account`, `dns01` and the
@@ -90,7 +90,9 @@ change requires explicit restore.
 Use `OrderInput` to select DNS names, an optional advertised profile and an optional
 [eligible predecessor](09-renewal-revocation.md#92-replacing-a-predecessor) for `new_order`.
 `download` yields an unverified primary. An explicit `download_alternate` reads one selected
-[ordinary edge](08-certificates.md#82-link-traversal). Neither operation follows further links.
+[ordinary edge](08-certificates.md#82-link-traversal). With `mtc` use `download_mtc_path` for one
+additional path under the original policy, including a separately scheduled poll. No operation
+follows further links implicitly.
 
 Every network operation returns an owned [observed result or failure](03-semantics.md). The local
 `resume_paths` method takes no operation context. It rebuilds unfinished edges without admission,
@@ -121,8 +123,9 @@ signing.
 | `read_challenge`               | Account, scoped challenge reference                                                          | Status and problem                                                                    | Read                                  |
 | `finalize_csr`                 | Account, ready order, immutable signed DER                                                   | Updated snapshot                                                                      | Request issuance                      |
 | `download`                     | Account, valid-order certificate reference, formats, collection budget                       | Primary candidate and links                                                           | Read                                  |
-| `resume_paths`                 | Fresh account and certificate observations, revalidated ordinary collection                  | Unfinished ordinary path references under the original grant                          | Local                                 |
+| `resume_paths`                 | Fresh account and certificate observations, revalidated collection                           | Unfinished path references under the original grant                                   | Local                                 |
 | `download_alternate`           | Account, approved path, formats, same collection budget                                      | Unverified ordinary alternate                                                         | Read                                  |
+| `download_mtc_path`            | Account, MTC path and optional approval for its current timer                                | Pending schedule or unverified alternate                                              | Read                                  |
 | `AriIdentifier::from_leaf_der` | Leaf DER                                                                                     | Identifier or explicit absence                                                        | Local                                 |
 | `renewal_info`                 | Directory, eligible predecessor with ID, expiry and replacement state                        | Window and advice or unavailable                                                      | HTTPS GET without ACME authentication |
 | `revoke`                       | Revocation-only issuing account, issuance record, original DER, optional reason              | Terminal outcome                                                                      | Revoke                                |
@@ -146,8 +149,8 @@ A decoded resume record has no authority until [restoration](10-recovery.md) suc
 candidates never grant mutation rights. Listing and candidate inspection share the search's
 `ListingBudget`. Its page, candidate and HTTP limits survive each call and
 [restart](10-recovery.md#restoring-budgets). A primary download uses a shared `CollectionBudget`
-with collection ID, issuance ID, limits and expiry. Each ordinary alternate shares that grant. The
-observer checks the provider, generation and directory through `Plan::scope()` and binds each
+with collection ID, issuance ID, limits and expiry. All paths and optional polls share that grant.
+The observer checks the provider, generation and directory through `Plan::scope()` and binds each
 operation to the same [authoritative ledger](08-certificates.md#83-collection-budget). Copying the
 grant never copies spending rights. Recheck that ledger with `Observer::check_budget` before a nonce
 child or signature. A
@@ -316,8 +319,9 @@ inventory. The journal derives its namespace, scope and claim from the inventory
 outcomes. Fallible callbacks return bounded categories. No adapter error becomes a raw public error
 source.
 
-A transport declares its framing policy before admission. The current opaque `Received` carries that
-policy through the original handoff binding on both the accepted and refused paths. Use
+A transport declares its framing and [TLS policies](04-transport.md#tls-key-exchange-policy) before
+admission. The opaque `Received` carries the framing policy and any negotiated TLS evidence through
+the original handoff binding on both the accepted and refused paths. Use
 [`Dispatched::respond`, `refuse_local` or `refuse`](04-transport.md#framing-and-recovery). The
 wrapper rejects mismatches and constructs a sanitized receipt from the bounded head. A caller
 adapter gets checked access to plan and dispatch fields and can create permits, receipts and proofs

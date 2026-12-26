@@ -11,6 +11,8 @@
 //! Enable the `https` feature for a bundled single-use HTTP/1.1 transport. Supply a bounded
 //! resolver and explicit DER roots or a prepared rustls root store. Poll on a Tokio runtime
 //! with time and I/O enabled. [`EitherTransport`] selects one of two adapters at construction.
+//! [`TlsPolicy::PreferHybrid`] is the default. Choose [`TlsPolicy::RequireHybrid`] for
+//! TLS 1.3 with X25519MLKEM768. Inspect [`AttemptSummary::tls`] for each actual selection.
 //!
 //! Attach a [`Crypto`] adapter once with [`Client::with_crypto`]. The optional `aws-lc-rs`
 //! feature supplies local account signing, public key validation, SHA-256 and scoped HS256.
@@ -38,6 +40,11 @@
 //! [`Client::download`] returns one unverified [`Primary`]. Select a [`PathRef`] from its
 //! [paths](Primary::paths) for each explicit [`Client::download_alternate`] call. Check
 //! identity and trust independently for every candidate.
+//!
+//! The optional `mtc` feature adds explicit profile and algorithm selection for
+//! Merkle Tree Certificates, extended PEM, optional path polling and restart records.
+//! Use `Client::with_mtc` and `OrderInput::with_mtc` together for creation. The caller
+//! verifies proofs, log consistency and trust before comparing issuance identities.
 //!
 //! Use a [`Predecessor`] from the protected issuance record to authorize a
 //! [`Client::renewal_info`] GET or [`OrderInput::replacing`]. The caller owns scheduling

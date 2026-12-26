@@ -25,6 +25,22 @@ The [client guide](dev/certwright/README.md) explains the transport and signing 
 [test server guide](dev/mock/README.md) and the
 [test server API](https://docs.rs/certwright-mock/0.1.0/certwright_mock/).
 
+## In development for 0.2
+
+The [HTTPS policy](dev/certwright/README.md#choose-the-tls-policy) defaults to hybrid preference.
+Applications can require TLS 1.3 with X25519MLKEM768 and inspect the actual version and group per
+attempt. The separate `mtc` feature supports
+[Merkle Tree Certificate retrieval](dev/certwright/README.md#retrieve-merkle-tree-certificates),
+including delayed optional paths. Verification and trust decisions stay with the application. These
+changes require the development sources. The installation instructions above refer to the published
+release.
+
+Run the [offline example](dev/certwright/examples/mtc/main.rs) from the repository root.
+
+```sh
+cargo run --manifest-path dev/Cargo.toml --locked -p certwright --features aws-lc-rs,mtc --example mtc
+```
+
 ## Try directory discovery
 
 From the repository root, run the [offline example](dev/certwright/examples/directory.rs) on Rust
@@ -121,7 +137,7 @@ issuing account and exact leaf.
 
 The current profile uses ES256 accounts and HS256 external binding. Leaf requests are limited to
 uncompressed P-256/P-384 and ML-DSA-44/65/87. See [compatibility](COMPATIBILITY.md) for what has
-been exercised with a CA. Merkle Tree Certificates remain planned.
+been exercised with a CA.
 
 ## Explore the project
 

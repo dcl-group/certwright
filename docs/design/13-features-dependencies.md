@@ -8,7 +8,9 @@ default features. The client implements `aws-lc-rs` independently of the bundled
 [discovery](06-directory-accounts.md#61-discovery), account operations, orders, DNS-01,
 [ordinary certificate paths](08-certificates.md),
 [renewal information, replacement and issuing-account revocation](09-renewal-revocation.md). TLS
-selects AWS-LC explicitly. The table includes two future features, `mtc` and `tracing`.
+selects AWS-LC explicitly. The [hybrid policy](04-transport.md#tls-key-exchange-policy) uses the
+existing provider. The optional [MTC decoder](11-mtc.md) adds no dependencies. Only `tracing` in the
+table is a future feature.
 
 | Selection   | Intended capability                                                                                                                                                                      |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
