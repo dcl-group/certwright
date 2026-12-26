@@ -325,6 +325,20 @@ impl Dispatched<'_> {
     }
 
     pub(crate) fn check_limits(&self, input_nonce: Option<Freshness>) -> Result<(), FailureKind> {
+        // Keep the original cap and share one tick with nonce freshness.
+        // A stop or clock callback can overlap a UTC change or withdrawal.
+        self.check_window()?;
+        let now = self.client.checked_now(self.deadline, self.cancel)?;
+        self.check_window()?;
+        if let Some(validity) = input_nonce {
+            validity.check(now)?;
+        }
+        // The order guard also carries the live poll decision. A longer wait
+        // chosen during the callbacks above must stop this transfer.
+        self.receipt.check_endpoints()
+    }
+
+    fn check_window(&self) -> Result<(), FailureKind> {
         // Design §4.1. UTC can jump independently of the original monotonic cap.
         if let Some(end) = self.binding.expires {
             let utc = self.client.utc();
@@ -341,15 +355,7 @@ impl Dispatched<'_> {
                 return Err(FailureKind::PolicyDenied);
             }
         }
-        // Share the last tick with nonce freshness at handoff. A preflight, clock
-        // or cancellation callback can also overlap a directory refresh.
-        let now = self.client.checked_now(self.deadline, self.cancel)?;
-        if let Some(validity) = input_nonce {
-            validity.check(now)?;
-        }
-        // The order guard also carries the live poll decision. A longer wait
-        // chosen during the callbacks above must stop this transfer.
-        self.receipt.check_endpoints()
+        Ok(())
     }
 
     /// Binds the effective URL, reliable HTTP status, **every** exposed final field occurrence

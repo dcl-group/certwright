@@ -4,7 +4,7 @@ use std::{
     future::poll_fn,
     pin::pin,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     task::{Context, Poll, Wake, Waker},
@@ -91,12 +91,108 @@ enum Retire {
     Expire(Arc<AtomicU64>),
 }
 
-impl Wake for Retire {
-    fn wake(self: Arc<Self>) {
-        match self.as_ref() {
+impl Retire {
+    fn apply(&self) {
+        match self {
             Self::Withdraw(prior) => prior.withdraw(),
             Self::Expire(utc) => utc.store(END, Ordering::SeqCst),
         }
+    }
+}
+
+// The signal itself never cancels. Its callback can run concurrently with
+// inventory updates or a UTC adjustment before returning to the client.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Cut {
+    Idle,
+    Register,
+    BeforePoll,
+    OnWake,
+    AfterWake,
+    Check,
+    Done,
+}
+
+struct Change {
+    action: Retire,
+    cut: Mutex<Cut>,
+}
+
+impl Wake for Change {
+    fn wake(self: Arc<Self>) {
+        let mut cut = self.cut.lock().unwrap();
+        if *cut == Cut::OnWake {
+            self.action.apply();
+            *cut = Cut::Done;
+        } else if *cut == Cut::AfterWake {
+            *cut = Cut::Check;
+        }
+    }
+}
+
+impl certwright::CancelSignal for Change {
+    fn is_cancelled(&self) -> bool {
+        let mut cut = self.cut.lock().unwrap();
+        match *cut {
+            Cut::BeforePoll => *cut = Cut::Check,
+            Cut::Check => {
+                self.action.apply();
+                *cut = Cut::Done;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn poll_cancelled(&self, _: &mut Context<'_>) -> Poll<()> {
+        let mut cut = self.cut.lock().unwrap();
+        if *cut == Cut::Register {
+            // The first sample follows waker registration. The second is
+            // the handoff guard after the adapter's local preflight.
+            *cut = Cut::BeforePoll;
+        }
+        Poll::Pending
+    }
+}
+
+#[test]
+fn a_non_canceling_signal_can_retire_the_predecessor_at_handoff() {
+    for expire in [true, false] {
+        renewal(BASE, 3, &[3], |p, _| {
+            let directory = p.client.cached_directory().unwrap().unwrap();
+            let prior = approved(p);
+            let change = Arc::new(Change {
+                cut: Mutex::new(Cut::Idle),
+                action: if expire {
+                    Retire::Expire(Arc::clone(&p.utc))
+                } else {
+                    Retire::Withdraw(prior.certificate().clone())
+                },
+            });
+            let armed = Arc::clone(&change);
+            p.after_dispatch(Purpose::RenewalInfo, move || {
+                *armed.cut.lock().unwrap() = Cut::Register;
+            });
+            p.expect_no_request();
+            let mut op = p.op();
+            op.cancellation = &*change;
+            let failure = p
+                .run(p.client.renewal_info(&op, &directory, &prior))
+                .unwrap_err();
+            assert_eq!(*change.cut.lock().unwrap(), Cut::Done);
+            assert!(!failure.evidence.cancellation_requested);
+            let row = failure.evidence.decisive_attempt().unwrap();
+            assert_eq!(row.stage, Stage::Dispatched);
+            assert!(row.settled && !row.handed_off() && row.tls.is_none());
+            assert_eq!(
+                failure.kind,
+                if expire {
+                    FailureKind::Deadline
+                } else {
+                    FailureKind::PolicyDenied
+                }
+            );
+        });
     }
 }
 
@@ -104,7 +200,12 @@ impl Wake for Retire {
 fn a_waiter_can_retire_the_predecessor_before_window_delivery() {
     use certwright_mock::Barrier;
 
-    for expire in [true, false] {
+    for (expire, cut) in [
+        (true, Cut::OnWake),
+        (false, Cut::OnWake),
+        (true, Cut::AfterWake),
+        (false, Cut::AfterWake),
+    ] {
         reader(2, |p, client| {
             let origin = p.server.origin();
             let body = format!(
@@ -128,6 +229,10 @@ fn a_waiter_can_retire_the_predecessor_before_window_delivery() {
             } else {
                 Retire::Withdraw(approved.certificate().clone())
             };
+            let change = Arc::new(Change {
+                action: retirement,
+                cut: Mutex::new(cut),
+            });
             let at = Barrier::BeforeHandshake;
             let id = p
                 .server
@@ -140,7 +245,8 @@ fn a_waiter_can_retire_the_predecessor_before_window_delivery() {
                 )
                 .unwrap();
             let result = p.runtime.block_on(async {
-                let active = op();
+                let mut active = op();
+                active.cancellation = &*change;
                 let waiting = op();
                 let mut call = Box::pin(client.renewal_info(&active, &snapshot, &approved));
                 poll_fn(|cx| {
@@ -149,7 +255,7 @@ fn a_waiter_can_retire_the_predecessor_before_window_delivery() {
                 })
                 .await;
                 p.server.wait_paused(id, at, WAIT).unwrap();
-                let waker = Waker::from(Arc::new(retirement));
+                let waker = Waker::from(Arc::clone(&change));
                 let mut waiter = pin!(client.directory(&waiting, directory));
                 assert!(
                     waiter
@@ -162,8 +268,10 @@ fn a_waiter_can_retire_the_predecessor_before_window_delivery() {
                 p.server.release(id, at).unwrap();
                 call.await
             });
+            assert_eq!(*change.cut.lock().unwrap(), Cut::Done);
             assert!(approved.certificate().is_withdrawn() || p.utc.load(Ordering::SeqCst) == END);
             let failed = result.unwrap_err();
+            assert!(!failed.evidence.cancellation_requested);
             assert_eq!(
                 failed.kind,
                 if expire {

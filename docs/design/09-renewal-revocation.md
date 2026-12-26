@@ -52,9 +52,10 @@ withdrawal on the transport path. An unsigned GET carries `Accept: application/j
 [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773#section-4.1) and cannot supply the next
 signed exchange with a nonce. An absent endpoint reports `Unsupported` before allocation.
 
-After releasing the slot, check the operation, the retained endpoint guard and the predecessor
-again. Its approval can expire or be withdrawn while the response is settling or a queued waiter is
-waking. Withhold the window, preserve the original evidence and leave the acknowledged charge in
+After releasing the slot, sample cancellation and the operation deadline before checking the
+predecessor and the retained endpoint guard again. The predecessor can expire or lose approval
+during settlement, a queued waiter's wakeup or a cancellation callback, even when the signal returns
+false. Withhold the window, preserve the original evidence and leave the acknowledged charge in
 place. A [TLS-only check](04-transport.md#tls-only-checks) uses the same query-free base rule but
 requests no certificate information.
 

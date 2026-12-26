@@ -764,6 +764,7 @@ impl DispatchRequest<'_> {
     }
 
     pub(super) fn sample(&self, domain: &Deadline) -> AdapterResult<DispatchTime> {
+        let cancelled = self.stop.is_cancelled();
         let window = self.plan().expires_at().and_then(|end| {
             let now = self.permit.request.time.utc();
             if now >= end {
@@ -775,7 +776,6 @@ impl DispatchRequest<'_> {
             }
             None
         });
-        let cancelled = self.stop.is_cancelled();
         let now = self.permit.request.time.now_in(domain)?;
         let refusal = if cancelled {
             Some(FailureKind::Cancelled)

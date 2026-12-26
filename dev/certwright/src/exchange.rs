@@ -241,30 +241,32 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
     ) -> Outcome<R> {
         evidence.attempts.push(attempt.summary);
         // Returning the slot can synchronously wake a waiter after settlement.
-        // Recheck delivery after that callback, preserving any earlier failure.
+        // The stop callback can itself overlap a clock or inventory update.
+        // Sample it once, before the final time and authority checks.
+        evidence.sample_stop(self.op);
         let result = result.and_then(|value| {
-            // RFC 9773 §4.3. A validated window can outlive its approval. Sample
-            // UTC before the final monotonic check and retain the original guard.
+            if evidence.cancellation_requested {
+                return Err(FailureKind::Cancelled);
+            }
+            self.client
+                .time
+                .remaining(self.plan.deadline())
+                .map_err(|error| error.failure_kind())?;
+            // RFC 9773 §4.3. A validated window can outlive its approval.
             if let Some(approval) = self.plan.approval() {
                 approval.check(self.client.time.clock().utc())?;
             }
-            self.check()?;
+            if self
+                .plan
+                .directory
+                .as_ref()
+                .is_some_and(|guard| !guard.live())
+            {
+                return Err(FailureKind::BindingMismatch);
+            }
             Ok(value)
         });
-        evidence.sample_stop(self.op);
         match result {
-            Ok(_) if evidence.cancellation_requested => {
-                Err(evidence.failure(FailureKind::Cancelled))
-            }
-            Ok(_)
-                if self
-                    .plan
-                    .directory
-                    .as_ref()
-                    .is_some_and(|guard| !guard.live()) =>
-            {
-                Err(evidence.failure(FailureKind::BindingMismatch))
-            }
             Ok(value) => Ok(Observed { value, evidence }),
             Err(kind) => Err(evidence.failure(kind)),
         }

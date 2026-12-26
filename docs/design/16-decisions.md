@@ -241,10 +241,13 @@ signal inside a critical section could instead reenter the journal. Both locks c
 synchronous checks and the ledger update. No storage guard survives a wakeup or a return to the
 executor. The original commit timeout still applies.
 
-At handoff, compare the resource expiry with UTC before checking the deadline and nonce against one
-new monotonic tick. Keep the original monotonic cap. A forward UTC adjustment after the debit can
-otherwise leave an expired member usable. Rebuilding the cap after a backward adjustment could
-extend a grant. The last directory check follows the host callbacks.
+At debit, sample cancellation before reading the resource window. At handoff, check that window
+before and after sampling cancellation and the monotonic clock. A callback can overlap a UTC
+adjustment or withdrawal while reporting no cancellation. Use one monotonic tick for the deadline
+and nonce. Keep the original cap because rebuilding it after a backward adjustment could extend a
+grant. Only time-bound requests incur the extra UTC read. The last directory check follows the host
+callbacks. These bounded samples cannot make independent clocks and a stop signal atomic. Repeating
+them until nothing changes would permit unbounded work.
 
 Store one optional timestamp in the private request binding. Each transport check can then enforce
 the same expiry without retaining the issuance plan or changing the adapter interface. A clock

@@ -47,15 +47,16 @@ signing, HTTP transmission and response processing.
 
    Check the transport's side-effect-free local preflight before allocating and immediately before
    handing over the recorded request. A known missing runtime can fail with no attempt. Recheck any
-   UTC expiry from `Plan::expires_at`, including on a nonce child. Check the effective deadline and
-   any input nonce against the same monotonic reading, then check the directory guard after every
-   host callback used for this decision. An additional clock read for nonce age alone could observe
-   an elapsed deadline and still permit transfer. An adapter's own `Dispatched::check` must also
-   enforce both time bounds and reject a refresh during its local callbacks. A scheduled path visit
-   and its nonce children carry the live approval in the same guard. Extending an approved wait
-   after debit stops handoff. Extending it during resolution stops the connection. Invoking `start`
-   transfers the capability. An adapter can write and then fail in its first poll. The timing or
-   category of that error cannot prove that no handoff occurred.
+   UTC expiry from `Plan::expires_at`, including on a nonce child. For a time-bound resource, check
+   its window both before and after sampling cancellation and the monotonic clock. Use the same
+   monotonic reading for the effective deadline and any input nonce. Check the directory guard after
+   every host callback used for this decision. An additional clock read for nonce age alone could
+   observe an elapsed deadline and still permit transfer. An adapter's own `Dispatched::check` must
+   also enforce both time bounds and reject a refresh during its local callbacks. A scheduled path
+   visit and its nonce children carry the live approval in the same guard. Extending an approved
+   wait after debit stops handoff. Extending it during resolution stops the connection. Invoking
+   `start` transfers the capability. An adapter can write and then fail in its first poll. The
+   timing or category of that error cannot prove that no handoff occurred.
 
    For [hold recovery](10-recovery.md#102-crash-boundaries), distinguish handoff from the first
    possible HTTP write. Only the bundled HTTPS connector and a fixed `EitherTransport` selection of
