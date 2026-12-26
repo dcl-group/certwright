@@ -13,6 +13,10 @@ macro_rules! redacted {
 
 mod book;
 mod details;
+#[cfg(feature = "mtc")]
+mod mtc;
+#[cfg(feature = "mtc")]
+pub use mtc::MtcCapability;
 mod operations;
 mod plan;
 mod reference;

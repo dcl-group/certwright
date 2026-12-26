@@ -178,6 +178,11 @@ impl IssuePlan {
             Some(prior) => intent.with_replacement(prior.certificate()).ok()?,
             None => intent,
         };
+        #[cfg(feature = "mtc")]
+        let intent = match input.mtc() {
+            Some(capability) => intent.with_mtc(capability).ok()?,
+            None => intent,
+        };
         OrderReference::from_trusted(intent, head.info().location_target()?, routing, limits).ok()
     }
 }

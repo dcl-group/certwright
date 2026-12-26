@@ -44,6 +44,8 @@ pub struct OrderInput {
     names: DnsNames,
     profile: Option<ProfileSelection>,
     replacement: Option<EligiblePredecessor>,
+    #[cfg(feature = "mtc")]
+    mtc: Option<crate::MtcCapability>,
 }
 
 redacted!(OrderInput);
@@ -56,6 +58,8 @@ impl OrderInput {
             names,
             profile: None,
             replacement: None,
+            #[cfg(feature = "mtc")]
+            mtc: None,
         }
     }
 
@@ -64,6 +68,49 @@ impl OrderInput {
     pub fn with_profile(mut self, selection: ProfileSelection) -> Self {
         self.profile = Some(selection);
         self
+    }
+
+    /// Select MTC for this order only (MTC draft 09 §9.2, ACME Profiles draft 03 §4).
+    /// Also enable the same capability on [the client](crate::Client::with_mtc).
+    /// No default profile, alternative format or replacement is substituted on failure.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a prior selection, replacement, different scope or different profile.
+    /// Creation checks the current advertisement and configuration again.
+    #[cfg(feature = "mtc")]
+    pub fn with_mtc(
+        mut self,
+        profile: ProfileSelection,
+        capability: &crate::MtcCapability,
+    ) -> Result<Self, FailureKind> {
+        if self.profile.is_some()
+            || self.replacement.is_some()
+            || profile.scope() != capability.scope()
+            || profile.name() != capability.profile()
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        self.profile = Some(profile);
+        self.mtc = Some(capability.clone());
+        Ok(self)
+    }
+
+    /// The reviewed MTC settings supplied explicitly for this creation, if any.
+    #[cfg(feature = "mtc")]
+    #[must_use]
+    pub const fn mtc(&self) -> Option<&crate::MtcCapability> {
+        self.mtc.as_ref()
+    }
+
+    pub(crate) fn matches_intent(&self, intent: &OrderIntent) -> bool {
+        #[cfg(feature = "mtc")]
+        if self.mtc() != intent.mtc() {
+            return false;
+        }
+        self.names() == intent.names()
+            && self.profile().map(ProfileSelection::name) == intent.requested_profile()
+            && intent.same_predecessor(self.predecessor().map(EligiblePredecessor::certificate))
     }
 
     /// Explicitly request a replacement under RFC 9773 §5.
@@ -110,6 +157,8 @@ struct Intent {
     names: DnsNames,
     profile: Option<String>,
     replacement: Option<Predecessor>,
+    #[cfg(feature = "mtc")]
+    mtc: Option<crate::MtcCapability>,
 }
 
 redacted!(OrderIntent);
@@ -147,7 +196,46 @@ impl OrderIntent {
             names,
             profile: requested_profile.map(str::to_owned),
             replacement: None,
+            #[cfg(feature = "mtc")]
+            mtc: None,
         })))
+    }
+
+    /// Restore the original reviewed MTC selection from the authenticated creation record.
+    /// Apply this to [the trusted intent](Self::from_trusted) before constructing an
+    /// order reference. This authorizes neither a new order nor a change of dialect.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a second selection, replacement or a scope or profile mismatch.
+    #[cfg(feature = "mtc")]
+    pub fn with_mtc(mut self, capability: &crate::MtcCapability) -> Result<Self, FailureKind> {
+        if self.mtc().is_some()
+            || self.predecessor().is_some()
+            || self.account().scope() != capability.scope()
+            || self.requested_profile() != Some(capability.profile())
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Arc::make_mut(&mut self.0).mtc = Some(capability.clone());
+        Ok(self)
+    }
+
+    /// The pinned MTC selection from this creation. No profile name implies one.
+    #[cfg(feature = "mtc")]
+    #[must_use]
+    pub fn mtc(&self) -> Option<&crate::MtcCapability> {
+        self.0.mtc.as_ref()
+    }
+
+    /// Required portable download policy, independent of future directory publications.
+    #[must_use]
+    pub fn formats(&self) -> crate::Formats {
+        #[cfg(feature = "mtc")]
+        if let Some(capability) = self.mtc() {
+            return capability.formats();
+        }
+        crate::Formats::PemChain
     }
 
     /// Bind the independently authenticated predecessor of an existing order (RFC 9773 §5).
@@ -159,7 +247,10 @@ impl OrderIntent {
     ///
     /// Refuses a second binding, a different issuing account or disjoint identifiers.
     pub fn with_replacement(mut self, predecessor: &Predecessor) -> Result<Self, FailureKind> {
-        if self.predecessor().is_some() || !predecessor.matches(self.account(), self.names()) {
+        if self.formats().is_mtc()
+            || self.predecessor().is_some()
+            || !predecessor.matches(self.account(), self.names())
+        {
             return Err(FailureKind::BindingMismatch);
         }
         Arc::make_mut(&mut self.0).replacement = Some(predecessor.clone());
@@ -273,6 +364,10 @@ impl OrderReference {
     pub(crate) fn same_resource(&self, other: &Self) -> bool {
         let left = self.intent();
         let right = other.intent();
+        #[cfg(feature = "mtc")]
+        if left.mtc() != right.mtc() {
+            return false;
+        }
         self.url() == other.url()
             && super::same_account(left.account(), right.account())
             && left.creation() == right.creation()

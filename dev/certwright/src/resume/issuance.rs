@@ -318,6 +318,9 @@ impl OrderRecord {
 }
 
 fn check_account(parent: &AccountRecord, reference: &OrderReference) -> Result<(), ResumeError> {
+    if reference.intent().formats().is_mtc() {
+        return Err(ResumeError::Unsupported);
+    }
     let trusted = parent.reference();
     let account = reference.intent().account();
     if !crate::order::same_account(trusted, account) {

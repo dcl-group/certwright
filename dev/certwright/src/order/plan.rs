@@ -148,29 +148,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let directory = account.identity.directory;
         let mut order_basis = None;
         let (guard, expires) = match &action {
-            Issuance::Create(input) => {
-                if input.names().len() > self.limits.identifiers() {
-                    return Err(FailureKind::InvalidInput);
-                }
-                if let Some(selected) = input.profile() {
-                    selected.check(directory, &self.limits)?;
-                }
-                // RFC 9773 §5. A replacement needs the original issuer account, an
-                // advertised ARI endpoint and at least one exact shared identifier.
-                let expiry = if let Some(approval) = input.predecessor() {
-                    if directory.data().renewal_info().is_none() {
-                        return Err(FailureKind::Unsupported);
-                    }
-                    let predecessor = approval.certificate();
-                    if !predecessor.matches(parent, input.names()) {
-                        return Err(FailureKind::BindingMismatch);
-                    }
-                    Some(predecessor.expires())
-                } else {
-                    None
-                };
-                (None, expiry)
-            }
+            Issuance::Create(input) => (None, self.creation_window(parent, directory, input)?),
             Issuance::ListOrders(page) => {
                 page.before().check(account.state, &self.limits)?;
                 (None, Some(page.before().budget().expires()))
@@ -222,6 +200,12 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
                 if csr.names() != observation.reference().intent().names() {
                     return Err(FailureKind::InvalidInput);
                 }
+                #[cfg(feature = "mtc")]
+                if let Some(selected) = observation.reference().intent().mtc()
+                    && selected.algorithm() != csr.public_key().algorithm()
+                {
+                    return Err(FailureKind::BindingMismatch);
+                }
                 if csr.fingerprint() == parent.claim().fingerprint() {
                     return Err(FailureKind::KeyConflict);
                 }
@@ -244,6 +228,49 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         Ok(plan)
     }
 
+    fn creation_window(
+        &self,
+        parent: &AccountReference,
+        directory: &DirectorySnapshot,
+        input: &OrderInput,
+    ) -> Result<Option<SystemTime>, FailureKind> {
+        if input.names().len() > self.limits.identifiers() {
+            return Err(FailureKind::InvalidInput);
+        }
+        if let Some(selected) = input.profile() {
+            selected.check(directory, &self.limits)?;
+        }
+        // MTC draft 09 §9.2 and design §11.1. Authorize the exact combination
+        // again after any builder calls. Existing orders keep their own dialect.
+        #[cfg(feature = "mtc")]
+        if let Some(selected) = input.mtc() {
+            if self.mtc.as_ref() != Some(selected) {
+                return Err(FailureKind::Unsupported);
+            }
+            if selected.scope() != self.scope()
+                || input.profile().map(crate::ProfileSelection::name) != Some(selected.profile())
+                || input.predecessor().is_some()
+            {
+                return Err(FailureKind::BindingMismatch);
+            }
+        }
+        // RFC 9773 §5. A replacement needs the original issuer account, an
+        // advertised ARI endpoint and at least one exact shared identifier.
+        let expiry = if let Some(approval) = input.predecessor() {
+            if directory.data().renewal_info().is_none() {
+                return Err(FailureKind::Unsupported);
+            }
+            let predecessor = approval.certificate();
+            if !predecessor.matches(parent, input.names()) {
+                return Err(FailureKind::BindingMismatch);
+            }
+            Some(predecessor.expires())
+        } else {
+            None
+        };
+        Ok(expiry)
+    }
+
     fn download_window(
         &self,
         parent: &AccountReference,
@@ -255,6 +282,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         self.check_order(parent, order.reference())?;
         self.orders.current(&certificate.view.guard)?;
         request.budget().check(&self.limits)?;
+        let expected = order.reference().intent().formats();
+        if request.formats() != expected
+            && !(expected == crate::Formats::PemChain
+                && request.formats() == crate::Formats::LocalPebble)
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
         if let Some(path) = request.path() {
             path.check(request, &self.routing, &self.limits)?;
         }

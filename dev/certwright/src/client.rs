@@ -50,6 +50,8 @@ use crate::{
 /// ```
 pub struct Client<T: Transport, O: Observer, C: Clock, K = ()> {
     crypto: K,
+    #[cfg(feature = "mtc")]
+    pub(crate) mtc: Option<crate::MtcCapability>,
     pub(crate) transport: T,
     pub(crate) observer: O,
     pub(crate) time: Time<C>,
@@ -89,6 +91,8 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
     ) -> Self {
         Self {
             crypto: (),
+            #[cfg(feature = "mtc")]
+            mtc: None,
             framing: transport.framing_policy(),
             transport,
             observer,
@@ -114,6 +118,8 @@ impl<T: Transport, O: Observer, C: Clock> Client<T, O, C> {
     pub fn with_crypto<K: Crypto>(self, crypto: K) -> Client<T, O, C, K> {
         Client {
             crypto,
+            #[cfg(feature = "mtc")]
+            mtc: self.mtc,
             transport: self.transport,
             observer: self.observer,
             time: self.time,

@@ -80,6 +80,11 @@ impl DirectorySnapshot {
 }
 
 impl ProfileSelection {
+    #[cfg(feature = "mtc")]
+    pub(crate) fn scope(&self) -> &crate::Scope {
+        self.directory.scope()
+    }
+
     /// The exact, potentially sensitive name. No trimming, case folding or normalization.
     #[must_use]
     pub fn name(&self) -> &str {

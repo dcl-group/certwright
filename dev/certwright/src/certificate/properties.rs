@@ -9,6 +9,9 @@ use crate::{FailureKind, FailureKind::InvalidResponse};
 
 mod wire;
 
+// Trust Anchor IDs draft 08 §7. The uint16 length excludes its own two bytes.
+pub(super) const MAX_BYTES: usize = u16::MAX as usize + 2;
+
 /// A complete, syntactically checked certificate property list for one unverified path.
 ///
 /// Equality includes the original serialized bytes, including all unknown properties.
@@ -45,6 +48,15 @@ impl CertificateProperties {
             .map_err(|_| InvalidResponse)?;
         owned.extend_from_slice(bytes);
         Ok(Self(owned))
+    }
+
+    // Reuse the bounded PEM decoder's wiping allocation.
+    pub(super) fn from_decoded(
+        bytes: Zeroizing<Vec<u8>>,
+        limits: &crate::Limits,
+    ) -> Result<Self, FailureKind> {
+        wire::validate(&bytes, Some(limits))?;
+        Ok(Self(bytes))
     }
 
     /// The original serialized list, including the two-byte length and all opaque data.

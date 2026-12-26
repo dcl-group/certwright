@@ -1,4 +1,4 @@
-//! Strict, ordinary ACME certificate chains. Media negotiation precedes this reader.
+//! Strict ACME certificate chains. Media negotiation precedes this reader.
 
 use std::mem;
 
@@ -18,7 +18,38 @@ const FULL_LINE_BYTES: usize = WIDTH / 4 * 3;
 /// Returns unverified certificates in wire order, preserving every DER octet.
 /// Rejects the entire response on a syntax, size, count or allocation failure.
 pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Vec<Vec<u8>>, FailureKind> {
-    if bytes.is_empty() || bytes.len() > limits.body_bytes() {
+    if bytes.len() > limits.body_bytes() {
+        return Err(InvalidResponse);
+    }
+    certificates(bytes, limits, true)
+}
+
+/// Trust Anchor IDs draft 08 §7.3, selected by MTC draft 09 §9.2.
+/// Require a single property list and an adjacent, nonempty certificate chain.
+#[cfg(feature = "mtc")]
+pub(crate) fn decode_extended(
+    bytes: &[u8],
+    limits: &Limits,
+) -> Result<(crate::CertificateProperties, Vec<Vec<u8>>), FailureKind> {
+    // Trust Anchor IDs draft 08 §7.3. The list is mandatory even when empty.
+    const BEGIN_PROPERTIES: &[u8] = b"-----BEGIN CERTIFICATE PROPERTIES-----";
+    const END_PROPERTIES: &[u8] = b"-----END CERTIFICATE PROPERTIES-----";
+
+    let mut rest = bytes;
+    if bytes.len() > limits.body_bytes() || line(&mut rest)? != BEGIN_PROPERTIES {
+        return Err(InvalidResponse);
+    }
+    let raw = block(&mut rest, END_PROPERTIES, super::properties::MAX_BYTES)?;
+    let properties = crate::CertificateProperties::from_decoded(raw, limits)?;
+    Ok((properties, certificates(rest, limits, false)?))
+}
+
+fn certificates(
+    mut rest: &[u8],
+    limits: &Limits,
+    allow_gap: bool,
+) -> Result<Vec<Vec<u8>>, FailureKind> {
+    if rest.is_empty() {
         return Err(InvalidResponse);
     }
 
@@ -27,7 +58,6 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Vec<Vec<u8>>, Fail
     chain
         .try_reserve_exact(limits.certificates())
         .map_err(|_| InvalidResponse)?;
-    let mut rest = bytes;
     while !rest.is_empty() {
         if chain.len() >= limits.certificates() {
             return Err(InvalidResponse);
@@ -35,29 +65,34 @@ pub(crate) fn decode(bytes: &[u8], limits: &Limits) -> Result<Vec<Vec<u8>>, Fail
         let mut label = line(&mut rest)?;
         // RFC 8555 §9.1, erratum 5983. Design §8.1 also permits the original grammar's
         // one empty line, only between ordinary certificates.
-        if !chain.is_empty() && label.is_empty() {
+        if allow_gap && !chain.is_empty() && label.is_empty() {
             label = line(&mut rest)?;
         }
         if label != BEGIN {
             return Err(InvalidResponse);
         }
-        chain.push(certificate(&mut rest)?);
+        let mut bytes = block(&mut rest, END, limits.body_bytes())?;
+        der::check(&bytes)?;
+        chain.push(mem::take(&mut *bytes));
     }
     Ok(mem::take(&mut *chain))
 }
 
-fn certificate(input: &mut &[u8]) -> Result<Vec<u8>, FailureKind> {
+fn block(input: &mut &[u8], end: &[u8], limit: usize) -> Result<Zeroizing<Vec<u8>>, FailureKind> {
     // A hyphen cannot occur in standard base64 (RFC 4648 §4). Size this allocation from
-    // the current block alone, without trusting a length in the decoded ASN.1.
+    // the current block and its limit, without trusting any decoded length.
     let boundary = input
         .iter()
         .position(|&b| b == b'-')
         .ok_or(InvalidResponse)?;
     let (mut text, mut rest) = input.split_at_checked(boundary).ok_or(InvalidResponse)?;
-    if text.is_empty() || line(&mut rest)? != END {
+    if text.is_empty() || line(&mut rest)? != end {
         return Err(InvalidResponse);
     }
-    let capacity = (text.len() / 4).checked_mul(3).ok_or(InvalidResponse)?;
+    let capacity = (text.len() / 4)
+        .checked_mul(3)
+        .ok_or(InvalidResponse)?
+        .min(limit);
     let mut bytes = Zeroizing::new(Vec::new());
     bytes
         .try_reserve_exact(capacity)
@@ -71,14 +106,18 @@ fn certificate(input: &mut &[u8]) -> Result<Vec<u8>, FailureKind> {
         // Padded Base64 checks the final quartet, including unused bits (RFC 4648 §3.5).
         // Exactly 48 decoded bytes implies a full line with no padding.
         let decoded = Base64::decode(row, &mut *scratch).map_err(|_| InvalidResponse)?;
-        if !text.is_empty() && decoded.len() != FULL_LINE_BYTES {
+        if (!text.is_empty() && decoded.len() != FULL_LINE_BYTES)
+            || bytes
+                .len()
+                .checked_add(decoded.len())
+                .is_none_or(|n| n > capacity)
+        {
             return Err(InvalidResponse);
         }
         bytes.extend_from_slice(decoded);
     }
-    der::check(&bytes)?;
     *input = rest;
-    Ok(mem::take(&mut *bytes))
+    Ok(bytes)
 }
 
 // RFC 7468 §3. No line can exceed 64 columns. Consume CRLF as a single line ending,

@@ -143,13 +143,7 @@ impl Row {
             && self.url.as_ref() == Some(reference.url())
             && self.operation == intent.operation()
             && &self.account == intent.account().url()
-            && self.input.names() == intent.names()
-            && self.input.profile().map(crate::ProfileSelection::name) == intent.requested_profile()
-            && intent.same_predecessor(
-                self.input
-                    .predecessor()
-                    .map(crate::EligiblePredecessor::certificate),
-            )
+            && self.input.matches_intent(intent)
     }
 
     fn ready(&self, current: &OrderObservation, csr: &CheckedCsr) -> Result<(), FailureKind> {

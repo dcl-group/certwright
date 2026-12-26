@@ -6,6 +6,8 @@
 
 - The optional `mtc` feature decodes certificate properties under Trust Anchor IDs draft 08.
   It preserves the binary list, typed anchor IDs and group ranges, and unknown entries.
+- Applications can select MTC draft 09 for one advertised profile and leaf algorithm. Choose
+  extended PEM only or explicitly allow ordinary PEM. Neither policy changes classic orders.
 
 ## 0.1.0 - 2026-12-24
 

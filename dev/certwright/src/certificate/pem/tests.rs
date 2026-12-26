@@ -181,3 +181,6 @@ fn the_entire_body_and_each_occurrence_count_toward_the_limits() {
     reject(PEM.repeat(17));
     reject(vec![b'A'; 1_048_577]);
 }
+
+#[cfg(feature = "mtc")]
+mod extended;

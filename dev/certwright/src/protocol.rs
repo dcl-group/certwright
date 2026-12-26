@@ -18,6 +18,14 @@ macro_rules! redacted {
 // RFC 8555 §§7.4.2 and 9.1. Only this representation is offered by the classic client.
 pub(crate) const PEM_CHAIN: &str = "application/pem-certificate-chain";
 
+// MTC draft 09 §9.2, Trust Anchor IDs draft 08 §§7.3–7.4 and RFC 9110 §12.5.1.
+#[cfg(feature = "mtc")]
+pub(crate) const PEM_CHAIN_WITH_PROPERTIES: &str =
+    "application/pem-certificate-chain-with-properties";
+#[cfg(feature = "mtc")]
+pub(crate) const FLEXIBLE: &str =
+    "application/pem-certificate-chain-with-properties, application/pem-certificate-chain";
+
 mod directory;
 mod fields;
 pub(crate) mod json;

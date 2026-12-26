@@ -29,6 +29,9 @@ pub enum MediaType {
     /// Exact parameterized fixture type emitted by Pebble v2.10.3. Rejected by the
     /// ordinary profile even when the response arrived on loopback.
     PebblePemChain,
+    /// Strict PEM with one leading property list (Trust Anchor IDs draft 08 §7.3).
+    #[cfg(feature = "mtc")]
+    PemChainWithProperties,
 }
 
 /// Observation of Content-Encoding (RFC 9110 §8.4).
@@ -336,7 +339,7 @@ fn media_type(raw: &[u8]) -> Option<MediaType> {
         // RFC 8555 §9.1 and design §3.2. A charset is not a chain parameter.
         MediaType::PemChain
     } else {
-        MediaType::Unsupported
+        certificate_extension(subtype)
     };
     let mut charset = false;
     field.skip_space();
@@ -346,7 +349,7 @@ fn media_type(raw: &[u8]) -> Option<MediaType> {
         if field.0.is_empty() || field.0.starts_with(b";") {
             continue;
         }
-        if media == MediaType::PemChain
+        if media.is_chain()
             || charset
             || !field.token()?.eq_ignore_ascii_case(b"charset")
             || !field.eat(b'=')
@@ -358,4 +361,26 @@ fn media_type(raw: &[u8]) -> Option<MediaType> {
         field.skip_space();
     }
     field.0.is_empty().then_some(media)
+}
+
+// Trust Anchor IDs draft 08 §§7.3 and 12.2. No parameters are defined.
+fn certificate_extension(subtype: &[u8]) -> MediaType {
+    #[cfg(not(feature = "mtc"))]
+    let _ = subtype;
+    #[cfg(feature = "mtc")]
+    if subtype.eq_ignore_ascii_case(b"pem-certificate-chain-with-properties") {
+        return MediaType::PemChainWithProperties;
+    }
+    MediaType::Unsupported
+}
+
+impl MediaType {
+    fn is_chain(self) -> bool {
+        match self {
+            Self::PemChain => true,
+            #[cfg(feature = "mtc")]
+            Self::PemChainWithProperties => true,
+            _ => false,
+        }
+    }
 }

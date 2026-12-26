@@ -225,6 +225,8 @@ pub(crate) fn restore<'a>(
             certificate: certificate.clone(),
             budget,
             formats: Formats::PemChain,
+            #[cfg(feature = "mtc")]
+            properties: None,
             observed_by: source.fetch,
             metadata: source.head.clone(),
             digest: source.digest,

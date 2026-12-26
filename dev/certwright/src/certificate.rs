@@ -1,4 +1,4 @@
-//! Explicit ordinary chain retrieval. Every candidate is unverified (RFC 8555 §7.4.2).
+//! Explicit chain retrieval. Every candidate is unverified (RFC 8555 §7.4.2).
 //! Signature, SAN, usage, time, trust and reserved leaf key checks belong to the consumer.
 
 use std::{sync::Arc, time::SystemTime};
@@ -28,7 +28,6 @@ macro_rules! redacted {
 pub(crate) mod graph;
 #[cfg(feature = "mtc")]
 pub(crate) mod properties;
-
 pub use graph::PathRef;
 
 /// Ordered representation policy bound to every request in a collection.
@@ -41,14 +40,38 @@ pub enum Formats {
     /// on the isolated pinned origin. Use a dedicated test trust root and separate
     /// collection. No compatibility exception applies to ordinary providers or storage.
     LocalPebble,
+    /// Prefer extended PEM and allow ordinary PEM without properties (MTC draft 09 §9.2).
+    #[cfg(feature = "mtc")]
+    MtcFlexible,
+    /// Require extended PEM, including the leading property list (TAI draft 08 §7.3).
+    /// An encoded empty list is present. The caller evaluates its suitability.
+    #[cfg(feature = "mtc")]
+    MtcStrict,
 }
 
 impl Formats {
     pub(crate) fn permits(self, info: &crate::ResponseInfo) -> bool {
-        info.accepts_pem_chain()
-            || (self == Self::LocalPebble
-                && info.media_type() == MediaType::PebblePemChain
-                && info.accepts_coding())
+        self.permits_media(info.media_type()) && info.accepts_coding()
+    }
+
+    pub(crate) fn permits_media(self, media: MediaType) -> bool {
+        match self {
+            Self::PemChain => media == MediaType::PemChain,
+            Self::LocalPebble => matches!(media, MediaType::PemChain | MediaType::PebblePemChain),
+            #[cfg(feature = "mtc")]
+            Self::MtcFlexible => matches!(
+                media,
+                MediaType::PemChain | MediaType::PemChainWithProperties
+            ),
+            #[cfg(feature = "mtc")]
+            Self::MtcStrict => media == MediaType::PemChainWithProperties,
+        }
+    }
+
+    /// Whether this policy belongs to the pinned MTC and Trust Anchor IDs dialect.
+    #[must_use]
+    pub const fn is_mtc(self) -> bool {
+        !matches!(self, Self::PemChain | Self::LocalPebble)
     }
 
     /// The exact ordered Accept list. No implicit content negotiation.
@@ -56,7 +79,41 @@ impl Formats {
     pub const fn accept(self) -> &'static str {
         match self {
             Self::PemChain | Self::LocalPebble => PEM_CHAIN,
+            #[cfg(feature = "mtc")]
+            Self::MtcFlexible => crate::protocol::FLEXIBLE,
+            #[cfg(feature = "mtc")]
+            Self::MtcStrict => crate::protocol::PEM_CHAIN_WITH_PROPERTIES,
         }
+    }
+}
+
+pub(crate) struct DecodedChain {
+    pub(crate) chain: Vec<Vec<u8>>,
+    #[cfg(feature = "mtc")]
+    pub(crate) properties: Option<crate::CertificateProperties>,
+}
+
+// Select by the actual response. A malformed extended body is never ordinary PEM.
+pub(crate) fn decode_chain(
+    bytes: &[u8],
+    media: MediaType,
+    limits: &Limits,
+) -> Result<DecodedChain, FailureKind> {
+    match media {
+        MediaType::PemChain | MediaType::PebblePemChain => Ok(DecodedChain {
+            chain: pem::decode(bytes, limits)?,
+            #[cfg(feature = "mtc")]
+            properties: None,
+        }),
+        #[cfg(feature = "mtc")]
+        MediaType::PemChainWithProperties => {
+            let (properties, chain) = pem::decode_extended(bytes, limits)?;
+            Ok(DecodedChain {
+                chain,
+                properties: Some(properties),
+            })
+        }
+        _ => Err(FailureKind::InvalidResponse),
     }
 }
 
@@ -236,6 +293,8 @@ struct Chain {
 }
 
 struct Candidate {
+    #[cfg(feature = "mtc")]
+    properties: Option<crate::CertificateProperties>,
     certificate: CertificateRef,
     budget: CollectionBudget,
     formats: Formats,
@@ -292,6 +351,14 @@ macro_rules! candidate_accessors {
                 self.0.candidate.formats
             }
 
+            /// Original typed properties for this exact path. Ordinary PEM has none.
+            /// Hints do not establish trust or identify an issuance (TAI draft 08 §7).
+            #[cfg(feature = "mtc")]
+            #[must_use]
+            pub fn properties(&self) -> Option<&crate::CertificateProperties> {
+                self.0.candidate.properties.as_ref()
+            }
+
             /// Bound issuance and collection. Reconcile consumption in the journal.
             #[must_use]
             pub fn budget(&self) -> &CollectionBudget {
@@ -322,7 +389,7 @@ macro_rules! candidate_accessors {
                     .chain(self.0.candidate.rest.iter().map(Vec::as_slice))
             }
 
-            /// Approved outgoing ordinary edges in first-observed order. Only a successful
+            /// Approved outgoing edges in first-observed order. Only a successful
             /// operation result carries these live references. The observer's evidence carries
             /// the original [links](Self::metadata) without new authority.
             ///
@@ -359,7 +426,8 @@ impl Candidate {
         {
             return Err(FailureKind::InvalidResponse);
         }
-        let mut blocks = pem::decode(bytes, limits)?.into_iter();
+        let decoded = decode_chain(bytes, head.info().media_type(), limits)?;
+        let mut blocks = decoded.chain.into_iter();
         let leaf = blocks.next().ok_or(FailureKind::InvalidResponse)?;
         // RFC 8555 §7.4.2 and design §8.2. Compare DER itself, never a subject,
         // public key, digest or reconstructed encoding.
@@ -375,6 +443,8 @@ impl Candidate {
         original.extend_from_slice(bytes);
         let digest = crypto.sha256(bytes).map_err(|_| FailureKind::Crypto)?;
         Ok(Arc::new(Self {
+            #[cfg(feature = "mtc")]
+            properties: decoded.properties,
             certificate: request.certificate.clone(),
             budget: request.budget,
             formats: request.formats,

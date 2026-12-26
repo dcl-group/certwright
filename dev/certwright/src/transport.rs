@@ -149,6 +149,7 @@ pub struct Dispatched<'a> {
 
 struct Binding {
     target: Target,
+    accept: Option<&'static str>,
     policy: FramingPolicy,
     purpose: Purpose,
     method: Method,
@@ -182,11 +183,7 @@ impl Dispatched<'_> {
     /// unauthenticated renewal check (RFC 9773 §4.1). Omit it on nonce requests.
     #[must_use]
     pub fn accept(&self) -> Option<&'static str> {
-        match self.purpose() {
-            Purpose::Download => Some(protocol::PEM_CHAIN),
-            Purpose::RenewalInfo => Some("application/json"),
-            _ => None,
-        }
+        self.binding.accept
     }
 
     /// Borrows the exact approved destination, including wire authority and origin-form.
@@ -499,6 +496,13 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
 ) -> (Dispatched<'a>, ResponseKey) {
     let binding = Arc::new(Binding {
         target: plan.target().clone(),
+        // RFC 8555 §7.4.2, MTC draft 09 §9.2 and RFC 9773 §4.1. A nonce child
+        // carries the collection grant but never the parent's Accept field.
+        accept: match plan.purpose() {
+            Purpose::Download => plan.download().map(|request| request.formats().accept()),
+            Purpose::RenewalInfo => Some("application/json"),
+            _ => None,
+        },
         policy: client.framing,
         purpose: plan.purpose(),
         method: plan.method(),
