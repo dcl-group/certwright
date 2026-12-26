@@ -37,21 +37,29 @@ Java and the relying-party TLS callback enforce the test time.
    require byte equality. Validate the checkpoint signatures and a nonempty three-node consistency
    proof before accepting the referenced subtree. Reject a missing witness, a cosignature from an
    earlier batch, absent consistency evidence, a conflicting hash and a landmark without trust data.
-   Verify the landmark's separate activity window at its boundary.
+   Test the wrong subtree with the original signed checkpoint and the same three-node proof. Make
+   the test landmark expire one minute after the original verification, while the certificate
+   remains valid. At that boundary the caller must select the checked standalone representation.
 3. Independently validate the signed inputs with the working group Go verifier. Check that the
-   relative representation requires the approved subtree.
+   relative representation requires the approved subtree. For a negative control, provision another
+   authenticated test authority at `32473.102` with its own witness. Keep the subject public key,
+   log number and index fixed. Verify its standalone proof separately and require the issuer
+   identity comparison to fail. Its bytes never enter the original pair.
 4. Repeat with ML-DSA-65 for issuer and witness while keeping ML-DSA-44 for the subject. This
    permits an additional implementation,
    [mtc-works 0.2.1-rc2](https://docs.rs/mtc-works/0.2.1-rc2/merkle_works/), which explicitly pins
-   draft 09. It runs in its own toolchain and dependency graph on Rust 1.101.0. Compare log tiles,
-   inclusion, subtree consistency, authenticated subject key, issuer and serial on both paths. Check
-   rejection with missing trust, an unrelated hash or log, an excluded serial, a different entry,
-   missing consistency evidence and a different checkpoint. The exclusion exercise is a local
-   verifier policy check. It makes no claim about revocation by an ACME server.
+   draft 09. It runs in its own toolchain and dependency graph on Rust 1.101.0 and relies on the
+   earlier caller checks for validity time. Compare log tiles, inclusion, subtree consistency,
+   authenticated subject key, issuer and serial on both paths. Check rejection with missing trust,
+   an unrelated hash or log, an excluded serial, a different entry, missing consistency evidence and
+   a different checkpoint. The exclusion exercise is a local verifier policy check. It makes no
+   claim about revocation by an ACME server.
 
-The generation process retains no private input in the test set. Repeated runs have distinct keys
-and signatures. Keep each complete set separate and pass its independently authenticated digest to
-the replay. Digest comparison cannot establish the authenticity of the source.
+Use a fresh private directory for each run. After verification, record the digest of the twelve
+public inputs and the full inventory of permitted evidence before starting the client. Check the
+same bytes through delivery, TLS selection and archival. Keep a separate copy of the receipt. The
+generation process retains no private input in the test set. Repeated runs have distinct keys and
+signatures. Digest comparison cannot establish the authenticity of the source.
 
 ## Delivery and selection
 
@@ -76,11 +84,14 @@ The ACME transport's key exchange is a separate [phase 8](phase-8.md) check. For
 credential selection, use
 [BoringSSL f24cd3c](https://github.com/google/boringssl/tree/f24cd3cd5e22fcfda0080cfe2da127db5b26e8d3)
 on both sides of fresh TLS 1.3 handshakes over paired memory BIOs. Give the server the relative,
-standalone and unconditional standalone fallback credentials, in that order. Check actual extension
-bytes, the certificate received by the client, the match indication and advertised available anchor
-IDs. Use an explicit verification callback with the upstream PKI verifier, application trust policy
-and pinned subject key. Exchange application data in both directions after each successful
-handshake.
+standalone and unconditional standalone fallback credentials, in that order. Compare the object
+reported by
+[`SSL_get0_selected_credential`](https://github.com/google/boringssl/blob/f24cd3cd5e22fcfda0080cfe2da127db5b26e8d3/include/openssl/ssl.h#L969-L982)
+during the server handshake with the configured credential. This distinguishes the two standalone
+choices even though they have identical certificate bytes and keys. Check actual extension bytes,
+the certificate received by the client, the match indication and advertised available anchor IDs.
+Use an explicit verification callback with the upstream PKI verifier, application trust policy and
+pinned subject key. Exchange application data in both directions after each successful handshake.
 
 | Client signal or trust case                                           | Observed selection  | Result                      |
 | --------------------------------------------------------------------- | ------------------- | --------------------------- |
@@ -92,8 +103,9 @@ handshake.
 | Conflicting subtree                                                   | Landmark            | Rejected                    |
 | Missing witness or distrusted anchor                                  | Standalone          | Two rejections              |
 
-The separate connection in this matrix is a caller decision on a relying-party test endpoint. The
-ACME transport never retries a failed TLS negotiation with weaker requirements.
+Each profile completed nine connections and rejected four. The separate connection in this matrix is
+a caller decision on a relying-party test endpoint. The ACME transport never retries a failed TLS
+negotiation with weaker requirements.
 
 ## Limits
 
