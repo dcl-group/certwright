@@ -8,8 +8,8 @@ use std::{
 
 use crate::{
     AdapterError, AdapterResult, AttemptSummary, BodyLimits, Certainty, Client, Clock,
-    ContentCoding, Deadline, DirectoryData, Evidence, ExclusionWitness, FailureKind, Method,
-    Observed, OperationContext, OperatorAction, Outcome, PinBinding, Purpose, Receipt,
+    ContentCoding, Deadline, DirectoryData, Evidence, ExclusionWitness, FailureKind, HttpWrite,
+    Method, Observed, OperationContext, OperatorAction, Outcome, PinBinding, Purpose, Receipt,
     ReceiptMetadata, Rejection, RejectionEvidence, ReleaseProof, Stage, Transport,
     nonce::{Freshness, Nonce, Session},
     protocol,
@@ -624,6 +624,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 // No host callback may follow the final guard check before transfer.
                 request.check_limits(attempt.input_nonce)?;
                 attempt.summary.stage = Stage::PossibleWrite;
+                attempt.summary.http_write = HttpWrite::Possible;
                 client
                     .transport
                     .start(request)
@@ -633,6 +634,12 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
             .await;
         // The handshake belongs to this dispatch even if HTTP fails before a final head.
         attempt.summary.tls = key.tls();
+        // The start future has stopped. A dropped operation without settlement
+        // never publishes this observation to a recovering observer.
+        #[cfg(feature = "https")]
+        if !matches!(&received, Ok(Ok(_))) && key.stopped_before_http() {
+            attempt.summary.http_write = HttpWrite::NotStarted;
+        }
         let received = received??;
 
         // A head returned by the in-progress poll remains evidence even if a stop raced it.

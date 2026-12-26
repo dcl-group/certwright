@@ -159,6 +159,21 @@ pub struct PinEvidence {
     pub released: Option<ReleaseKind>,
 }
 
+/// Whether this attempt could have started writing its HTTP request.
+///
+/// This describes one exchange, including a nonce or retry child. It says nothing about
+/// DNS, TCP or TLS traffic. It never refunds a dispatch or authorizes another request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum HttpWrite {
+    /// There was no transport handoff, or the bundled HTTPS connector stopped before
+    /// the request could reach its HTTP driver.
+    NotStarted,
+    /// A write was possible, including when a response was received. This also covers
+    /// any handoff to a custom transport, even one forwarding to the bundled connector.
+    Possible,
+}
+
 /// The furthest facts established for one allocated exchange.
 ///
 /// Commit flags record acknowledged outcomes. A missing acknowledgment may mean the underlying
@@ -180,6 +195,7 @@ pub struct AttemptSummary {
     pub purpose: Purpose,
     /// Furthest established observation.
     pub stage: Stage,
+    pub(crate) http_write: HttpWrite,
     /// The authenticated TLS selection for this attempt, even if HTTP later failed.
     /// Absent before a completed handshake or when a custom adapter did not report it.
     pub tls: Option<crate::NegotiatedTls>,
@@ -231,13 +247,26 @@ impl AttemptSummary {
         self.stage == Stage::Dispatched || self.handed_off()
     }
 
-    /// Whether the client handed the request to the transport. A wire write is possible.
+    /// Whether the client handed the request to the transport. This remains true if
+    /// the connector later proves that [HTTP never started](Self::http_write).
     #[must_use]
     pub fn handed_off(&self) -> bool {
         matches!(
             self.stage,
             Stage::PossibleWrite | Stage::Headers | Stage::BodyComplete | Stage::Validated
         )
+    }
+
+    /// The HTTP write boundary for this attempt, independent of [handoff](Self::handed_off).
+    ///
+    /// The bundled connector can establish [`HttpWrite::NotStarted`] even after a successful
+    /// TLS handshake. Missing TLS or response metadata alone never establishes this fact.
+    /// For hold recovery, persist [`crate::Settlement::may_have_lost_hold`] with the settlement.
+    /// A missing settlement requires reconciliation. Never use this observation to retry a
+    /// mutation, release a pin or clear an existing hold.
+    #[must_use]
+    pub const fn http_write(&self) -> HttpWrite {
+        self.http_write
     }
 
     // RFC 8555 §§7.3 and 7.3.1. A lookup requires 200. Only a pinned registration
@@ -298,6 +327,7 @@ impl AttemptSummary {
                 released: None,
             }),
             stage: Stage::Allocated,
+            http_write: HttpWrite::NotStarted,
             tls: None,
             status: None,
             metadata: None,

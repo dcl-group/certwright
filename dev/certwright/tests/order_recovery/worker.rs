@@ -371,7 +371,7 @@ async fn recover(store: &Inventory, client: &Host<'_>, account: &Active<'_>, run
                     accepted(&result, approved);
                 }
             } else if run.pending_order() {
-                dns::reconcile(store, client, account, &reply.value).await;
+                Box::pin(dns::reconcile(store, client, account, &reply.value)).await;
             } else if run.status() == OrderStatus::Invalid {
                 dns::inspect(store, client, account, &reply.value).await;
             } else if run.primary() {

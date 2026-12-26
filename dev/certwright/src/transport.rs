@@ -29,6 +29,12 @@ pub use either::{EitherBody, EitherTransport};
 pub(crate) use fields::{ResponseFields, RetryEvidence, RetryField, bodyless};
 pub use receipt::{Receipt, ReceiptMetadata, RefusalReceipt};
 
+// This type stays inside the private transport module. An external adapter cannot
+// implement the hidden selection hook, even when it delegates to HttpsTransport.
+#[cfg(feature = "https")]
+#[derive(Debug)]
+pub struct HttpWriteProbe(());
+
 /// One trusted, non-replaying HTTP adapter. Each dispatch permits at most one exchange.
 ///
 /// Enforce the supplied route, explicit trust, exact request target, original Host, User-Agent
@@ -41,6 +47,12 @@ pub use receipt::{Receipt, ReceiptMetadata, RefusalReceipt};
 pub trait Transport: Send + Sync {
     /// Suspended message and connection. Dropping this value must close the exchange.
     type Body: Send;
+
+    #[cfg(feature = "https")]
+    #[doc(hidden)]
+    fn __certwright_tracks_http_write(&self, _: HttpWriteProbe) -> bool {
+        false
+    }
 
     /// Declares the stable decoder policy before admission.
     fn framing_policy(&self) -> FramingPolicy;
@@ -162,6 +174,8 @@ struct Binding {
     target: Target,
     tls: OnceLock<NegotiatedTls>,
     duplicate_tls: AtomicBool,
+    #[cfg(feature = "https")]
+    http_write_possible: AtomicBool,
     accept: Option<&'static str>,
     #[cfg(feature = "mtc")]
     not_before: Option<SystemTime>,
@@ -182,6 +196,14 @@ impl fmt::Debug for Dispatched<'_> {
 }
 
 impl Dispatched<'_> {
+    // Irreversible, including when a later poll is cancelled or the first write fails.
+    #[cfg(feature = "https")]
+    pub(crate) fn begin_http(&self) {
+        self.binding
+            .http_write_possible
+            .store(true, Ordering::Release);
+    }
+
     /// Returns the admitted method.
     #[must_use]
     pub fn method(&self) -> Method {
@@ -537,6 +559,14 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
         target: plan.target().clone(),
         tls: OnceLock::new(),
         duplicate_tls: AtomicBool::new(false),
+        // A custom transport may send HTTP before forwarding this same request. Only
+        // the selected built-in connector owns the complete pre-HTTP interval.
+        #[cfg(feature = "https")]
+        http_write_possible: AtomicBool::new(
+            !client
+                .transport
+                .__certwright_tracks_http_write(HttpWriteProbe(())),
+        ),
         // RFC 8555 §7.4.2, MTC draft 09 §9.2 and RFC 9773 §4.1. A nonce child
         // carries the collection grant but never the parent's Accept field.
         accept: match plan.purpose() {
@@ -580,6 +610,11 @@ pub(crate) enum Opened<B> {
 }
 
 impl ResponseKey {
+    #[cfg(feature = "https")]
+    pub(crate) fn stopped_before_http(&self) -> bool {
+        !self.0.http_write_possible.load(Ordering::Acquire)
+    }
+
     pub(crate) fn tls(&self) -> Option<NegotiatedTls> {
         self.0.tls.get().copied()
     }

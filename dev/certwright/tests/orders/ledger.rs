@@ -6,9 +6,9 @@ use aws_lc_rs::digest::{SHA256, digest};
 use certwright::{
     AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptId,
     AttemptOrigin, AttemptSummary, BindingConflict, Certainty, CloseRequest, CollectionBudget,
-    Dispatch, DispatchRequest, Evidence, ExclusionWitness, FinalizeRetry, Issuance, JournalId,
-    Method, Observation, ObservationId, ObservationKind, Observer, OperationId, PinId, PinPurpose,
-    Plan, Purpose, Receipt, Settlement, Stage, UnsentProof, VolatileObserver,
+    Dispatch, DispatchRequest, Evidence, ExclusionWitness, FinalizeRetry, HttpWrite, Issuance,
+    JournalId, Method, Observation, ObservationId, ObservationKind, Observer, OperationId, PinId,
+    PinPurpose, Plan, Purpose, Receipt, Settlement, Stage, UnsentProof, VolatileObserver,
 };
 
 #[path = "budget.rs"]
@@ -650,7 +650,10 @@ impl Observer for Journal {
             assert!(!settlement.may_have_lost_hold());
         }
         if settlement.attempt().handed_off() && !settlement.attempt().headers_recorded {
-            assert!(settlement.may_have_lost_hold());
+            assert_eq!(
+                settlement.may_have_lost_hold(),
+                settlement.attempt().http_write() == HttpWrite::Possible
+            );
         }
         if let Some(page) = response.page() {
             assert_eq!(plan.purpose(), Purpose::ListOrders);

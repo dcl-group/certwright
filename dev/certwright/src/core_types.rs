@@ -192,7 +192,8 @@ pub enum Stage {
     Signed,
     /// The observer recorded dispatch and charged the attempt.
     Dispatched,
-    /// Transport handoff allowed a request write.
+    /// Transport handoff allowed a request write. An [attempt](crate::AttemptSummary::http_write)
+    /// can later establish that HTTP did not start without changing this stage.
     PossibleWrite,
     /// A final response head was observed, possibly with refused framing.
     Headers,

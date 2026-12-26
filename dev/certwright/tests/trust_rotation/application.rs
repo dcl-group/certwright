@@ -13,10 +13,10 @@ use certwright::{
     AccountClaim, AccountReference, AccountRole, AdapterError, AdapterResult, Admission,
     AdmissionRequest, Allocation, AllocationRequest, AttemptId, AttemptOrigin, CancelSignal,
     Certainty, CloseRequest, Confirmed, DirectorySnapshot, Dispatch, DispatchRequest, Evidence,
-    ExclusionWitness, FailureKind, JournalId, Method, Observation, ObservationKind, Observer,
-    OperationContext, OperationId, PinBinding, PinReservation, Plan, ProfileSelection, ProviderId,
-    Purpose, Receipt, Registry, RegistryError, RegistryId, RegistryResult, ReleaseProof, Scope,
-    Settlement, UnsentProof,
+    ExclusionWitness, FailureKind, HttpWrite, JournalId, Method, Observation, ObservationKind,
+    Observer, OperationContext, OperationId, PinBinding, PinReservation, Plan, ProfileSelection,
+    ProviderId, Purpose, Receipt, Registry, RegistryError, RegistryId, RegistryResult,
+    ReleaseProof, Scope, Settlement, UnsentProof,
 };
 
 #[derive(Clone)]
@@ -419,7 +419,8 @@ impl Observer for Journal<'_> {
         } else if row.status.is_none() {
             assert_eq!(request.failure(), Some(FailureKind::TlsCertificate));
             assert_eq!(request.body_charge(), request.body_limit());
-            assert!(request.may_have_lost_hold());
+            assert_eq!(attempt.http_write(), HttpWrite::NotStarted);
+            assert!(!request.may_have_lost_hold());
         } else {
             assert_eq!(request.failure(), None);
             assert_eq!(Some(request.body_charge()), attempt.body_bytes);

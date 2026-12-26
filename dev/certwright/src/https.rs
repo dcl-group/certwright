@@ -305,6 +305,10 @@ async fn connect_before<T>(
 impl<R: Resolver> Transport for HttpsTransport<R> {
     type Body = HttpsBody;
 
+    fn __certwright_tracks_http_write(&self, _: crate::transport::HttpWriteProbe) -> bool {
+        true
+    }
+
     fn framing_policy(&self) -> FramingPolicy {
         FramingPolicy::NormalizedHttp1
     }
@@ -349,6 +353,9 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
             .checked_add(request.limits().connect_timeout())
             .ok_or(AdapterError::Deadline)?;
         let stream = connect_before(deadline, self.connect(&request, &input, deadline)).await?;
+        // Only this driver can write the request. Close the proof window before
+        // giving it either the authenticated connection or the HTTP message.
+        request.begin_http();
         let response = driver::send(stream, input, wire, || request.check()).await?;
         let (head, body) = response.into_parts();
         let status = head.status.as_u16();

@@ -74,6 +74,14 @@ impl<L, R> fmt::Debug for EitherBody<L, R> {
 impl<L: Transport, R: Transport> Transport for EitherTransport<L, R> {
     type Body = EitherBody<L::Body, R::Body>;
 
+    #[cfg(feature = "https")]
+    fn __certwright_tracks_http_write(&self, probe: super::HttpWriteProbe) -> bool {
+        match &self.0 {
+            Branch::Left(t) => t.__certwright_tracks_http_write(probe),
+            Branch::Right(t) => t.__certwright_tracks_http_write(probe),
+        }
+    }
+
     fn framing_policy(&self) -> FramingPolicy {
         match &self.0 {
             Branch::Left(t) => t.framing_policy(),

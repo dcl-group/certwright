@@ -9,9 +9,9 @@ use std::{
 
 use crate::{
     AccountClaim, AdapterError, AdapterResult, AttemptId, AttemptSummary, CancelSignal, Clock,
-    CorrelationToken, Deadline, DeadlineError, Deferral, ExclusionWitness, FailureKind, JournalId,
-    Method, OperationContext, OperationId, PinBinding, PinIntent, Purpose, Receipt, Rejection,
-    Scope, Target, TermsConsent, client::DirectoryGuard, clock::Time, nonce::Freshness,
+    CorrelationToken, Deadline, DeadlineError, Deferral, ExclusionWitness, FailureKind, HttpWrite,
+    JournalId, Method, OperationContext, OperationId, PinBinding, PinIntent, Purpose, Receipt,
+    Rejection, Scope, Target, TermsConsent, client::DirectoryGuard, clock::Time, nonce::Freshness,
 };
 
 // Never format a callback's target, correlation token, identity or scheduling policy.
@@ -1076,6 +1076,10 @@ impl Settlement<'_> {
 
     /// Whether this attempt can conceal an unacknowledged hold.
     ///
+    /// A proven [`HttpWrite::NotStarted`] rules out a hidden response even after transport
+    /// handoff. This changes neither [the charge](Self::body_charge) nor mutation certainty.
+    /// Commit the decision with this settlement before relying on it after a restart.
+    ///
     /// Reconcile the journal, block the scope or apply a positive recovery deferral before
     /// further work. An interrupted read can hide a body-only rate limit. Do not fabricate
     /// a problem or infer a delay from unread bytes. A false result never waives a hold
@@ -1083,7 +1087,7 @@ impl Settlement<'_> {
     #[must_use]
     pub fn may_have_lost_hold(&self) -> bool {
         let attempt = self.attempt;
-        if !attempt.handed_off() {
+        if attempt.http_write() == HttpWrite::NotStarted {
             return false;
         }
         if !attempt.headers_recorded || self.failure == Some(FailureKind::Observer) {
