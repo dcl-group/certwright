@@ -125,6 +125,12 @@ impl IssuePlan {
         if self.expires.is_some_and(|end| now >= end) {
             return Err(FailureKind::Deadline);
         }
+        #[cfg(feature = "mtc")]
+        if let Issuance::Download(download) = &self.action
+            && let Some(poll) = download.poll()
+        {
+            poll.check_time(now)?;
+        }
         if self.guard.as_ref().is_some_and(|guard| !guard.live()) || !self.active.live() {
             return Err(FailureKind::BindingMismatch);
         }

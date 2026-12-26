@@ -134,7 +134,7 @@ impl Collection {
             return Err(FailureKind::PolicyDenied);
         }
         if let Some(path) = request.path()
-            && (self.formats != Formats::PemChain
+            && (self.formats == Formats::LocalPebble
                 || !matches!(self.state(&self.target), Some(State::Completed(id, _))
                     if *id == path.primary_attempt())
                 || !matches!(self.state(path.source_metadata().target()),

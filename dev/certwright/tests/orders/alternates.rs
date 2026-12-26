@@ -28,7 +28,7 @@ const BOTH: &str =
     "<../issuer/%62?q=%2f&q=%2F>; rel=alternate, <../issuer/%62?q=%2F&q=%2f>; rel=alternate";
 const ONE: &str = "<../issuer/%62?q=%2f&q=%2F>; rel=alternate";
 
-fn grant(p: &Peer, paths: usize, bytes: usize, attempts: u32) -> CollectionBudget {
+pub(super) fn grant(p: &Peer, paths: usize, bytes: usize, attempts: u32) -> CollectionBudget {
     let limits = p
         .client
         .limits()

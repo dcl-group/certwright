@@ -46,7 +46,7 @@ pub enum LinkStatus {
 pub enum Relation {
     /// A certificate alternate (RFC 8555 §7.4.2).
     Alternate,
-    /// An inert optional alternate (MTC draft 09 §9.1).
+    /// An optional alternate (MTC draft 09 §9.1). Inert in conventional collections.
     OptionalAlternate,
     /// A subsequent page (RFC 8555 §7.1.2.1).
     Next,

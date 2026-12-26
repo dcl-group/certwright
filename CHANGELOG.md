@@ -8,6 +8,8 @@
   It preserves the binary list, typed anchor IDs and group ranges, and unknown entries.
 - Applications can select MTC draft 09 for one advertised profile and leaf algorithm. Choose
   extended PEM only or explicitly allow ordinary PEM. Neither policy changes classic orders.
+- Each optional path can return a separately scheduled HTTP 202. Shared destinations retain one
+  timer, the original collection grant and every applicable ordinary leaf constraint.
 
 ## 0.1.0 - 2026-12-24
 

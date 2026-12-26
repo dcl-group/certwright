@@ -762,16 +762,25 @@ impl DispatchRequest<'_> {
     }
 
     pub(super) fn sample(&self, domain: &Deadline) -> AdapterResult<DispatchTime> {
-        let expired = self
-            .plan()
-            .expires_at()
-            .is_some_and(|end| self.permit.request.time.utc() >= end);
+        let window = self.plan().expires_at().and_then(|end| {
+            let now = self.permit.request.time.utc();
+            if now >= end {
+                return Some(FailureKind::Deadline);
+            }
+            #[cfg(feature = "mtc")]
+            if let Some(poll) = self.plan().download().and_then(crate::Download::poll) {
+                return poll.check_time(now).err();
+            }
+            None
+        });
         let cancelled = self.stop.is_cancelled();
         let now = self.permit.request.time.now_in(domain)?;
         let refusal = if cancelled {
             Some(FailureKind::Cancelled)
-        } else if expired || self.plan().deadline().reached(now) {
+        } else if self.plan().deadline().reached(now) {
             Some(FailureKind::Deadline)
+        } else if window.is_some() {
+            window
         } else if self.permit.expiry.reached(now) {
             Some(FailureKind::PermitExpired)
         } else {

@@ -1,0 +1,189 @@
+//! Polling is an explicit caller decision. An optional 202 never starts a timer or a request.
+
+use std::time::SystemTime;
+
+use crate::{CollectionBudget, FailureKind, ObservationId, Target};
+
+/// Shared timing evidence for one optional destination (MTC draft 09 §9.1).
+/// All references to the same URL in this collection observe the same schedule.
+#[derive(Clone, Eq, PartialEq)]
+pub struct PollSchedule {
+    pub(super) target: Target,
+    pub(super) budget: CollectionBudget,
+    pub(super) attempt: ObservationId,
+    pub(super) observed_at: SystemTime,
+    pub(super) next_poll: Option<SystemTime>,
+}
+
+redacted!(PollSchedule);
+
+impl PollSchedule {
+    /// The exact pending destination. Keep it in protected storage.
+    #[must_use]
+    pub const fn target(&self) -> &Target {
+        &self.target
+    }
+
+    /// Original collection grant and deadline, shared across every poll.
+    #[must_use]
+    pub const fn budget(&self) -> &CollectionBudget {
+        &self.budget
+    }
+
+    /// Journal and signed attempt that returned the latest optional 202.
+    #[must_use]
+    pub const fn observed_by(&self) -> ObservationId {
+        self.attempt
+    }
+
+    /// UTC receipt time of that attempt.
+    #[must_use]
+    pub const fn observed_at(&self) -> SystemTime {
+        self.observed_at
+    }
+
+    /// Earliest time from the original response. An absent value needs caller policy.
+    #[must_use]
+    pub const fn next_poll(&self) -> Option<SystemTime> {
+        self.next_poll
+    }
+
+    /// Apply a caller scheduling decision without performing any I/O.
+    ///
+    /// Persist the decision and enforce any additional holds in the observer.
+    /// Without usable advice choose a positive wait after receipt. A valid zero
+    /// Retry-After can authorize the receipt instant itself (RFC 9110 §10.2.3).
+    ///
+    /// # Errors
+    ///
+    /// Rejects a time before the required delay, a missing fallback delay, or a time
+    /// at or beyond the collection expiry.
+    pub fn approve(&self, not_before: SystemTime) -> Result<PollApproval, FailureKind> {
+        if not_before >= self.budget.expires() {
+            return Err(FailureKind::Deadline);
+        }
+        if self
+            .next_poll
+            .map_or(not_before <= self.observed_at, |earliest| {
+                not_before < earliest
+            })
+        {
+            return Err(FailureKind::PolicyDenied);
+        }
+        Ok(PollApproval {
+            schedule: self.clone(),
+            not_before,
+        })
+    }
+}
+
+/// One explicit scheduling decision for a particular pending response.
+/// A later 202, completion or a different collection invalidates this decision.
+/// This value cannot authorize dispatch or replenish any credit.
+#[derive(Clone)]
+pub struct PollApproval {
+    schedule: PollSchedule,
+    not_before: SystemTime,
+}
+
+redacted!(PollApproval);
+
+impl PollApproval {
+    /// Original timer and exact target approved by the caller.
+    #[must_use]
+    pub const fn schedule(&self) -> &PollSchedule {
+        &self.schedule
+    }
+
+    /// The caller's additional UTC floor, including the original Retry-After.
+    #[must_use]
+    pub const fn not_before(&self) -> SystemTime {
+        self.not_before
+    }
+}
+
+/// An additional MTC path read (MTC draft 09 §9.1).
+/// No outcome implies trust or identifies the proof type.
+#[derive(Clone)]
+#[non_exhaustive]
+pub enum MtcPath {
+    /// An unverified 200 candidate. The consumer must check the same issuance
+    /// independently before associating it with the accepted primary.
+    Complete(super::Alternate),
+    /// A complete optional 202. Preserve the primary and schedule separately.
+    Pending(PendingDownload),
+}
+
+redacted!(MtcPath);
+
+/// Receipt of a fully consumed optional 202. Its body has been discarded.
+/// This evidence supplies no certificate and grants no outgoing path.
+#[derive(Clone)]
+pub struct PendingDownload(std::sync::Arc<PendingResponse>);
+
+redacted!(PendingDownload);
+
+struct PendingResponse {
+    schedule: PollSchedule,
+    advertised_by: ObservationId,
+    metadata: crate::ReceiptMetadata,
+    bytes: usize,
+}
+
+impl PendingDownload {
+    pub(super) fn new(
+        path: &super::PathRef,
+        attempt: ObservationId,
+        head: &crate::ReceiptMetadata,
+        bytes: usize,
+    ) -> Result<Self, FailureKind> {
+        // MTC draft 09 §9.1 and design §11.2. Only a scoped, exclusively optional
+        // destination can be pending. Metadata on this body never supplies a new path.
+        if head.status() != 202
+            || head.target() != path.url()
+            || head.scope() != path.source_metadata().scope()
+            || attempt.journal() != path.primary_attempt().journal()
+            || bytes > path.budget().byte_limit()
+        {
+            return Err(FailureKind::BindingMismatch);
+        }
+        let schedule = PollSchedule {
+            target: head.target().clone(),
+            budget: *path.budget(),
+            attempt,
+            observed_at: head.observed_at(),
+            next_poll: head.advice().earliest(),
+        };
+        path.remember_poll(&schedule)?;
+        Ok(Self(std::sync::Arc::new(PendingResponse {
+            schedule,
+            advertised_by: path.source_attempt(),
+            metadata: head.clone(),
+            bytes,
+        })))
+    }
+
+    /// The latest scheduling facts for this target. Save them with its ledger entry.
+    #[must_use]
+    pub fn schedule(&self) -> &PollSchedule {
+        &self.0.schedule
+    }
+
+    /// The source that advertised this destination, distinct from the pending attempt.
+    #[must_use]
+    pub fn advertised_by(&self) -> ObservationId {
+        self.0.advertised_by
+    }
+
+    /// Checked response head, including the original Retry-After classification.
+    #[must_use]
+    pub fn metadata(&self) -> &crate::ReceiptMetadata {
+        &self.0.metadata
+    }
+
+    /// Measured body size to settle under the original collection.
+    #[must_use]
+    pub fn body_bytes(&self) -> usize {
+        self.0.bytes
+    }
+}

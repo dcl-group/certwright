@@ -87,6 +87,8 @@ pub use ari::{AriIdentifier, AriInputError, RenewalInfo};
 #[cfg(feature = "mtc")]
 pub use certificate::properties::*;
 pub use certificate::{Alternate, CollectionBudget, Download, Formats, PathRef, Primary};
+#[cfg(feature = "mtc")]
+pub use certificate::{MtcPath, PendingDownload, PollApproval, PollSchedule};
 pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};
 pub use contacts::{ContactError, ContactUpdate, Contacts, ObservedContacts};

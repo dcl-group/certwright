@@ -153,7 +153,7 @@ impl<'a> Replay<'a> {
             .sources
             .iter()
             .map(|source| (source.head.target(), source.edges.as_slice()));
-        let accepted = graph::accepted(&head, &prior);
+        let accepted = graph::accepted(&head, &prior, receipt.formats);
         if accepted.len() != receipt.edges.len() {
             return Err(ResumeError::BindingMismatch);
         }

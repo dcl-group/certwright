@@ -25,6 +25,9 @@ mod finalize;
 mod ledger;
 #[path = "orders/listing.rs"]
 mod listing;
+#[cfg(feature = "mtc")]
+#[path = "orders/mtc.rs"]
+mod mtc;
 #[path = "orders/peer.rs"]
 mod peer;
 #[path = "orders/pki.rs"]

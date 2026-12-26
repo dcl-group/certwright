@@ -14,10 +14,13 @@ use crate::{
 
 use super::Candidate;
 
+#[cfg(feature = "mtc")]
+mod polling;
+
 // Design §§4.3 and 10.1. At most 16 successful sources with 32 links each.
 pub(crate) const MAX_EDGES: usize = 512;
 
-/// One ordinary alternate advertised by an original, successfully retrieved chain.
+/// One alternate advertised by an original, successfully retrieved chain.
 ///
 /// Preserve the advertising attempt and all its applicable relations separately
 /// from the destination's fetch attempt. A URL, digest or header alone cannot
@@ -85,6 +88,18 @@ impl PathRef {
         &self.primary().budget
     }
 
+    /// Ordered negotiation policy of the original collection.
+    #[must_use]
+    pub fn formats(&self) -> Formats {
+        self.primary().formats
+    }
+
+    pub(super) fn check_leaf(&self, leaf: &[u8]) -> Result<(), FailureKind> {
+        let graph = self.collection.lock()?;
+        graph.check_edge(self)?;
+        graph.check_leaf(self.url(), leaf)
+    }
+
     /// Snapshot of all accepted advertising attempts for this exact destination,
     /// in publication order. A durable observer must compare each with its own
     /// protected receipt and edge records. Another source can arrive concurrently.
@@ -133,11 +148,12 @@ impl PathRef {
         routing: &RoutingPolicy,
         limits: &Limits,
     ) -> Result<(), FailureKind> {
-        if request.formats() != Formats::PemChain {
+        if request.formats() == Formats::LocalPebble {
             return Err(FailureKind::Unsupported);
         }
         let root = self.primary();
-        if request.budget() != &root.budget
+        if request.formats() != root.formats
+            || request.budget() != &root.budget
             || request.certificate().url() != root.metadata.target()
             || request.certificate().order().observed_by() != root.certificate.order().observed_by()
             || root.metadata.scope() != routing.scope()
@@ -153,8 +169,12 @@ impl PathRef {
 
     // Only the operation owns a strong reference. A dropped future cannot be
     // kept active by clones of its plan. The journal fences any unresolved debit.
-    pub(super) fn begin(&self) -> Result<Arc<()>, FailureKind> {
+    pub(super) fn begin(&self, request: &Download) -> Result<Arc<()>, FailureKind> {
         let mut graph = self.collection.lock()?;
+        graph.check_edge(self)?;
+        if request.target() != self.url() {
+            return Err(FailureKind::BindingMismatch);
+        }
         if graph.completed(self.primary(), self.url())?.is_some() {
             return Err(FailureKind::PolicyDenied);
         }
@@ -164,6 +184,8 @@ impl PathRef {
                 Deferral::new(Duration::from_secs(1)).map_err(|_| FailureKind::PolicyDenied)?,
             ));
         }
+        #[cfg(feature = "mtc")]
+        graph.check_approval(self, request.poll())?;
         let owner = Arc::new(());
         graph
             .active
@@ -265,6 +287,8 @@ struct Source {
 struct Graph {
     sources: Vec<Source>,
     active: Vec<(Target, Weak<()>)>,
+    #[cfg(feature = "mtc")]
+    pending: Vec<super::PollSchedule>,
     edges: usize,
 }
 
@@ -277,7 +301,7 @@ impl Graph {
             .iter()
             .any(|node| Arc::ptr_eq(&node.candidate, source) && node.edges.contains(path.url()))
             || info.link_status() != LinkStatus::Valid
-            || !path.relations().contains(&Relation::Alternate)
+            || !actionable(path.relations(), path.formats())
             || !info
                 .links()
                 .iter()
@@ -286,6 +310,33 @@ impl Graph {
             return Err(FailureKind::BindingMismatch);
         }
         source.check_against(path.primary())
+    }
+
+    fn incoming<'a>(&'a self, url: &'a Target) -> impl Iterator<Item = (&'a Candidate, &'a Link)> {
+        self.sources.iter().filter_map(move |node| {
+            if !node.edges.contains(url) {
+                return None;
+            }
+            let link = node
+                .candidate
+                .metadata
+                .info()
+                .links()
+                .iter()
+                .find(|link| link.resolved() == url)?;
+            Some((node.candidate.as_ref(), link))
+        })
+    }
+
+    // RFC 8555 §7.4.2 binds an ordinary edge to the advertising leaf. MTC draft 09 §9.1
+    // can introduce a distinct leaf through an optional edge. Check every incoming edge.
+    fn check_leaf(&self, url: &Target, leaf: &[u8]) -> Result<(), FailureKind> {
+        if self.incoming(url).any(|(source, link)| {
+            link.relations().contains(&Relation::Alternate) && source.leaf != leaf
+        }) {
+            return Err(FailureKind::BindingMismatch);
+        }
+        Ok(())
     }
 
     // Every incoming edge shares the original artifact, even if it appeared after
@@ -303,6 +354,7 @@ impl Graph {
             return Ok(None);
         };
         node.candidate.check_against(root)?;
+        self.check_leaf(url, &node.candidate.leaf)?;
         Ok(Some(node.candidate.observed_by))
     }
 
@@ -314,6 +366,12 @@ impl Graph {
         let root = &collection.primary;
         let url = candidate.metadata.target();
         candidate.check_against(root)?;
+        if !self.sources.is_empty() {
+            if self.incoming(url).next().is_none() {
+                return Err(FailureKind::BindingMismatch);
+            }
+            self.check_leaf(url, &candidate.leaf)?;
+        }
         if self.sources.len() >= root.budget.path_limit() {
             return Err(FailureKind::BudgetExhausted);
         }
@@ -331,8 +389,16 @@ impl Graph {
             .sources
             .iter()
             .map(|node| (node.candidate.metadata.target(), node.edges.as_slice()));
-        for link in accepted(&candidate.metadata, &prior) {
-            self.completed(root, link.resolved())?;
+        for link in accepted(&candidate.metadata, &prior, root.formats) {
+            if self.completed(root, link.resolved())?.is_some()
+                && link.relations().contains(&Relation::Alternate)
+                && self.sources.iter().any(|node| {
+                    node.candidate.metadata.target() == link.resolved()
+                        && node.candidate.leaf != candidate.leaf
+                })
+            {
+                return Err(FailureKind::BindingMismatch);
+            }
             edges.push(link.resolved().clone());
             paths.push(PathRef {
                 collection: Arc::clone(collection),
@@ -341,6 +407,8 @@ impl Graph {
             });
         }
         self.add_edges(edges.len())?;
+        #[cfg(feature = "mtc")]
+        self.pending.retain(|poll| poll.target() != url);
         self.sources.push(Source {
             candidate: Arc::clone(candidate),
             edges,
@@ -364,6 +432,7 @@ impl Graph {
 pub(crate) fn accepted<'a, 'b>(
     head: &'a ReceiptMetadata,
     prior: &(impl Iterator<Item = (&'b Target, &'b [Target])> + Clone),
+    formats: Formats,
 ) -> Vec<&'a Link> {
     let info = head.info();
     if info.link_status() != LinkStatus::Valid {
@@ -382,24 +451,32 @@ pub(crate) fn accepted<'a, 'b>(
     info.links()
         .iter()
         .filter(|link| {
-            link.relations().contains(&Relation::Alternate) && !ancestors.contains(&link.resolved())
+            actionable(link.relations(), formats) && !ancestors.contains(&link.resolved())
         })
         .collect()
+}
+
+// MTC draft 09 §9.1. In classic collections an optional relation remains inert.
+fn actionable(relations: &[Relation], formats: Formats) -> bool {
+    relations.contains(&Relation::Alternate)
+        || (formats.is_mtc() && relations.contains(&Relation::OptionalAlternate))
 }
 
 impl Candidate {
     // RFC 8555 §7.4.2 and design §8.2. Reuse requires the exact ordinary leaf
     // and a completed response in this collection and order observation.
     fn check_against(&self, primary: &Self) -> Result<(), FailureKind> {
-        if self.formats != Formats::PemChain
+        if self.formats != primary.formats
+            || self.formats == Formats::LocalPebble
+            || self.formats != self.certificate.order().reference().intent().formats()
             || self.budget != primary.budget
             || self.observed_by.journal() != primary.observed_by.journal()
             || self.certificate.order().observed_by() != primary.certificate.order().observed_by()
             || self.certificate.url() != primary.metadata.target()
             || self.metadata.scope() != primary.metadata.scope()
             || self.metadata.status() != 200
-            || !self.metadata.info().accepts_pem_chain()
-            || self.leaf != primary.leaf
+            || !self.formats.permits(self.metadata.info())
+            || (!self.formats.is_mtc() && self.leaf != primary.leaf)
         {
             return Err(FailureKind::BindingMismatch);
         }

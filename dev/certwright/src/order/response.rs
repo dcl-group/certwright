@@ -53,12 +53,23 @@ impl IssuanceEvidence {
         }
     }
 
-    /// A complete unverified ordinary alternate. Join its advertising and fetch attempts
+    /// A complete unverified alternate. Join its advertising and fetch attempts
     /// separately. Only the successful operation result can supply further path references.
     #[must_use]
     pub const fn alternate(&self) -> Option<&crate::Alternate> {
         match &self.download {
             Some(DownloadEvidence::Alternate(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// A complete optional 202 for a separately scheduled path. Authenticate the
+    /// target and the applicable incoming constraints before committing the timer.
+    #[cfg(feature = "mtc")]
+    #[must_use]
+    pub const fn pending_download(&self) -> Option<&crate::PendingDownload> {
+        match &self.download {
+            Some(DownloadEvidence::Pending(value)) => Some(value),
             _ => None,
         }
     }

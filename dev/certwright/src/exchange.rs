@@ -709,6 +709,39 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
         Ok(())
     }
 
+    fn permits_body(&self, head: &ReceiptMetadata) -> bool {
+        // RFC 8555 §§6.7 and 7.1.1. Body-bearing success requires an accepted
+        // representation plus the operation's own status and resource checks.
+        match head.status() {
+            // RFC 8555 §7.4.2. A download has its own success representation.
+            200 if self.plan.purpose() == Purpose::Download => self
+                .plan
+                .download()
+                .is_some_and(|request| request.formats().permits(head.info())),
+            // MTC draft 09 §9.1. Charge and discard the bounded body, then recheck
+            // all live relations. An ordinary constraint still rejects the 202.
+            #[cfg(feature = "mtc")]
+            202 if self.plan.purpose() == Purpose::Download => {
+                self.plan.download().is_some_and(|request| {
+                    request.formats().is_mtc()
+                        && request.path().is_some()
+                        && head.info().accepts_coding()
+                })
+            }
+            // RFC 8555 §7.6. Read through end of message before confirming an empty
+            // response. No media type is required, but the coding must still be usable.
+            200 if self.plan.purpose() == Purpose::RevokeCert => head.info().accepts_coding(),
+            200 => head.info().accepts_json(),
+            201 if self.plan.method() == Method::Post
+                && matches!(self.plan.purpose(), Purpose::NewAccount | Purpose::NewOrder) =>
+            {
+                head.info().accepts_json()
+            }
+            400..=599 => head.info().accepts_problem(),
+            _ => false,
+        }
+    }
+
     async fn decode_response<R>(
         &self,
         deadline: &Deadline,
@@ -756,27 +789,7 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                 });
             }
         }
-        // RFC 8555 §§6.7 and 7.1.1. Body-bearing success requires an accepted
-        // representation plus the operation's own status and resource checks.
-        let permitted = match status {
-            // RFC 8555 §7.4.2. A download has its own success representation.
-            200 if self.plan.purpose() == Purpose::Download => self
-                .plan
-                .download()
-                .is_some_and(|request| request.formats().permits(head.info())),
-            // RFC 8555 §7.6. Read through end of message before confirming an empty
-            // response. No media type is required, but the coding must still be usable.
-            200 if self.plan.purpose() == Purpose::RevokeCert => head.info().accepts_coding(),
-            200 => head.info().accepts_json(),
-            201 if self.plan.method() == Method::Post
-                && matches!(self.plan.purpose(), Purpose::NewAccount | Purpose::NewOrder) =>
-            {
-                head.info().accepts_json()
-            }
-            400..=599 => head.info().accepts_problem(),
-            _ => false,
-        };
-        if !permitted {
+        if !self.permits_body(head) {
             return Err(FailureKind::InvalidResponse);
         }
         let Some((body, Some(limits))) = stream else {

@@ -150,6 +150,8 @@ pub struct Dispatched<'a> {
 struct Binding {
     target: Target,
     accept: Option<&'static str>,
+    #[cfg(feature = "mtc")]
+    not_before: Option<SystemTime>,
     policy: FramingPolicy,
     purpose: Purpose,
     method: Method,
@@ -254,6 +256,11 @@ impl Dispatched<'_> {
             }
             if utc >= end {
                 return Err(FailureKind::Deadline);
+            }
+            // MTC draft 09 §9.1. A backward clock jump cannot advance the scheduled visit.
+            #[cfg(feature = "mtc")]
+            if self.binding.not_before.is_some_and(|floor| utc < floor) {
+                return Err(FailureKind::PolicyDenied);
             }
         }
         // Share the last tick with nonce freshness at handoff. A preflight, clock
@@ -508,6 +515,11 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
         method: plan.method(),
         body_limit: receipt.body_limit(),
         expires: plan.expires_at(),
+        #[cfg(feature = "mtc")]
+        not_before: plan
+            .download()
+            .and_then(crate::Download::poll)
+            .map(crate::PollApproval::not_before),
     });
     let request = Dispatched {
         binding: Arc::clone(&binding),

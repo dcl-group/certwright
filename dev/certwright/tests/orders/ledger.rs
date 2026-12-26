@@ -198,7 +198,7 @@ fn check_collection(plan: &Plan, expected: Option<CollectionBudget>) {
                     .min(order.details().expires().unwrap())
             )
         );
-        assert_eq!(request.formats(), certwright::Formats::PemChain);
+        assert_eq!(request.formats(), order.reference().intent().formats());
         assert!(plan.binding().is_none());
         if plan.purpose() == Purpose::Download {
             assert!(matches!(plan.issuance(), Some(Issuance::Download(_))));
@@ -210,7 +210,17 @@ fn check_collection(plan: &Plan, expected: Option<CollectionBudget>) {
                 assert_eq!(path.primary_attempt().journal(), plan.journal());
                 assert_eq!(path.source_metadata().scope(), plan.scope());
                 assert_eq!(path.source_metadata().status(), 200);
-                assert!(path.relations().contains(&certwright::Relation::Alternate));
+                assert!(
+                    path.relations().contains(&certwright::Relation::Alternate)
+                        || (request.formats().is_mtc()
+                            && path
+                                .relations()
+                                .contains(&certwright::Relation::OptionalAlternate))
+                );
+                #[cfg(feature = "mtc")]
+                if let Some(approval) = request.poll() {
+                    assert_eq!(path.pending().unwrap().as_ref(), Some(approval.schedule()));
+                }
                 assert!(
                     path.source_metadata()
                         .info()
@@ -650,6 +660,16 @@ impl Observer for Journal {
             assert_ne!(alternate.observed_by(), alternate.advertised_by());
             assert_eq!(settlement.body_charge(), alternate.pem().len());
             assert!(alternate.paths().is_empty() && response.primary().is_none());
+        }
+        #[cfg(feature = "mtc")]
+        if let Some(pending) = response.pending_download() {
+            let path = plan.download().unwrap().path().unwrap();
+            assert_eq!(pending.metadata().status(), 202);
+            assert_eq!(pending.schedule().observed_by(), id);
+            assert_eq!(pending.advertised_by(), path.source_attempt());
+            assert_eq!(pending.schedule().target(), plan.target());
+            assert_eq!(pending.body_bytes(), settlement.body_charge());
+            assert!(response.primary().is_none() && response.alternate().is_none());
         }
         check_validation_evidence(&settlement, id);
         if plan.purpose() == Purpose::ReadOrder

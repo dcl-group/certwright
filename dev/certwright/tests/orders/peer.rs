@@ -189,6 +189,46 @@ pub(super) fn both(requests: usize, effects: &[usize], case: impl Fn(&Peer, &Bou
     );
 }
 
+#[cfg(feature = "mtc")]
+pub(super) fn mtc(
+    formats: certwright::Formats,
+    requests: usize,
+    case: impl Fn(&Peer, &Bound<'_>, certwright::MtcCapability),
+) {
+    mtc_script(formats, requests, &[3, 5], NOW, case);
+}
+
+#[cfg(feature = "mtc")]
+pub(super) fn mtc_script(
+    formats: certwright::Formats,
+    requests: usize,
+    effects: &[usize],
+    utc: u64,
+    case: impl Fn(&Peer, &Bound<'_>, certwright::MtcCapability),
+) {
+    series(
+        requests,
+        effects,
+        None,
+        |version| {
+            let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+            let mut p = Peer::new(version, key, None);
+            p.utc.store(utc, Relaxed);
+            let capability = certwright::MtcCapability::new(
+                p.client.scope(),
+                PROFILE,
+                certwright::KeyAlgorithm::MlDsa44,
+                formats,
+                p.client.limits(),
+            )
+            .unwrap();
+            p.client = p.client.with_mtc(capability.clone());
+            (p, capability)
+        },
+        case,
+    );
+}
+
 pub(super) fn with_key<T>(
     requests: usize,
     effects: &[usize],

@@ -27,7 +27,12 @@ macro_rules! redacted {
 
 pub(crate) mod graph;
 #[cfg(feature = "mtc")]
+mod poll;
+#[cfg(feature = "mtc")]
 pub(crate) mod properties;
+#[cfg(feature = "mtc")]
+pub use poll::*;
+
 pub use graph::PathRef;
 
 /// Ordered representation policy bound to every request in a collection.
@@ -212,6 +217,8 @@ impl CollectionBudget {
 pub struct Download {
     pub(crate) certificate: CertificateRef,
     path: Option<PathRef>,
+    #[cfg(feature = "mtc")]
+    poll: Option<Arc<PollApproval>>,
     formats: Formats,
     budget: CollectionBudget,
 }
@@ -233,10 +240,18 @@ impl Download {
             .map_or_else(|| self.certificate.url(), PathRef::url)
     }
 
-    /// The observed incoming edge for an ordinary alternate. A primary has no incoming edge.
+    /// The observed incoming edge for an alternate. A primary has no incoming edge.
     #[must_use]
     pub const fn path(&self) -> Option<&PathRef> {
         self.path.as_ref()
+    }
+
+    /// The exact pending response and caller decision for this poll, if any.
+    /// Check them against the complete protected target state at admission and dispatch.
+    #[cfg(feature = "mtc")]
+    #[must_use]
+    pub fn poll(&self) -> Option<&PollApproval> {
+        self.poll.as_deref()
     }
 
     /// Exact format selection for the entire collection.
@@ -262,10 +277,11 @@ pub struct Primary(Chain);
 
 redacted!(Primary);
 
-/// One unverified ordinary path with the primary's byte-identical leaf (RFC 8555 §7.4.2).
-/// The intermediate certificates can differ. This comparison conveys no trust.
+/// One unverified additional path. Ordinary edges require their advertising leaf
+/// (RFC 8555 §7.4.2). An MTC optional edge can carry different proof bytes and a
+/// different leaf. Independently verify the same issuance before using that path.
 #[derive(Clone)]
-pub struct Alternate(Chain, ObservationId);
+pub struct Alternate(Chain, ObservationId, ObservationId);
 
 redacted!(Alternate);
 
@@ -274,9 +290,17 @@ redacted!(Alternate);
 pub(crate) enum DownloadEvidence {
     Primary(Primary),
     Alternate(Alternate),
+    #[cfg(feature = "mtc")]
+    Pending(PendingDownload),
 }
 
 impl Alternate {
+    /// Fetch of the primary that started this graph, even across a restart.
+    #[must_use]
+    pub const fn primary_attempt(&self) -> ObservationId {
+        self.2
+    }
+
     /// Attempt that advertised the selected edge, distinct from [the fetch](Self::observed_by).
     #[must_use]
     pub const fn advertised_by(&self) -> ObservationId {
@@ -431,10 +455,8 @@ impl Candidate {
         let leaf = blocks.next().ok_or(FailureKind::InvalidResponse)?;
         // RFC 8555 §7.4.2 and design §8.2. Compare DER itself, never a subject,
         // public key, digest or reconstructed encoding.
-        if let Some(path) = request.path()
-            && leaf != path.primary().leaf
-        {
-            return Err(FailureKind::BindingMismatch);
+        if let Some(path) = request.path() {
+            path.check_leaf(&leaf)?;
         }
         let mut original = Vec::new();
         original
@@ -482,14 +504,16 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let request = Download {
             certificate: certificate.clone(),
             path: None,
+            #[cfg(feature = "mtc")]
+            poll: None,
             formats: *formats,
             budget: *budget,
         };
         let Observed { value, evidence } = self.retrieve(op, account, request).await?;
-        Ok(Observed {
-            value: Primary(value),
-            evidence,
-        })
+        let DownloadEvidence::Primary(value) = value else {
+            return Err(evidence.failure(FailureKind::InvalidResponse));
+        };
+        Ok(Observed { value, evidence })
     }
 
     /// Retrieve one explicitly selected ordinary alternate by POST-as-GET (RFC 8555 §7.4.2).
@@ -537,17 +561,71 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         formats: &Formats,
         budget: &CollectionBudget,
     ) -> Outcome<Alternate> {
+        if path.formats().is_mtc() {
+            return Err(op.local_failure(FailureKind::Unsupported, Certainty::NotApplicable));
+        }
         let request = Download {
             certificate: path.primary().certificate.clone(),
             path: Some(path.clone()),
+            #[cfg(feature = "mtc")]
+            poll: None,
             formats: *formats,
             budget: *budget,
         };
         let Observed { value, evidence } = self.retrieve(op, account, request).await?;
-        Ok(Observed {
-            value: Alternate(value, path.source_attempt()),
-            evidence,
-        })
+        let DownloadEvidence::Alternate(value) = value else {
+            return Err(evidence.failure(FailureKind::InvalidResponse));
+        };
+        Ok(Observed { value, evidence })
+    }
+
+    /// Read one explicitly selected MTC path under its original policy and grant.
+    ///
+    /// Supply `None` on the first visit. Only an exclusively optional target can
+    /// return [pending evidence](MtcPath::Pending). Keep the primary available.
+    /// For each later visit obtain a new operation and [approve](PollSchedule::approve)
+    /// the [current timer](PathRef::pending). The observer enforces further holds,
+    /// admission and byte accounting, including for nonce requests and retries.
+    /// No automatic polling occurs. A complete candidate is unverified.
+    ///
+    /// # Cancellation
+    ///
+    /// Keep every debit. Reconcile the original dispatch, any observed advice and
+    /// completion evidence before attempting another visit. A lost result conveys
+    /// no new path authority.
+    ///
+    /// # Errors
+    ///
+    /// Rejects inconsistent, concurrent, early, expired or completed visits, an
+    /// unsupported status, a different ordinary leaf, an invalid representation,
+    /// exhausted credit or a transport or observer failure.
+    #[cfg(feature = "mtc")]
+    pub async fn download_mtc_path<S: Signer, G: Registry>(
+        &self,
+        op: &OperationContext<'_>,
+        account: &Account<'_, S, G>,
+        path: &PathRef,
+        poll: Option<&PollApproval>,
+    ) -> Outcome<MtcPath> {
+        if !path.formats().is_mtc() {
+            return Err(op.local_failure(FailureKind::Unsupported, Certainty::NotApplicable));
+        }
+        let request = Download {
+            certificate: path.primary().certificate.clone(),
+            path: Some(path.clone()),
+            poll: poll.cloned().map(Arc::new),
+            formats: path.formats(),
+            budget: *path.budget(),
+        };
+        let Observed { value, evidence } = self.retrieve(op, account, request).await?;
+        let value = match value {
+            DownloadEvidence::Pending(pending) => MtcPath::Pending(pending),
+            DownloadEvidence::Alternate(candidate) => MtcPath::Complete(candidate),
+            DownloadEvidence::Primary(_) => {
+                return Err(evidence.failure(FailureKind::InvalidResponse));
+            }
+        };
+        Ok(Observed { value, evidence })
     }
 
     async fn retrieve<S: Signer, G: Registry>(
@@ -555,7 +633,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         op: &OperationContext<'_>,
         account: &Account<'_, S, G>,
         request: Download,
-    ) -> Outcome<Chain> {
+    ) -> Outcome<DownloadEvidence> {
         let local = |kind| op.local_failure(kind, Certainty::NotApplicable);
         let plan = self
             .issue_plan(op, account, Issuance::Download(request.clone()))
@@ -563,7 +641,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         // One owner spans nonce work, every authorized retry and the final publication.
         let _visit = request
             .path()
-            .map(PathRef::begin)
+            .map(|path| path.begin(&request))
             .transpose()
             .map_err(local)?;
         let Observed {
@@ -571,48 +649,79 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
             mut evidence,
         } = self
             .issue(op, account, &plan, &[], |reply| {
-                let chain = Chain {
-                    candidate: Candidate::from_response(
-                        &request,
-                        reply.id,
-                        reply.head,
-                        reply.body,
-                        self.crypto(),
-                        &self.limits,
-                    )?,
-                    paths: Arc::default(),
-                };
-                reply.facts.download = Some(match request.path() {
-                    Some(path) => {
-                        DownloadEvidence::Alternate(Alternate(chain.clone(), path.source_attempt()))
-                    }
-                    None => DownloadEvidence::Primary(Primary(chain.clone())),
-                });
-                Ok(Decoded::confirmed(chain))
+                let result = DownloadEvidence::decode(
+                    &request,
+                    reply.id,
+                    reply.head,
+                    reply.body,
+                    self.crypto(),
+                    &self.limits,
+                )?;
+                reply.facts.download = Some(result.clone());
+                Ok(Decoded::confirmed(result))
             })
             .await?;
 
         // Settlement can outlive an order observation or the collection. Recheck
         // all live authority after clock and cancellation callbacks, before publication.
         let now = self.time.clock().utc();
-        let paths = self
+        let publication = self
             .time
             .check(&op.deadline, op.cancellation)
             .and_then(|()| plan.check(now))
-            .and_then(|()| match request.path() {
-                Some(path) => path.attach(&value.candidate),
-                None if request.formats() == Formats::PemChain => graph::start(&value.candidate),
-                None => Ok(Arc::default()),
-            });
-        match paths {
-            Ok(paths) => {
-                value.paths = paths;
-                Ok(Observed { value, evidence })
-            }
+            .and_then(|()| value.publish(&request));
+        match publication {
+            Ok(()) => Ok(Observed { value, evidence }),
             Err(kind) => {
                 evidence.sample_stop(op);
                 Err(evidence.failure(kind))
             }
         }
+    }
+}
+
+impl DownloadEvidence {
+    fn decode(
+        request: &Download,
+        id: ObservationId,
+        head: &ReceiptMetadata,
+        body: &[u8],
+        crypto: &impl Crypto,
+        limits: &Limits,
+    ) -> Result<Self, FailureKind> {
+        #[cfg(feature = "mtc")]
+        if head.status() == 202 {
+            let path = request.path().ok_or(FailureKind::InvalidResponse)?;
+            return PendingDownload::new(path, id, head, body.len()).map(Self::Pending);
+        }
+        let chain = Chain {
+            candidate: Candidate::from_response(request, id, head, body, crypto, limits)?,
+            paths: Arc::default(),
+        };
+        Ok(match request.path() {
+            Some(path) => Self::Alternate(Alternate(
+                chain,
+                path.source_attempt(),
+                path.primary_attempt(),
+            )),
+            None => Self::Primary(Primary(chain)),
+        })
+    }
+
+    fn publish(&mut self, request: &Download) -> Result<(), FailureKind> {
+        match (self, request.path()) {
+            (Self::Primary(Primary(chain)), None) => {
+                if request.formats() != Formats::LocalPebble {
+                    chain.paths = graph::start(&chain.candidate)?;
+                }
+            }
+            (Self::Alternate(Alternate(chain, ..)), Some(path)) => {
+                chain.paths = path.attach(&chain.candidate)?;
+            }
+            #[cfg(feature = "mtc")]
+            (Self::Pending(pending), Some(path)) => path.confirm_poll(pending.schedule())?,
+            _ => return Err(FailureKind::BindingMismatch),
+        }
+        Ok(())
     }
 }
