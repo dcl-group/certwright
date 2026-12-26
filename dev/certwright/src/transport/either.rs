@@ -81,6 +81,13 @@ impl<L: Transport, R: Transport> Transport for EitherTransport<L, R> {
         }
     }
 
+    fn tls_policy(&self) -> crate::TlsPolicy {
+        match &self.0 {
+            Branch::Left(t) => t.tls_policy(),
+            Branch::Right(t) => t.tls_policy(),
+        }
+    }
+
     fn supports(&self, routing: &RoutingPolicy) -> bool {
         match &self.0 {
             Branch::Left(t) => t.supports(routing),

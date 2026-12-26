@@ -35,6 +35,8 @@ mod directory_cases;
 mod registration;
 #[path = "https/suspension.rs"]
 mod suspension;
+#[path = "https/tls.rs"]
+mod tls;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 const TARGET: &str = "/directory?x=%2F&x=%2f&y=";
@@ -127,8 +129,8 @@ fn fixed(length: usize) -> String {
     format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n")
 }
 
-fn run<R: Resolver>(
-    connector: HttpsTransport<R>,
+fn run(
+    connector: impl certwright::Transport,
     policy: RoutingPolicy,
     limits: Limits,
 ) -> Outcome<DirectorySnapshot> {
@@ -179,6 +181,7 @@ fn exchange(peer: &MockServer, step: Step, limits: Limits) -> Outcome<DirectoryS
     };
     assert_eq!(evidence.attempts.len(), 1);
     let attempt = evidence.decisive_attempt().unwrap();
+    tls::compare(&event, attempt);
     assert_eq!(attempt.effect, Certainty::NotApplicable);
     assert!(attempt.dispatched() && attempt.handed_off() && attempt.settled);
     result
@@ -892,6 +895,7 @@ fn explicit_http11_selection_is_required_before_writing_a_request() {
             let attempt = error.evidence.decisive_attempt().unwrap();
             assert!(attempt.handed_off() && attempt.settled && attempt.status.is_none());
             let event = peer.wait_done(id, TIMEOUT).unwrap();
+            tls::compare(&event, attempt);
             assert_eq!(event.request_bytes, 0);
             assert!(!event.request);
             if alpn == Alpn::Http2Only {

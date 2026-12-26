@@ -39,6 +39,14 @@ nonce leaves the parent unsent. Failure on the registration retains the unresolv
 a second registration. The caller chooses and maintains the trust set.
 [Rotation tests](dev/certwright/tests/trust_rotation.rs) exercise both input forms.
 
+[TLS policy tests](dev/certwright/tests/https/tls.rs) compare the negotiated version and group to
+the independent peer's observation. The default `PreferHybrid` accepts TLS 1.2 and TLS 1.3 with
+X25519 alone. `RequireHybrid` accepts only TLS 1.3 with
+[X25519MLKEM768](https://www.rfc-editor.org/rfc/rfc10024#section-7.1). On both incompatible peers
+the strict connector opened one connection and wrote no HTTP bytes. This evidence concerns the ACME
+transport. It establishes no server support outside the loopback tests and says nothing about the
+issued key or certificate format.
+
 [Signed exchange checks](TESTING.md#loopback-https-and-worker-loss) exercise ES256 with both account
 key forms, a nested HS256 binding and the exact badNonce replacement over TLS 1.2 and 1.3. The
 independent mock checks each signed request before recording an effect. Both peers use AWS-LC for

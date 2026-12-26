@@ -7,7 +7,7 @@ use std::{
     net::IpAddr,
 };
 
-use crate::{FramingPolicy, Limits, ProviderId, Purpose};
+use crate::{FramingPolicy, Limits, ProviderId, Purpose, TlsPolicy};
 
 use self::target::Origin;
 
@@ -100,7 +100,7 @@ impl fmt::Debug for Scope {
     }
 }
 
-/// Immutable origin, address and framing rules for one [`Scope`].
+/// Immutable origin, address, TLS and framing rules for one [`Scope`].
 ///
 /// A connector must bind its resolver and trust roots to this entire policy and check equality
 /// before admission. Origin approval grants no authority to send, sign or follow a reference.
@@ -109,6 +109,7 @@ impl fmt::Debug for Scope {
 #[derive(Clone, Eq, PartialEq)]
 pub struct RoutingPolicy {
     scope: Scope,
+    tls: TlsPolicy,
     framing: FramingPolicy,
     // An entry authorizes a secondary origin. A nonempty set restricts it to those exact IPs.
     rules: BTreeMap<(Purpose, Origin), BTreeSet<IpAddr>>,
@@ -121,6 +122,7 @@ impl RoutingPolicy {
     pub fn new(scope: Scope) -> Self {
         Self {
             scope,
+            tls: TlsPolicy::default(),
             framing: FramingPolicy::NormalizedHttp1,
             rules: BTreeMap::new(),
         }
@@ -130,6 +132,30 @@ impl RoutingPolicy {
     #[must_use]
     pub fn scope(&self) -> &Scope {
         &self.scope
+    }
+
+    /// Selects one policy for all origins, nonce requests, retries and requests to
+    /// explicitly approved links. The default is [`TlsPolicy::PreferHybrid`].
+    /// Use the same policy for the client and connector. Advance the scope generation
+    /// when changing policy.
+    ///
+    /// ```
+    /// # use certwright::{RoutingPolicy, Scope, TlsPolicy};
+    /// # fn configure(scope: Scope) {
+    /// let routes = RoutingPolicy::new(scope).with_tls_policy(TlsPolicy::RequireHybrid);
+    /// assert_eq!(routes.tls_policy(), TlsPolicy::RequireHybrid);
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_tls_policy(mut self, tls: TlsPolicy) -> Self {
+        self.tls = tls;
+        self
+    }
+
+    /// The TLS policy required before admission and throughout each exchange.
+    #[must_use]
+    pub const fn tls_policy(&self) -> TlsPolicy {
+        self.tls
     }
 
     /// Sets the minimum required HTTP decoder guarantees.
@@ -305,6 +331,7 @@ impl RoutingPolicy {
 impl fmt::Debug for RoutingPolicy {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("RoutingPolicy")
+            .field("tls", &self.tls)
             .field("framing", &self.framing)
             .finish_non_exhaustive()
     }

@@ -49,7 +49,7 @@ fn caller_signed_ml_dsa_44_order_preserves_the_explicit_format_policy() -> Resul
         (Formats::MtcStrict, Representation::Ordinary),
         (Formats::PemChain, Representation::Ordinary),
     ] {
-        let server = MockServer::start()?;
+        let server = MockServer::start_with_group(certwright_mock::TlsGroup::X25519MlKem768)?;
         let key = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING)
             .map_err(|_| "account key generation failed")?;
         let signer = AwsLcSigner::new(key)?;
@@ -86,7 +86,8 @@ impl Resolver for Loopback {
 fn routes(server: &MockServer, limits: &Limits) -> Result<RoutingPolicy> {
     let directory = DirectoryUrl::new(&format!("{}/directory", server.origin()), limits)?;
     let scope = Scope::new(ProviderId::new([1; 16])?, 1, directory.clone());
-    let mut routes = RoutingPolicy::new(scope);
+    let mut routes =
+        RoutingPolicy::new(scope).with_tls_policy(certwright::TlsPolicy::RequireHybrid);
     for purpose in [
         Purpose::Directory,
         Purpose::NewNonce,

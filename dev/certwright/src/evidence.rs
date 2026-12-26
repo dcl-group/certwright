@@ -157,6 +157,9 @@ pub struct AttemptSummary {
     pub purpose: Purpose,
     /// Furthest established observation.
     pub stage: Stage,
+    /// The authenticated TLS selection for this attempt, even if HTTP later failed.
+    /// Absent before a completed handshake or when a custom adapter did not report it.
+    pub tls: Option<crate::NegotiatedTls>,
     /// Reliable final response status, if available.
     pub status: Option<u16>,
     /// Bounded header evidence even when a later step failed.
@@ -272,6 +275,7 @@ impl AttemptSummary {
                 released: None,
             }),
             stage: Stage::Allocated,
+            tls: None,
             status: None,
             metadata: None,
             problem: None,

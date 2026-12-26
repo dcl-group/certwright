@@ -750,7 +750,7 @@ complete issuer certificates. A DER-only constructor cannot represent these inpu
 [prepared store](04-transport.md#explicit-https-trust) on the optional rustls connector. This keeps
 name constraints with the selected keys and avoids a second encoding for the anchor fields.
 Accepting a full TLS configuration would also admit unrelated transport settings. Both constructors
-retain the same fixed configuration. Keep the DER entry point for callers that prefer to avoid a
+retain the same transport controls. Keep the DER entry point for callers that prefer to avoid a
 dependency on the rustls type. A future incompatible rustls upgrade needs explicit migration for
 prepared-store users.
 
@@ -760,3 +760,18 @@ only the directly observed verifier error. Retain neither library error chains n
 contents. A change in the handshake wrapper could hide the typed cause, so repeat the loopback
 checks when updating it. Applications using a catch-all for transport failures should handle the new
 category explicitly. The dispatch and recovery rules stay the same.
+
+## 16.30 Optional hybrid transport
+
+A preference permits a compatible server to choose another group. Some deployments must enforce an
+exact pair for the entire client. Bind the [policy](04-transport.md#tls-key-exchange-policy) to the
+immutable route. A check at certificate download time would leave every earlier request
+unconstrained. Checking only the receipt would happen after the application write. Filter the
+provider before negotiation and check the authenticated result before sending HTTP.
+
+The existing compatible behavior remains the default. A required policy can exclude otherwise
+trusted peers and needs an explicit generation change. Custom wrappers forward the TLS policy and
+custom implementations must enforce and report it to opt in. Keep one small observation per
+dispatch. A shared last-connection value would confuse concurrent operations, nonce requests and
+retries. Store only version and group, independent of rustls types and protocol payloads. Recovery
+of an old certificate body establishes no connection facts.

@@ -85,11 +85,11 @@ newNonce method fallback is a distinct exchange.
 ### Choosing an adapter
 
 Select one transport at construction. The choice is fixed for the lifetime of the client. Forward
-the selected adapter's framing policy, route check and preflight, then its single start and any
-authorized read. Preserve the binding, head fields, refusal, retry evidence and grant unchanged.
-Keep the suspended body opaque until the matching read after header acknowledgment. A refusal never
-reaches a reader. Dropping the outer future drops the inner work. Never start the other adapter on
-an error or interruption. See the
+the selected adapter's framing and TLS policies, route check and preflight, then its single start
+and any authorized read. Preserve the binding, head fields, refusal, retry evidence and grant
+unchanged. Keep the suspended body opaque until the matching read after header acknowledgment. A
+refusal never reaches a reader. Dropping the outer future drops the inner work. Never start the
+other adapter on an error or interruption. See the
 [composition decision](16-decisions.md#1628-transport-composition).
 
 ### Nonce exchanges
@@ -215,6 +215,35 @@ use TLS. During address resolution map its certificate failure to `AdapterError:
 peer has not been contacted at that point. Keep the ordinary transport category in the absence of
 more specific evidence. Preserve timeout and cancellation checks. See the
 [API decision](16-decisions.md#1629-prepared-https-roots-and-certificate-failures).
+
+### TLS key exchange policy
+
+Set one `TlsPolicy` on [the route](../../dev/certwright/src/routing.rs) shared by the client and
+connector. Require equality before allocation and throughout the exchange. This includes every
+approved origin, directory, nonce request, signed attempt, retry, alternate and renewal query.
+Change the scope generation and fence earlier work when changing policy.
+
+- `PreferHybrid` is the default. Put X25519MLKEM768 first when the provider supports it and keep the
+  provider's other groups and TLS 1.2 compatibility in one handshake.
+- `RequireHybrid` offers only TLS 1.3 and X25519MLKEM768. Fail construction if the provider lacks
+  that group. Verify the actual pair after authentication and before HTTP. A failed negotiation ends
+  this dispatch. Never try another group, version, address or adapter after TLS.
+
+See [RFC 8446 §4.2.1](https://www.rfc-editor.org/rfc/rfc8446#section-4.2.1),
+[§4.2.7](https://www.rfc-editor.org/rfc/rfc8446#section-4.2.7),
+[§4.2.8](https://www.rfc-editor.org/rfc/rfc8446#section-4.2.8) and the
+[group assignment](https://www.rfc-editor.org/rfc/rfc10024#section-7.1). Preserve the same trust
+verifier, ALPN, exact destination and cumulative byte and time limits in both modes. The mandatory
+combination is a local deployment policy. ACME account and certificate algorithms remain
+independent.
+
+Bind the negotiated protocol version and group code to this dispatch once. Expose that pair in
+`AttemptSummary::tls` and `Receipt::tls()`. Keep a completed selection through later HTTP failures,
+including framing refusal. An incomplete handshake and a reconstructed download head have no such
+evidence. Neither a preference nor a previous connection supplies a missing value. A custom adapter
+is trusted to constrain its actual offer and call `Dispatched::record_tls` before writing. The
+default method on `Transport` allows only the compatible policy. In required mode reject even a
+reliable status if the adapter omitted or contradicted its report.
 
 ### Targets and links
 
@@ -554,7 +583,7 @@ invisible to the caller.
 Return an opaque [`Received`](../../dev/certwright/src/transport.rs) for a reliable final status.
 Use `Dispatched::respond` to submit the head and suspended stream for the common framing check. If
 the adapter or wrapper rejects a complete head, stop the driver and discard the unpolled body.
-Retain only the expected framing policy, status and
+Retain only the expected framing policy, per-connection TLS evidence, status and
 [clock-independent retry evidence](#44-time-and-retries). The wrapper creates a `RefusalReceipt`
 with the status, policy, UTC receipt time and resolved advice. Associate it with the original
 attempt and scope. A refusal takes the place of the ordinary header event. Exclude all URLs, links,

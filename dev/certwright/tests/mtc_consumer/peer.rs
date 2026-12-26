@@ -183,6 +183,8 @@ pub(super) fn finish(server: MockServer) -> Result<()> {
     assert!(journal.connections == 7 && journal.requests == 7 && journal.exhausted == 0);
     assert!(journal.effects == 3 && journal.events.len() == 7);
     for event in journal.events {
+        assert_eq!(event.tls, Some(certwright_mock::TlsVersion::Tls13));
+        assert_eq!(event.group, Some(certwright_mock::TlsGroup::X25519MlKem768));
         assert!(event.request && event.effect == matches!(event.id, 3 | 5 | 6));
         // A client may close the socket immediately after receiving the complete body.
         assert!(matches!(

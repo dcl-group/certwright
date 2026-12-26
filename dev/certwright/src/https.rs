@@ -12,7 +12,7 @@ use std::{
 
 use hyper::header;
 use rustls::{
-    ClientConfig, Error as TlsError, RootCertStore,
+    ClientConfig, Error as TlsError, NamedGroup, ProtocolVersion, RootCertStore,
     client::Resumption,
     crypto::aws_lc_rs,
     pki_types::{CertificateDer, ServerName},
@@ -26,8 +26,8 @@ use tokio::{
 use tokio_rustls::{TlsConnector, client::TlsStream};
 
 use crate::{
-    AdapterError, AdapterResult, BodyBytes, BodyLimits, Dispatched, FramingPolicy, Received,
-    Resolver, RoutingPolicy, Transport,
+    AdapterError, AdapterResult, BodyBytes, BodyLimits, Dispatched, FramingPolicy, NegotiatedTls,
+    Received, Resolver, RoutingPolicy, TlsGroup, TlsPolicy, TlsVersion, Transport,
 };
 
 use self::input::{Input, Metered};
@@ -50,7 +50,7 @@ pub enum HttpsError {
     EmptyRoots,
     /// A supplied certificate could not be used as a trust anchor.
     InvalidRoot,
-    /// The selected cryptographic provider does not support the required TLS versions.
+    /// The selected provider cannot satisfy the required TLS versions or groups.
     TlsConfiguration,
 }
 
@@ -67,7 +67,10 @@ impl fmt::Display for HttpsError {
 impl Error for HttpsError {}
 
 /// One direct HTTP/1.1 connection per dispatch using explicit trust and address policy.
-/// The server must select `http/1.1` through ALPN on TLS 1.2 or 1.3.
+/// The server must select `http/1.1` through ALPN. By default the connector prefers
+/// X25519MLKEM768 and allows TLS 1.2 and 1.3. Set [`RoutingPolicy::with_tls_policy`]
+/// to [`TlsPolicy::RequireHybrid`] to require TLS 1.3 with X25519MLKEM768 on every
+/// connection. See [`crate::AttemptSummary::tls`] for the actual selection.
 /// A failed server certificate or identity check stops the attempt with
 /// [`AdapterError::TlsCertificate`]. Exhausting the TCP candidates or losing the connection
 /// during TLS returns [`AdapterError::Failed`]. Cancellation and deadline checks take precedence.
@@ -121,7 +124,7 @@ impl<R: Resolver> HttpsTransport<R> {
     ///
     /// The caller selects and validates the anchors. This constructor checks that the store
     /// is nonempty and passes its subjects, public keys and name constraints unchanged to rustls.
-    /// It uses the same fixed TLS settings as [`Self::new`] and adds no system roots.
+    /// It applies the same TLS policy as [`Self::new`] and adds no system roots.
     ///
     /// Supply the same policy to [`crate::Client::new`]. When trust or routing changes, advance
     /// the scope generation and construct a new connector and client.
@@ -153,16 +156,7 @@ impl<R: Resolver> HttpsTransport<R> {
         if store.is_empty() {
             return Err(HttpsError::EmptyRoots);
         }
-        // RFC 8555 §6.1 and RFC 9325 §§3.1 and 3.10. Use a fresh, authenticated handshake.
-        let mut config =
-            ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-                .with_protocol_versions(&[&TLS13, &TLS12])
-                .map_err(|_| HttpsError::TlsConfiguration)?
-                .with_root_certificates(store)
-                .with_no_client_auth();
-        config.alpn_protocols = vec![HTTP11.to_vec()];
-        config.enable_early_data = false;
-        config.resumption = Resumption::disabled();
+        let config = tls_config(policy.tls_policy(), aws_lc_rs::default_provider(), store)?;
         Ok(Self {
             routing: policy,
             resolver,
@@ -208,13 +202,74 @@ impl<R: Resolver> HttpsTransport<R> {
         addresses.verify_peer(socket.peer_addr().map_err(|_| AdapterError::PolicyDenied)?)?;
         check()?;
         let handshake = self.tls.connect(name, input.socket(socket)).await;
+        // Bind the authenticated selection even if cancellation or the ALPN check
+        // stops this connection. The HTTP driver starts only after all checks pass.
+        let stream = match handshake {
+            Ok(stream) => stream,
+            Err(error) => {
+                check()?;
+                return Err(handshake_error(&error));
+            }
+        };
+        let report = negotiated(stream.get_ref().1).and_then(|tls| request.record_tls(tls));
         check()?;
-        let stream = handshake.map_err(|error| handshake_error(&error))?;
+        report?;
         if stream.get_ref().1.alpn_protocol() != Some(HTTP11) {
             return Err(AdapterError::PolicyDenied);
         }
         Ok(stream)
     }
+}
+
+fn tls_config(
+    policy: TlsPolicy,
+    mut provider: rustls::crypto::CryptoProvider,
+    store: RootCertStore,
+) -> Result<ClientConfig, HttpsError> {
+    // RFC 8555 §6.1 and RFC 9325 §§3.1 and 3.10. Use a fresh, authenticated handshake.
+    // RFC 8446 §§4.2.1, 4.2.7–8 and RFC 10024 §7.1. Filter the provider's own
+    // list so a build that excludes the hybrid group cannot silently enable it.
+    let versions: &[_] = match policy {
+        TlsPolicy::PreferHybrid => {
+            provider
+                .kx_groups
+                .sort_by_key(|group| group.name() != NamedGroup::X25519MLKEM768);
+            &[&TLS13, &TLS12]
+        }
+        TlsPolicy::RequireHybrid => {
+            provider
+                .kx_groups
+                .retain(|group| group.name() == NamedGroup::X25519MLKEM768);
+            if provider.kx_groups.is_empty() {
+                return Err(HttpsError::TlsConfiguration);
+            }
+            &[&TLS13]
+        }
+    };
+    let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(versions)
+        .map_err(|_| HttpsError::TlsConfiguration)?
+        .with_root_certificates(store)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![HTTP11.to_vec()];
+    config.enable_early_data = false;
+    config.resumption = Resumption::disabled();
+    Ok(config)
+}
+
+fn negotiated(connection: &rustls::ClientConnection) -> AdapterResult<NegotiatedTls> {
+    let version = match connection.protocol_version() {
+        Some(ProtocolVersion::TLSv1_3) => TlsVersion::Tls13,
+        Some(ProtocolVersion::TLSv1_2) => TlsVersion::Tls12,
+        _ => return Err(AdapterError::PolicyDenied),
+    };
+    let group = connection
+        .negotiated_key_exchange_group()
+        .ok_or(AdapterError::PolicyDenied)?;
+    Ok(NegotiatedTls::new(
+        version,
+        TlsGroup::from_iana_id(group.name().into()),
+    ))
 }
 
 // tokio-rustls wraps rustls packet processing errors directly in io::Error. Only a
@@ -252,6 +307,10 @@ impl<R: Resolver> Transport for HttpsTransport<R> {
 
     fn framing_policy(&self) -> FramingPolicy {
         FramingPolicy::NormalizedHttp1
+    }
+
+    fn tls_policy(&self) -> TlsPolicy {
+        self.routing.tls_policy()
     }
 
     fn supports(&self, routing: &RoutingPolicy) -> bool {

@@ -253,6 +253,52 @@ fn only_local_certificate_validation_errors_select_the_certificate_category() {
 }
 
 #[test]
+fn both_policies_offer_only_the_intended_groups() {
+    use crate::TlsPolicy;
+    use rustls::{
+        ClientConnection, NamedGroup, RootCertStore, crypto::aws_lc_rs, server::Acceptor,
+    };
+
+    // RFC 8446 §4.2.7 and RFC 10024 §7.1. Inspect the first flight independently
+    // of server preference. No connection or certificate is needed for ClientHello.
+    for policy in [TlsPolicy::PreferHybrid, TlsPolicy::RequireHybrid] {
+        let config = super::tls_config(
+            policy,
+            aws_lc_rs::default_provider(),
+            RootCertStore::empty(),
+        )
+        .unwrap();
+        let mut client =
+            ClientConnection::new(Arc::new(config), "localhost".try_into().unwrap()).unwrap();
+        let mut flight = Vec::new();
+        while client.wants_write() {
+            client.write_tls(&mut flight).unwrap();
+        }
+        let mut acceptor = Acceptor::default();
+        let mut bytes = flight.as_slice();
+        while !bytes.is_empty() {
+            assert_ne!(acceptor.read_tls(&mut bytes).unwrap(), 0);
+        }
+        let hello = acceptor.accept().unwrap().unwrap();
+        let groups = hello.client_hello().named_groups().unwrap();
+        assert_eq!(groups.first(), Some(&NamedGroup::X25519MLKEM768));
+        if policy == TlsPolicy::RequireHybrid {
+            assert_eq!(groups.len(), 1);
+        } else {
+            assert!(groups.contains(&NamedGroup::X25519));
+        }
+    }
+
+    let mut provider = aws_lc_rs::default_provider();
+    provider
+        .kx_groups
+        .retain(|group| group.name() != NamedGroup::X25519MLKEM768);
+    let error =
+        super::tls_config(TlsPolicy::RequireHybrid, provider, RootCertStore::empty()).unwrap_err();
+    assert_eq!(error, HttpsError::TlsConfiguration);
+}
+
+#[test]
 fn trust_configuration_fails_closed_without_a_runtime() {
     let scope = Scope::new(
         ProviderId::new([1; 16]).unwrap(),

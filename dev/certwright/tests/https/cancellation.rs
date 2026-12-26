@@ -199,6 +199,7 @@ async fn check_stop(peer: &Arc<MockServer>, body: bool, stop: Stop) {
             );
             let attempt = failure.evidence.decisive_attempt().unwrap();
             assert!(attempt.handed_off() && attempt.settled);
+            assert!(attempt.tls.is_some());
             assert_eq!(attempt.headers_recorded, body);
             assert_eq!(attempt.status, body.then_some(429));
             assert!(attempt.body_bytes.is_none());
@@ -295,6 +296,7 @@ fn canceling_a_pending_handshake_preserves_the_debit() {
             .unwrap_err()
     });
     connection::check_failure(&failure, FailureKind::Cancelled);
+    assert!(failure.evidence.attempts[0].tls.is_none());
     peer.release(id, at).unwrap();
     let event = peer.wait_done(id, TIMEOUT).unwrap();
     assert_eq!(event.outcome, Outcome::TlsFailed);

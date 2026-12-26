@@ -78,6 +78,7 @@ mod registry;
 mod renewal;
 mod resume;
 mod routing;
+mod tls;
 mod transport;
 mod validation;
 
@@ -111,6 +112,7 @@ pub use registry::*;
 pub use renewal::{EligiblePredecessor, Predecessor};
 pub use resume::*;
 pub use routing::*;
+pub use tls::{NegotiatedTls, TlsGroup, TlsPolicy, TlsVersion};
 pub use transport::{
     BodyBytes, BodyLimits, Dispatched, EitherBody, EitherTransport, Receipt, ReceiptMetadata,
     Received, RefusalReceipt, Transport,

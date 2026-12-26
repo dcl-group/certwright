@@ -750,7 +750,7 @@ def verify_pair(output, roots, package, cargo, locked):
     )
     directory = WORKSPACE / CLIENT / "tests"
     (tests / "support").mkdir()
-    for helper in ("directory_cases.rs", "ari.rs"):
+    for helper in ("directory_cases.rs", "ari.rs", "connection.rs"):
         shutil.copyfile(directory / "support" / helper, tests / "support" / helper)
     # Keep the repository-relative fixture paths. No test can read the original checkout.
     vectors = output / "docs/vectors"

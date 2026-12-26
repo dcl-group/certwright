@@ -4,6 +4,10 @@
 
 ### Added
 
+- Set `TlsPolicy::RequireHybrid` on a routing policy to require TLS 1.3 and X25519MLKEM768 for every
+  HTTPS exchange. The default `PreferHybrid` keeps compatibility. Examine each attempt's negotiated
+  version and group, including after an HTTP failure.
+- The mock can restrict TLS 1.3 to one group and reports the observed selection independently.
 - The optional `mtc` feature decodes certificate properties under Trust Anchor IDs draft 08. It
   preserves the binary list, typed anchor IDs and group ranges, and unknown entries.
 - Applications can select MTC draft 09 for one advertised profile and leaf algorithm. Choose

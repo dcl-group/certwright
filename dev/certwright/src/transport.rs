@@ -3,14 +3,14 @@
 use std::{
     fmt,
     future::Future,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, SystemTime},
 };
 
 use crate::{
     AdapterError, AdapterResult, CancelSignal, Client, Clock, Deadline, DispatchReceipt,
-    FailureKind, FramingPolicy, Limits, Method, Observer, OperationContext, Purpose, RoutingPolicy,
-    Target, nonce::Freshness, protocol,
+    FailureKind, FramingPolicy, Limits, Method, NegotiatedTls, Observer, OperationContext, Purpose,
+    RoutingPolicy, Target, TlsPolicy, nonce::Freshness, protocol,
 };
 
 use self::fields::{Framing, Refusal};
@@ -41,6 +41,14 @@ pub trait Transport: Send + Sync {
 
     /// Declares the stable decoder policy before admission.
     fn framing_policy(&self) -> FramingPolicy;
+
+    /// Declares the policy enforced before writing HTTP. Wrappers must forward this call.
+    /// The default preserves compatibility with existing adapters. Only declare
+    /// [`TlsPolicy::RequireHybrid`] when offering exclusively the required combination
+    /// and calling [`Dispatched::record_tls`] after authentication and before any HTTP write.
+    fn tls_policy(&self) -> TlsPolicy {
+        TlsPolicy::PreferHybrid
+    }
 
     /// Checks the exact immutable configuration, including its scope and trust, without I/O.
     fn supports(&self, routing: &RoutingPolicy) -> bool;
@@ -149,6 +157,7 @@ pub struct Dispatched<'a> {
 
 struct Binding {
     target: Target,
+    tls: OnceLock<NegotiatedTls>,
     accept: Option<&'static str>,
     #[cfg(feature = "mtc")]
     not_before: Option<SystemTime>,
@@ -204,6 +213,22 @@ impl Dispatched<'_> {
     #[must_use]
     pub fn routing(&self) -> &RoutingPolicy {
         self.routing
+    }
+
+    /// Records this connection's negotiated version and group after authentication.
+    /// Call once before writing any HTTP bytes. Reporting is mandatory under
+    /// [`TlsPolicy::RequireHybrid`]. Continue to check [`Self::check`] before sending.
+    ///
+    /// # Errors
+    ///
+    /// Stop the connection on a policy mismatch or a second report. Never reconnect
+    /// with a weaker policy. The first observation stays with this attempt.
+    pub fn record_tls(&self, tls: NegotiatedTls) -> AdapterResult<()> {
+        self.binding
+            .tls
+            .set(tls)
+            .map_err(|_| AdapterError::PolicyDenied)?;
+        self.routing.tls_policy().check(Some(tls))
     }
 
     /// Returns the complete User-Agent header value, without the field name.
@@ -503,6 +528,7 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
 ) -> (Dispatched<'a>, ResponseKey) {
     let binding = Arc::new(Binding {
         target: plan.target().clone(),
+        tls: OnceLock::new(),
         // RFC 8555 §7.4.2, MTC draft 09 §9.2 and RFC 9773 §4.1. A nonce child
         // carries the collection grant but never the parent's Accept field.
         accept: match plan.purpose() {
@@ -546,6 +572,10 @@ pub(crate) enum Opened<B> {
 }
 
 impl ResponseKey {
+    pub(crate) fn tls(&self) -> Option<NegotiatedTls> {
+        self.0.tls.get().copied()
+    }
+
     pub(crate) fn open<B>(
         self,
         received: Received<B>,
@@ -556,12 +586,15 @@ impl ResponseKey {
         if !Arc::ptr_eq(&self.0, &received.binding) {
             return Err(AdapterError::InvalidResponse);
         }
+        let tls = self.tls();
+        routing.tls_policy().check(tls)?;
         let status = received.status;
         let framing = self.0.policy;
         let advice = protocol::retry(&received.retry, observed_at);
         let Some(head) = received.head else {
             return Ok(Opened::FramingRefused(RefusalReceipt::new(
                 framing,
+                tls,
                 status,
                 observed_at,
                 advice,
@@ -581,6 +614,7 @@ impl ResponseKey {
             target.clone(),
             info,
         )
+        .with_tls(tls)
         .with_nonce(nonce_status, no_store);
         Ok(Opened::Head(metadata, head.body, head.limits, nonce))
     }

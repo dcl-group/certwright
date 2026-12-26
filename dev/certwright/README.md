@@ -192,8 +192,8 @@ let transport = HttpsTransport::with_root_store(policy.clone(), resolver, store)
 Fence earlier work and use a new scope generation, connector and client on every trust change, even
 when returning to an earlier set of roots. Pass the transport, observer, `TokioClock::new()`,
 limits, original policy and checked product identity to the client. A wrapper around
-`HttpsTransport` must forward `Transport::preflight`. A missing runtime then fails locally before
-allocation. Use the actual connector and version in `ProductVersion`. The
+`HttpsTransport` must forward `Transport::tls_policy` and `Transport::preflight`. A missing runtime
+then fails locally before allocation. Use the actual connector and version in `ProductVersion`. The
 [directory example](examples/directory.rs) illustrates the argument order for `Client::new`.
 
 Poll the operation on a Tokio runtime with I/O and time enabled. Use `Builder::enable_all` when
@@ -209,6 +209,41 @@ evidence yields `FailureKind::Transport`. A certificate error during address res
 resolver and also yields `FailureKind::Transport`. Check the stage, effect and committed debit.
 Neither category authorizes replay. A remote ACME problem classified as `ValidationProblemKind::Tls`
 describes the issuer's validation of an identifier.
+
+### Choose the TLS policy
+
+The default `TlsPolicy::PreferHybrid` (`prefer_hybrid`) puts X25519MLKEM768 first when available.
+The server can select another supported group or TLS 1.2 in the same handshake. To require TLS 1.3
+with X25519MLKEM768 (`require_hybrid`), configure the route **before** building either trust
+constructor. Pass the same route to the client.
+
+```rust
+use certwright::{HttpsTransport, TlsPolicy};
+
+let policy = policy.with_tls_policy(TlsPolicy::RequireHybrid);
+let transport = HttpsTransport::new(policy.clone(), resolver, roots)?;
+```
+
+The policy covers discovery, auxiliary nonce requests, accounts, orders, authorization and challenge
+operations, all download paths including MTC, renewal information and revocation. It also applies to
+every approved secondary origin and authorized retry. The required mode offers only the selected
+pair. If unavailable locally, construction fails. An incompatible peer cannot receive HTTP, and the
+connector never retries with weaker settings. Changing the policy requires a new scope generation.
+Server identity, trust, address checks and limits still apply. This setting is independent of the
+leaf and account algorithms.
+
+Inspect `evidence.attempts` on success or failure. Each attempt owns its own selection. The observer
+can also read `Receipt::tls()` when committing a response head.
+
+```rust
+let negotiated = evidence.decisive_attempt().and_then(|attempt| attempt.tls);
+let selected = negotiated.map(|tls| (tls.version(), tls.group().iana_id()));
+```
+
+An unfinished handshake has no selection. A completed handshake can be visible even when HTTP
+failed. A custom adapter is responsible for constraining its own TLS implementation. To support the
+required mode, declare it in `Transport::tls_policy` and call `Dispatched::record_tls` after
+authentication and before writing HTTP. Stop on any error.
 
 ## Local cryptography
 

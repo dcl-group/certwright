@@ -2,11 +2,12 @@
 
 use std::{fmt, time::SystemTime};
 
-use crate::{FramingPolicy, NonceStatus, ResponseInfo, RetryAdvice, Scope, Target};
+use crate::{FramingPolicy, NegotiatedTls, NonceStatus, ResponseInfo, RetryAdvice, Scope, Target};
 
 #[derive(Clone)]
 struct Facts {
     framing: FramingPolicy,
+    tls: Option<NegotiatedTls>,
     status: u16,
     observed_at: SystemTime,
     advice: RetryAdvice,
@@ -19,6 +20,13 @@ macro_rules! common_evidence {
             #[must_use]
             pub fn framing(&self) -> FramingPolicy {
                 self.facts().framing
+            }
+
+            /// TLS evidence for this head. Restored download metadata and custom
+            /// adapters without a handshake report have no such evidence.
+            #[must_use]
+            pub fn tls(&self) -> Option<NegotiatedTls> {
+                self.facts().tls
             }
 
             /// The reliable final HTTP status.
@@ -97,6 +105,7 @@ impl ReceiptMetadata {
         Self {
             facts: Facts {
                 framing,
+                tls: None,
                 status,
                 observed_at,
                 advice,
@@ -111,6 +120,11 @@ impl ReceiptMetadata {
 
     fn facts(&self) -> &Facts {
         &self.facts
+    }
+
+    pub(super) fn with_tls(mut self, tls: Option<NegotiatedTls>) -> Self {
+        self.facts.tls = tls;
+        self
     }
 
     pub(super) fn with_nonce(mut self, nonce: NonceStatus, no_store: bool) -> Self {
@@ -162,12 +176,14 @@ pub struct RefusalReceipt(Facts);
 impl RefusalReceipt {
     pub(super) fn new(
         framing: FramingPolicy,
+        tls: Option<NegotiatedTls>,
         status: u16,
         observed_at: SystemTime,
         advice: RetryAdvice,
     ) -> Self {
         Self(Facts {
             framing,
+            tls,
             status,
             observed_at,
             advice,

@@ -232,6 +232,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Send + Sync> Client<T, O, C, K> {
     // A synchronous capability check can run before a runtime has been entered.
     pub(crate) fn check_transport_config(&self) -> Result<(), FailureKind> {
         if self.framing != self.transport.framing_policy()
+            || self.routing.tls_policy() != self.transport.tls_policy()
             || (self.routing.required_framing() == FramingPolicy::RawHttp1
                 && self.framing != FramingPolicy::RawHttp1)
             || !self.transport.supports(&self.routing)

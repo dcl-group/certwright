@@ -630,7 +630,10 @@ impl<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync> Exchange<'a, T, O,
                     .await
                     .map_err(AdapterError::transport_kind)
             })
-            .await??;
+            .await;
+        // The handshake belongs to this dispatch even if HTTP fails before a final head.
+        attempt.summary.tls = key.tls();
+        let received = received??;
 
         // A head returned by the in-progress poll remains evidence even if a stop raced it.
         // Sample both clocks before any observer wait. A body hold reuses this exact instant.

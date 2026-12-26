@@ -207,6 +207,14 @@ certificate error, TCP refusal, lost handshake, cancellation and timeout. Repeat
 rejection on the nonce and on the registration itself. Check each debit, the unsent or uncertain
 registration effect and the registration pin before considering another request.
 
+Compare the [client TLS report](dev/certwright/tests/https/tls.rs) to the mock's own handshake
+observation. Check the actual offered groups. Require an authenticated hybrid peer to work with
+either trust constructor. A TLS 1.2 peer and a TLS 1.3 peer limited to X25519 must receive zero HTTP
+bytes and one connection under `RequireHybrid`. Exercise both with the default policy. Keep
+mismatched trust, denied addresses, cancellation, ALPN and framing checks active. Run the account,
+order, renewal and revocation scenarios with compatible TLS 1.2 and required hybrid TLS 1.3. The
+packaged MTC consumer requires the hybrid combination throughout.
+
 The recovery test starts the same test binary as a worker under a separate temporary directory. It
 kills selected workers, reopens each test journal in a fresh process and checks the independent
 mock's counters. A synchronous test store can demonstrate a crash boundary. The nine restart cases

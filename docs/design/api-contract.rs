@@ -291,6 +291,7 @@ pub struct AttemptSummary {
     pub purpose: Purpose,
     pub pin: Option<PinEvidence>,
     pub stage: Stage,
+    pub tls: Option<NegotiatedTls>,
     pub status: Option<u16>,
     pub metadata: Option<Receipt>,
     pub problem: Option<Arc<Problem>>,
@@ -774,6 +775,30 @@ pub enum FramingPolicy {
     RawHttp1,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TlsPolicy {
+    #[default]
+    PreferHybrid,
+    RequireHybrid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum TlsVersion {
+    Tls12,
+    Tls13,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TlsGroup(u16);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NegotiatedTls {
+    pub version: TlsVersion,
+    pub group: TlsGroup,
+}
+
 pub struct Head<B> {
     pub framing: FramingPolicy,
     /// Other validated fields, excluding Retry-After and Date.
@@ -811,6 +836,7 @@ pub struct RefusedHead {
 #[non_exhaustive]
 pub struct RefusalReceipt {
     pub framing: FramingPolicy,
+    pub tls: Option<NegotiatedTls>,
     pub status: u16,
     pub observed_at: SystemTime,
     pub advice: RetryAdvice,
@@ -824,6 +850,9 @@ pub struct Received<B> {
 pub trait Transport: Send + Sync {
     type Body: Send;
     fn framing_policy(&self) -> FramingPolicy;
+    fn tls_policy(&self) -> TlsPolicy {
+        TlsPolicy::PreferHybrid
+    }
     fn supports(&self, routing: &RoutingPolicy) -> bool;
     fn preflight(&self) -> AdapterResult<()> {
         Ok(())
@@ -842,6 +871,7 @@ pub trait Transport: Send + Sync {
 /// One immutable routing configuration for one exact provider, generation and directory.
 pub struct RoutingPolicy {
     pub scope: Scope,
+    pub tls: TlsPolicy,
     pub routes: ProviderRoutes,
 }
 

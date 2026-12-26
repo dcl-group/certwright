@@ -1,5 +1,8 @@
 //! Independent, byte-exact loopback scripts and a single fresh account per scenario.
 
+#[path = "../support/connection.rs"]
+mod connection;
+
 use std::{
     cell::Cell,
     error::Error,
@@ -126,7 +129,7 @@ pub(super) fn configured(
         );
         assert_eq!(journal.effects, effects.len());
         for event in journal.events {
-            assert_eq!(event.tls, Some(version));
+            connection::check_peer(&event, version);
             assert!(event.request && event.sni_present && event.resumed == Some(false));
             assert_eq!(event.effect, effects.contains(&event.id));
             assert!(matches!(
@@ -142,7 +145,7 @@ impl Peer {
         let server = MockServer::start_with(version).unwrap();
         let url = DirectoryUrl::new(&format!("{}{DIRECTORY}", server.origin()), &limits).unwrap();
         let scope = Scope::new(ProviderId::new([1; 16]).unwrap(), 1, url.clone());
-        let mut routes = RoutingPolicy::new(scope.clone());
+        let mut routes = connection::routes(scope.clone(), version);
         for purpose in [
             Purpose::Directory,
             Purpose::NewNonce,
@@ -308,6 +311,7 @@ impl Peer {
             }
         };
         masked(&result);
+        connection::check_client(evidence, &self.routes);
         masked(evidence);
         assert_eq!(evidence.operation.as_bytes(), &[self.sequence.get(); 16]);
         assert_eq!(evidence.correlation, self.tag);
