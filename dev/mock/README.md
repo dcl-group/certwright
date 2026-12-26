@@ -7,9 +7,12 @@ separate instance for each independent scenario.
 
 ## Add the test dependency
 
+For the unpublished 0.2.0 candidate, point Cargo at the same local checkout as the client. This
+example assumes a sibling directory named `certwright`.
+
 ```toml
 [dev-dependencies]
-certwright-mock = "0.1.0"
+certwright-mock = { path = "../certwright/dev/mock", version = "=0.2.0" }
 ```
 
 Use the server only with synthetic requests and test keys. It has no dependency on the `certwright`

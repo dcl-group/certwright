@@ -8,11 +8,12 @@ verification belong to your application.
 
 ## Add the client
 
-For the bundled HTTPS connector, use the following dependency declaration.
+For the unpublished 0.2.0 candidate, point Cargo at a local checkout. This example assumes a sibling
+directory named `certwright`. Enable `https` for the bundled connector.
 
 ```toml
 [dependencies]
-certwright = { version = "0.1.0", features = ["https"] }
+certwright = { path = "../certwright/dev/certwright", version = "=0.2.0", features = ["https"] }
 ```
 
 The `https` feature includes the `aws-lc-rs` provider. Supply a Tokio runtime, a resolver and
