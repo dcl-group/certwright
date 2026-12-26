@@ -3,8 +3,9 @@
 This unpublished workspace has its own lockfile and shares the
 [dependency license policy](../../docs/design/13-features-dependencies.md#133-dependency-policy)
 with the client and mock. The [NCSA exception](deny.toml) applies only to the pinned fuzz engine.
-The client dependency uses no optional features. No test starts a socket, resolves a name or loads
-credentials.
+The harness enables `mtc` by default and forwards it to the client. The published crates keep their
+own feature defaults. Use `--no-default-features` on the harness to replay the conventional cases
+alone. No test starts a socket, resolves a name or loads credentials.
 
 The [harness](src/lib.rs) also compiles the client's
 [protocol module](../certwright/src/protocol.rs) and
@@ -26,13 +27,15 @@ cargo +1.99.0 fetch --manifest-path fuzz/Cargo.toml --locked
 ```
 
 Run the following offline. The runner checks the locked graph, builds instrumented binaries and
-fails if the lockfile changes. Use `--target json` to select one target. The minimum run is 60
-seconds per target. Use `--seconds 1800` for each pre-release campaign.
+fails if the lockfile changes. It exercises all 14 targets by default. Use `--target properties` or
+`--target extended` to select one new representation target. The minimum run is 60 seconds per
+target. Use `--seconds 1800` for each pre-release campaign.
 
 ```sh
 cargo +1.101.0 fmt --manifest-path fuzz/Cargo.toml --all --check
 cargo +1.101.0 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D warnings
 cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
+cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --no-default-features --lib --frozen -- --test-threads=1
 cargo +1.101.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
 python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 ```
@@ -96,6 +99,26 @@ python3 -B fuzz/run.py --toolchain nightly-2026-12-17
   compare the first DER block with the primary. Keep previous results on failure. The runner also
   wraps the public leaf and issuer from [the signed flow](../../docs/vectors/flow.json). No
   certificate, signature or trust path is verified.
+- [`properties`](src/properties.rs) supplies raw binary lists to `CertificateProperties::parse` and
+  frames up to 255 input bytes as one group pattern. For every accepted list, independently
+  re-encode the ID components, inclusive bounds, infinity markers and opaque entries in type order.
+  Compare the complete result with the original input. Require a generated list with a wide bound,
+  reserved type 2 and an empty unknown entry to succeed, then reject a nonminimal ID. The
+  [replay tests](src/properties/tests.rs) cover all
+  [property vectors](../../docs/vectors/properties.json), 256-entry and 256-pattern ceilings and the
+  65,537-byte maximum including the length. The campaign allows one extra byte to exercise
+  rejection.
+- [`extended`](src/issuance/extended.rs) selects a synthetic profile and a matching
+  `Formats::MtcStrict` capability. It supplies raw PEM through `Client::download` and wraps inputs
+  through 47,000 bytes as the leading binary list before a synthetic leaf. Compare the wrapped
+  result with the direct parser, which shares the client's property reader. Independently rebuild
+  the property and certificate blocks without gaps, check the exact response, digest input and
+  recorded evidence, and require a generated two-certificate chain to succeed. Reject a missing,
+  misplaced or repeated list, a blank line or a missing final line ending. The
+  [replay tests](src/issuance/extended/tests.rs) include the extended
+  [HTTP cases](../../docs/vectors/http.json) and the original flow certificates. These are
+  [syntax and delivery checks](../../docs/design/11-mtc.md#113-property-decoding). They establish no
+  trust or proof validity.
 - [`path`](src/issuance/path.rs) supplies each input to `PathRecord::decode` and
   `CollectionRecord::decode_with_paths` under the same
   [ordinary v1 history](src/issuance/path/history.rs). The caller supplies the pinned certificate,
@@ -159,16 +182,17 @@ revision, target, time, execution count, digest and peak RSS with the result.
 The single-threaded parser checks count cumulative Rust allocations after test setup, including
 positive growth by reallocation. Enforce 16 MiB per exchange and 8 MiB from body delivery through
 validation, settlement and publication, per direct field inspection, for URL checks or for a
-complete account projection case. The same 8 MiB limit applies separately to each CSR preflight and
-each measured public issuance operation, including the local DNS-01 calculation, predecessor
-construction and each order, path or collection record projection or decode with re-encoding. The
-[issuance scripts](src/issuance.rs) cap response bodies at 65,536 bytes and accept inputs through
-65,537 bytes to check refusal before body delivery. The replacement and path scripts lower their
-record limits to 65,536 bytes. The scripts build response and record comparison trees and PEM
-encodings outside the measured calls. The intervals include client bookkeeping and the in-memory
-peer's checks of outgoing replacement and alternate requests. They exclude corpus construction,
-libFuzzer and the surrounding process. Wire and object limits apply independently. libFuzzer sets
-separate ceilings of 1,024 MiB process RSS, 64 MiB per allocation and two seconds per input.
+complete account projection case. The same 8 MiB limit applies separately to each binary property
+parse, each CSR preflight and each measured public issuance operation, including the local DNS-01
+calculation, predecessor construction and each order, path or collection record projection or decode
+with re-encoding. The [issuance scripts](src/issuance.rs) cap response bodies at 65,536 bytes and
+accept inputs through 65,537 bytes to check refusal before body delivery. The replacement and path
+scripts lower their record limits to 65,536 bytes. The scripts build response and record comparison
+trees, property and PEM encodings outside the measured calls. The intervals include client
+bookkeeping and the in-memory peer's checks of outgoing replacement and download requests. They
+exclude corpus construction, libFuzzer and the surrounding process. Wire and object limits apply
+independently. libFuzzer sets separate ceilings of 1,024 MiB process RSS, 64 MiB per allocation and
+two seconds per input.
 
 A failing run leaves its corpus, log and any reproducer inside the printed directory under
 `target/`. Minimize there, reproduce without instrumentation and add a synthetic regression in the

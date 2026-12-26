@@ -536,6 +536,12 @@ minimized synthetic regression is available. The
 [full gate](docs/design/15-testing.md#152-failure-injection) requires additional targets as their
 parsers land and longer campaigns before release.
 
+The unpublished harness enables `mtc` by default. Its [property target](dev/fuzz/src/properties.rs)
+checks the binary framing and reconstructs every accepted range and opaque entry from public
+accessors. The [extended PEM target](dev/fuzz/src/issuance/extended.rs) replays an explicitly
+selected order and checks strict adjacency, original body bytes, properties and DER. Replay with
+`--no-default-features` as well to exercise the conventional parsers without the extension.
+
 The [order target](dev/fuzz/src/issuance/order.rs) exercises creation, authorization and
 reconciliation over a synthetic in-memory exchange. Check active and diagnostic reads separately,
 including the exact signed member after a change in list order and the absence of DNS material

@@ -1,8 +1,8 @@
 //! Scripted responses for the public issuance APIs. No input chooses a request destination.
 
 use certwright::{
-    AdapterResult, Certainty, Dispatched, DnsNames, FailureKind, Method, ObservationId, OrderInput,
-    OrderSnapshot, Outcome, Purpose, Received, Stage,
+    AdapterResult, Certainty, Dispatched, DnsNames, FailureKind, Formats, Method, ObservationId,
+    OrderInput, OrderSnapshot, Outcome, Purpose, Received, Stage,
 };
 use serde_json::{Value, from_slice, json};
 
@@ -17,6 +17,8 @@ use crate::{
 };
 
 mod chain;
+#[cfg(feature = "mtc")]
+pub(crate) mod extended;
 mod order;
 mod path;
 mod replacement;
@@ -49,6 +51,7 @@ pub(crate) struct Reply<'a> {
     pub(crate) body: &'a [u8],
     link: Option<&'a str>,
     alternate: Option<&'static str>,
+    formats: Formats,
     pub(crate) replaces: Option<&'static str>,
 }
 
@@ -59,6 +62,7 @@ impl<'a> Reply<'a> {
             body,
             link: None,
             alternate: None,
+            formats: Formats::PemChain,
             replaces: None,
         }
     }
@@ -81,12 +85,18 @@ impl<'a> Reply<'a> {
         };
         assert!(target.as_str().eq(expected), "wrong issuance target");
         assert_eq!(request.body_limit(), MAX_INPUT);
-        let accept =
-            (self.purpose == Purpose::Download).then_some("application/pem-certificate-chain");
+        // MTC draft 09 §9.2 and Trust Anchor IDs draft 08 §§7.3–7.4. The
+        // extended script requires exactly one format, with no ordinary fallback.
+        let accept = match (self.purpose, self.formats) {
+            #[cfg(feature = "mtc")]
+            (Purpose::Download, Formats::MtcStrict) => Some(extended::MEDIA),
+            (Purpose::Download, Formats::PemChain) => Some("application/pem-certificate-chain"),
+            (Purpose::Download, _) => panic!("unscripted certificate policy"),
+            _ => None,
+        };
         assert_eq!(request.accept(), accept);
         if self.replaces.is_some()
-            || self.alternate.is_some()
-            || self.purpose == Purpose::ReadAuthorization
+            || matches!(self.purpose, Purpose::Download | Purpose::ReadAuthorization)
         {
             self.check_request(request.payload(), expected);
         }

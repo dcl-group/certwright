@@ -1,7 +1,7 @@
-//! Ordinary, unverified X.509 envelopes. Compare the public download result to a
+//! Unverified X.509 envelopes. Compare the public download result to a
 //! separate encoder, including original line endings, DER order and digest input.
 
-use std::time::Duration;
+use std::{fmt::Write as _, time::Duration};
 
 use certwright::{
     Alternate, Clock, CollectionBudget, Digest, FailureKind, Formats, MediaType, OrderSnapshot,
@@ -19,6 +19,8 @@ use crate::{
     measured,
 };
 
+#[cfg(feature = "mtc")]
+use super::extended;
 use super::{CERTIFICATE, LOCATION, Reply, create, document, reread};
 
 #[cfg(test)]
@@ -26,8 +28,7 @@ mod tests;
 
 // RFC 7468 §§3 and 5.1. 1,000 full rows leave room for labels under the 64 KiB cap.
 const RAW_DER: usize = 48_000;
-const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-const END: &str = "-----END CERTIFICATE-----";
+const CERT_LABEL: &str = "CERTIFICATE";
 
 // RFC 8555 §§6.4 and 7.4.2, RFC 8288 §3, design §8.2. The two targets differ
 // only in percent escape case. Ignore the self-link and the cycle back to the primary.
@@ -141,9 +142,13 @@ pub(super) fn envelope(serial: &[u8], suffix: &[u8], extensions: Option<Vec<u8>>
 // RFC 4648 §4 and RFC 7468 §3, Figure 3. Encode, never parse or delegate to the
 // client's Base64 implementation. A final short group supplies its own padding.
 pub(super) fn pem(der: &[u8], eol: &str) -> String {
+    block(CERT_LABEL, der, eol)
+}
+
+pub(super) fn block(label: &str, data: &[u8], eol: &str) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = format!("{BEGIN}{eol}");
-    for row in der.chunks(48) {
+    let mut result = format!("-----BEGIN {label}-----{eol}");
+    for row in data.chunks(48) {
         for group in row.chunks(3) {
             let mut word = [0; 4];
             word[1..=group.len()].copy_from_slice(group);
@@ -158,8 +163,7 @@ pub(super) fn pem(der: &[u8], eol: &str) -> String {
         }
         result.push_str(eol);
     }
-    result.push_str(END);
-    result.push_str(eol);
+    write!(result, "-----END {label}-----{eol}").unwrap();
     result
 }
 
@@ -195,8 +199,8 @@ fn grant(s: &Session<'_>, primary_len: usize, visits: Option<&Visits<'_>>) -> Co
     .unwrap()
 }
 
-// RFC 8555 §§7.1.3, 7.4 and 7.4.2. Both scripts reconcile a valid creation
-// before projecting a certificate or starting an ordinary download.
+// RFC 8555 §§7.1.3, 7.4 and 7.4.2. Reconcile a valid creation before
+// projecting a certificate or starting a download.
 pub(super) fn valid_order() -> Vec<u8> {
     let mut order = document("valid");
     order["certificate"] = json!(CERTIFICATE);
@@ -204,7 +208,11 @@ pub(super) fn valid_order() -> Vec<u8> {
 }
 
 pub(super) fn reconciled(s: &Session<'_>, replies: &[Reply<'_>]) -> OrderSnapshot {
-    let initial = create(s);
+    let initial = match replies {
+        #[cfg(feature = "mtc")]
+        _ if extended::selected(replies) => extended::create(s),
+        _ => create(s),
+    };
     let creation = replies[0].check(&initial);
     let first = initial.unwrap().value;
     assert!(first.observation().requires_reconciliation() && first.certificate().is_none());
@@ -219,11 +227,31 @@ pub(super) fn reconciled(s: &Session<'_>, replies: &[Reply<'_>]) -> OrderSnapsho
 }
 
 fn collect(body: &[u8], visits: Option<Visits<'_>>) -> Result<Primary, FailureKind> {
-    let valid = valid_order();
+    collect_as(body, visits, Formats::PemChain)
+}
+
+#[cfg(feature = "mtc")]
+pub(super) fn with_properties(body: &[u8]) -> Result<Primary, FailureKind> {
+    collect_as(body, None, Formats::MtcStrict)
+}
+
+fn collect_as(
+    body: &[u8],
+    visits: Option<Visits<'_>>,
+    formats: Formats,
+) -> Result<Primary, FailureKind> {
+    let valid = match formats {
+        #[cfg(feature = "mtc")]
+        Formats::MtcStrict => extended::valid_order(),
+        _ => valid_order(),
+    };
     let mut replies = vec![
         Reply::new(Purpose::NewOrder, &valid),
         Reply::new(Purpose::ReadOrder, &valid),
-        Reply::new(Purpose::Download, body),
+        Reply {
+            formats,
+            ..Reply::new(Purpose::Download, body)
+        },
     ];
     if let Some(paths) = &visits {
         replies[2].link = Some(if paths.via_alternate {
@@ -247,13 +275,9 @@ fn collect(body: &[u8], visits: Option<Visits<'_>>) -> Result<Primary, FailureKi
         let creation = current.reference().intent().creation();
         let budget = grant(s, body.len(), visits.as_ref());
         let reply = measured(|| {
-            run(s.client.download(
-                &s.op(6, 1),
-                &s.account,
-                reference,
-                &Formats::PemChain,
-                &budget,
-            ))
+            run(s
+                .client
+                .download(&s.op(6, 1), &s.account, reference, &formats, &budget))
         });
         let id = replies[2].check(&reply);
         let accepted = reply.map_err(|failure| {
@@ -268,8 +292,7 @@ fn collect(body: &[u8], visits: Option<Visits<'_>>) -> Result<Primary, FailureKi
         assert!(
             primary.source().as_str() == CERTIFICATE && primary.order().url().as_str() == LOCATION
         );
-        assert_eq!(primary.media_type(), MediaType::PemChain);
-        assert_eq!(primary.formats(), Formats::PemChain);
+        assert_eq!(primary.formats(), formats);
         assert_eq!(primary.budget(), &budget);
         assert_eq!(primary.digest(), Digest::new([0xff; 32]));
         s.check_digest(Some(body));
@@ -290,7 +313,20 @@ fn collect(body: &[u8], visits: Option<Visits<'_>>) -> Result<Primary, FailureKi
                 .is_some_and(|leaf| leaf == primary.leaf_der())
         );
         assert!((1..=16).contains(&primary.certificates().count()));
-        compare(body, primary.certificates());
+        match formats {
+            #[cfg(feature = "mtc")]
+            Formats::MtcStrict => {
+                assert_eq!(primary.media_type(), MediaType::PemChainWithProperties);
+                assert_eq!(primary.properties(), saved.properties());
+                extended::compare(&primary);
+            }
+            _ => {
+                assert_eq!(primary.media_type(), MediaType::PemChain);
+                #[cfg(feature = "mtc")]
+                assert!(primary.properties().is_none() && saved.properties().is_none());
+                compare(body, primary.certificates());
+            }
+        }
         if let Some(paths) = visits {
             paths.check(s, &primary, &replies);
             assert!(primary.pem() == body);

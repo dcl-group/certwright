@@ -71,6 +71,8 @@ mod documents;
 mod framing;
 mod issuance;
 mod links;
+#[cfg(feature = "mtc")]
+mod properties;
 mod references;
 pub use account::account;
 pub use ari::ari;
@@ -78,8 +80,12 @@ pub use csr::csr;
 pub use delay::retry;
 pub use documents::json;
 pub use framing::framing;
+#[cfg(feature = "mtc")]
+pub use issuance::extended::extended;
 pub use issuance::{chain, order, path, replacement};
 pub use links::link;
+#[cfg(feature = "mtc")]
+pub use properties::properties;
 pub use references::url;
 
 #[global_allocator]

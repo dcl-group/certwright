@@ -16,6 +16,8 @@ use certwright::{
     RoutingPolicy, Signature, Signer, Stage, Transport, TransportIdentity, VolatileObserver,
 };
 
+#[cfg(feature = "mtc")]
+use crate::issuance::extended;
 use crate::{Counts, DIRECTORY as ENDPOINTS, Frozen, SECOND, issuance::Reply};
 
 use super::{ACCOUNT, DIRECTORY, MAX_INPUT, Store};
@@ -85,6 +87,10 @@ pub(crate) struct Peer<'a> {
 
 impl Peer<'_> {
     fn endpoints(&self) -> &'static [u8] {
+        #[cfg(feature = "mtc")]
+        if extended::selected(self.replies) {
+            return extended::DIRECTORY;
+        }
         // RFC 9773 §§3 and 5. Only explicit replacement scripts advertise renewalInfo.
         if self
             .replies
@@ -290,6 +296,13 @@ fn exchange(
         TransportIdentity::new(ProductVersion::new("fuzz/1").unwrap(), None),
     )
     .with_crypto(Inert((!replies.is_empty()).then_some(&inputs)));
+    #[cfg(feature = "mtc")]
+    let client = if extended::selected(replies) {
+        let capability = extended::capability(scope, client.limits());
+        client.with_mtc(capability)
+    } else {
+        client
+    };
     let tag = CorrelationToken::new("offline").unwrap();
     let op = |id, attempt_limit| OperationContext {
         scope,

@@ -13,6 +13,11 @@ cargo-fuzz = true
 members = ["."]
 resolver = "3"
 
+[features]
+# Enable both representation targets for the normal offline replay and campaign.
+default = ["mtc"]
+mtc = ["certwright/mtc"]
+
 [dependencies]
 certwright = { path = "../certwright", version = "=0.1.0", default-features = false }
 # The private field adapter compiles the client's protocol module with its existing features.
@@ -90,6 +95,22 @@ bench = false
 [[bin]]
 name = "chain"
 path = "fuzz_targets/chain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "properties"
+path = "fuzz_targets/properties.rs"
+required-features = ["mtc"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extended"
+path = "fuzz_targets/extended.rs"
+required-features = ["mtc"]
 test = false
 doc = false
 bench = false

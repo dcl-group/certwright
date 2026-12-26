@@ -15,6 +15,7 @@ VECTORS = HERE.parents[1] / "docs" / "vectors"
 TARGETS = (
     "url", "json", "link", "retry", "framing", "account",
     "csr", "order", "chain", "ari", "replacement", "path",
+    "properties", "extended",
 )
 ENV = {
     **os.environ,
@@ -460,16 +461,17 @@ def path_contexts():
         yield bytes([selector])
 
 
+def pem(data, eol=b"\n", label=b"CERTIFICATE"):
+    """RFC 7468 §§3 and 5.1, Trust Anchor IDs draft 08 §7.3."""
+    text = base64.b64encode(data)
+    rows = [text[i : i + 64] for i in range(0, len(text), 64)]
+    return eol.join(
+        [b"-----BEGIN " + label + b"-----", *rows, b"-----END " + label + b"-----", b""]
+    )
+
+
 def chain_contexts():
     """RFC 5280 §4.1, RFC 7468 §§3 and 5.1 and RFC 8555 §9.1 with erratum 5983."""
-
-    def pem(der, eol=b"\n"):
-        text = base64.b64encode(der)
-        rows = [text[i : i + 64] for i in range(0, len(text), 64)]
-        return eol.join(
-            [b"-----BEGIN CERTIFICATE-----", *rows, b"-----END CERTIFICATE-----", b""]
-        )
-
     source = json.loads((VECTORS / "flow.json").read_bytes())
     leaf = decode_base64url(source["leafDer"])
     issuer = decode_base64url(source["issuerDer"])
@@ -486,6 +488,76 @@ def chain_contexts():
         yield first * count
     for size in (65535, 65536, 65537):
         yield first.ljust(size, b"\0")
+
+
+def vector(data):
+    """Trust Anchor IDs draft 08 §§7–7.2. The length excludes the uint16 itself."""
+    return len(data).to_bytes(2, "big") + data
+
+
+def property_contexts():
+    """Trust Anchor IDs draft 08 §§4, 5.3.1 and 7–7.2, design §§4.3 and 11.3."""
+    cases = json.loads((VECTORS / "properties.json").read_bytes())["cases"]
+    for case in cases:
+        yield bytes.fromhex(case["hex"])
+    # MTC draft 09 §8.2.1, examples from docs/vectors/boundaries.mjs.
+    yield bytes.fromhex("00080000000481fd5964")
+    yield bytes.fromhex("000b0000000781fd596401082a")
+    for count in (255, 256, 257):
+        fields = (k.to_bytes(2, "big") + b"\0\0" for k in range(2, count + 2))
+        yield vector(b"".join(fields))
+        yield vector(b"\0\x01" + vector(vector(b"\x02\0\x80" * count)))
+    # One maximum-width pattern, then many complete pairs near the outer length limit.
+    for patterns in (
+        b"\xff" + b"\xff" * 253 + b"\x7f\x80",
+        (b"\xfe" + b"\0\x80" * 127) * 256,
+        b"\x04\x81\x00\x81\x00\x02\x00\x80",
+    ):
+        yield vector(b"\0\x01" + vector(vector(patterns)))
+    for size in (65536, 65537, 65538):
+        # A reserved property fills the vector. The last case has a trailing byte.
+        data = b"\xff" * (min(size, 65537) - 6)
+        yield vector(b"\0\x02" + vector(data)).ljust(size, b"\0")
+
+
+def extended_contexts(inputs):
+    """MTC draft 09 §9.2, Trust Anchor IDs draft 08 §7.3, RFC 7468 §3, design §8.1."""
+    source = json.loads((VECTORS / "flow.json").read_bytes())
+    leaf = pem(decode_base64url(source["leafDer"]))
+    issuer = pem(decode_base64url(source["issuerDer"]))
+    label = b"CERTIFICATE PROPERTIES"
+    prefix = pem(b"\0\0", label=label)
+    # Reach both the binary and the PEM reader with the same original property bytes.
+    for data in inputs:
+        if len(data) <= 47000:
+            yield data
+            yield pem(data, label=label) + leaf
+    for body in (
+        leaf,
+        prefix,
+        prefix + prefix + leaf,
+        prefix + leaf + prefix + issuer,
+        prefix + leaf[:-1],
+        prefix.replace(b"AAA=", b"AAB=") + leaf,
+        prefix.replace(b"AAA=", b"AAE=") + leaf,
+        prefix.replace(label, b"PRIVATE KEY") + leaf,
+        prefix + leaf + b"comment\n",
+    ):
+        yield body
+    for eol in (b"\n", b"\r", b"\r\n"):
+        for gap in (b"", b"\n", b" \n"):
+            yield (prefix + gap + leaf + issuer).replace(b"\n", eol)
+            yield (prefix + leaf + gap + issuer).replace(b"\n", eol)
+    for count in (15, 16, 17):
+        yield prefix + leaf * count
+    # Preserve the decoded bytes on both sides of the 64 KiB scripted body cap.
+    large = vector(b"\0\x02" + vector(b"\xff" * 47500))
+    wire = pem(large, label=label) + leaf
+    for size in (65535, 65536, 65537):
+        resized = wire.replace(b"\n", b"\r\n", size - len(wire))
+        if len(resized) != size:
+            raise SystemExit("Extended PEM boundary does not fit the fixture")
+        yield resized
 
 
 def ari_contexts():
@@ -628,6 +700,8 @@ def seeds():
         batches["link"].append(b",".join([b"<b>; rel=alternate"] * n))
     for n in (255, 256, 257):
         batches["framing"].append(b"\0".join([b"Xv"] * (n - 1)))
+    batches["properties"] = list(property_contexts())
+    batches["extended"] = list(extended_contexts(batches["properties"]))
     return batches
 
 
@@ -651,7 +725,7 @@ def campaign(executable, root, name, inputs, seconds):
     work = root / name
     work.mkdir()
     digest = seed_directory(work / "corpus", inputs)
-    cap = {"ari": 1048577, "csr": 524289, "url": 8193}.get(name, 65537)
+    cap = {"ari": 1048577, "csr": 524289, "url": 8193, "properties": 65538}.get(name, 65537)
     print(f"{name} initial corpus SHA-256 {digest}", flush=True)
     log = work / "run.log"
     with log.open("wb") as stream:
