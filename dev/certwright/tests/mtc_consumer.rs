@@ -28,7 +28,7 @@ use certwright::{
 use certwright_mock::MockServer;
 use tokio::runtime::Builder;
 
-#[path = "mtc_consumer/fixture.rs"]
+#[path = "../examples/mtc/fixture.rs"]
 mod fixture;
 #[path = "mtc_consumer/peer.rs"]
 mod peer;

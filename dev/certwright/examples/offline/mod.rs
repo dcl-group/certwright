@@ -1,4 +1,4 @@
-//! Shared in-memory adapters for the minimal and scheduler examples.
+//! Shared in-memory adapters for the minimal, scheduler and MTC examples.
 //! No sockets, DNS, background tasks or implicit trust roots.
 
 use std::{

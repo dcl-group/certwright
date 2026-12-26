@@ -67,6 +67,11 @@ path = "examples/minimal/main.rs"
 required-features = ["aws-lc-rs"]
 
 [[example]]
+name = "mtc"
+path = "examples/mtc/main.rs"
+required-features = ["aws-lc-rs", "mtc"]
+
+[[example]]
 name = "scheduler"
 path = "examples/scheduler/main.rs"
 required-features = ["aws-lc-rs"]

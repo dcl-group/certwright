@@ -14,6 +14,8 @@
   exact bodies, ledger charges and pending visits. Classic v1 records keep their original layout.
 - Compare independent MTC verification results for one issuance across live and restored paths.
   Applications still verify signatures, inclusion, consistency, trust, names, time and keys.
+- Run the offline `mtc` example to follow a caller-signed ML-DSA-44 order and a delayed path under
+  one collection grant.
 
 ### Changed
 

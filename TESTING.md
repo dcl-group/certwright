@@ -122,10 +122,11 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    [minimal issuance](dev/certwright/examples/minimal/main.rs),
    [scheduling](dev/certwright/examples/scheduler/main.rs) and
    [restart](dev/certwright/examples/restart/main.rs) from the extracted crate with only
-   `aws-lc-rs`. Compile and run the discovery source as the separate consumer to detect dependencies
-   that are available only in the repository. Also check provider attachment, a synthetic registry,
-   fixed key and CSR inputs and HTTPS construction from that consumer. Use the same license and MSRV
-   as the package.
+   `aws-lc-rs`. Run the [MTC example](dev/certwright/examples/mtc/main.rs) with `aws-lc-rs,mtc`,
+   including a simulated 202 and its separately scheduled poll. Compile and run the discovery source
+   as the separate consumer to detect dependencies that are available only in the repository. Also
+   check provider attachment, a synthetic registry, fixed key and CSR inputs and HTTPS construction
+   from that consumer. Use the same license and MSRV as the package.
 
 6. Build a separate test application against **both** extracted packages. The main dependency is the
    client with HTTPS and MTC. Only its tests depend on the independent mock. Check both local

@@ -99,7 +99,7 @@ REQUIRED = {
     "LICENSE-APACHE",
     "src/lib.rs",
 }
-OTHER_OFFLINE_EXAMPLES = {"account", "minimal", "scheduler", "restart"}
+OTHER_OFFLINE_EXAMPLES = {"account", "minimal", "scheduler", "restart", "mtc"}
 # Exercise the same public workflows against unified JSON features and both archives.
 PAIRED_SUITES = (
     "exchange",
@@ -582,9 +582,10 @@ def verify_client_examples(examples):
         "Expected the no-feature discovery example",
     )
     for name in sorted(OTHER_OFFLINE_EXAMPLES):
+        features = ["aws-lc-rs", "mtc"] if name == "mtc" else ["aws-lc-rs"]
         require(
-            name in examples and examples[name].get("required-features") == ["aws-lc-rs"],
-            f"Expected the provider-only {name} example",
+            name in examples and examples[name].get("required-features") == features,
+            f"Expected the offline {name} example with {features}",
         )
 
 
@@ -742,6 +743,10 @@ def verify_pair(output, roots, package, cargo, locked):
     restart = roots[CLIENT] / "examples/restart"
     shutil.copytree(
         restart, consumer / "examples/restart", ignore=shutil.ignore_patterns("main.rs")
+    )
+    (consumer / "examples/mtc").mkdir()
+    shutil.copyfile(
+        roots[CLIENT] / "examples/mtc/fixture.rs", consumer / "examples/mtc/fixture.rs"
     )
     directory = WORKSPACE / CLIENT / "tests"
     (tests / "support").mkdir()

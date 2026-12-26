@@ -274,6 +274,7 @@ class MockPolicy(unittest.TestCase):
         names = {"account", "minimal", "scheduler", "restart"}
         examples = {"directory": {}}
         examples.update({n: {"required-features": ["aws-lc-rs"]} for n in names})
+        examples["mtc"] = {"required-features": ["aws-lc-rs", "mtc"]}
         verify_client_examples(examples)
         for name in examples:
             altered = examples.copy()

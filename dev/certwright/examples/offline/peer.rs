@@ -11,10 +11,11 @@ pub(super) const DIRECTORY: &str = "https://ca.example/directory";
 const DISCOVERY: &str = r#"{
     "newNonce":"https://ca.example/nonce","newAccount":"https://ca.example/register",
     "newOrder":"https://ca.example/order","revokeCert":"https://ca.example/revoke","renewalInfo":"https://ca.example/renewal",
-    "meta":{"termsOfService":"https://ca.example/terms"}
+    "meta":{"termsOfService":"https://ca.example/terms","profiles":{"offline":"https://ca.example/profile"}}
 }"#;
 
 pub(crate) struct Step {
+    pub(crate) accept: Option<&'static str>,
     purpose: Purpose,
     target: &'static str,
     status: u16,
@@ -30,6 +31,11 @@ impl Step {
         body: impl Into<Vec<u8>>,
     ) -> Self {
         Self {
+            accept: match purpose {
+                Purpose::RenewalInfo => Some("application/json"),
+                Purpose::Download => Some("application/pem-certificate-chain"),
+                _ => None,
+            },
             purpose,
             target,
             status,
@@ -68,12 +74,10 @@ impl Script {
             .pop_front()
             .ok_or(AdapterError::PolicyDenied)?;
         // RFC 8555 §§6.2–6.3, 7.2, 7.4.2 and RFC 9773 §4.1.
-        let (method, accept) = match step.purpose {
-            Purpose::Directory => (Method::Get, None),
-            Purpose::RenewalInfo => (Method::Get, Some("application/json")),
-            Purpose::NewNonce => (Method::Head, None),
-            Purpose::Download => (Method::Post, Some("application/pem-certificate-chain")),
-            _ => (Method::Post, None),
+        let method = match step.purpose {
+            Purpose::Directory | Purpose::RenewalInfo => Method::Get,
+            Purpose::NewNonce => Method::Head,
+            _ => Method::Post,
         };
         let target = request.target().clone();
         let has_body = !request.payload().is_empty();
@@ -82,7 +86,7 @@ impl Script {
             request.purpose(),
             target.as_str(),
             request.accept(),
-        ) != (method, step.purpose, step.target, accept)
+        ) != (method, step.purpose, step.target, step.accept)
             || has_body != (method == Method::Post)
         {
             return Err(AdapterError::PolicyDenied);
@@ -97,7 +101,12 @@ impl Script {
                 Purpose::Download => "application/pem-certificate-chain",
                 _ => "application/json",
             };
-            fields.push(("Content-Type", media.as_bytes()));
+            if !fields
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))
+            {
+                fields.push(("Content-Type", media.as_bytes()));
+            }
             fields.push(("Content-Length", length.as_bytes()));
         }
         request.respond(&target, step.status, fields, step.body)

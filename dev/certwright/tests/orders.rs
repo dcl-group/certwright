@@ -29,7 +29,7 @@ mod listing;
 #[path = "orders/mtc.rs"]
 mod mtc;
 #[cfg(feature = "mtc")]
-#[path = "mtc_consumer/fixture.rs"]
+#[path = "../examples/mtc/fixture.rs"]
 mod mtc_fixture;
 #[path = "orders/peer.rs"]
 mod peer;
