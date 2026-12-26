@@ -799,3 +799,19 @@ equality would exclude different proof forms, and advertised identifiers have no
 establish trust. The library stays independent of log distribution and cosigner policies. Changing
 the draft pair requires a reviewed decoder and migration. Preserve the old decoder until all
 affected work has completed or been explicitly retired.
+
+## 16.32 Profile refusal and interrupted alternates
+
+A [profile refusal](06-directory-accounts.md#61-discovery) identifies a declined request. Leaving
+every such response uncertain unnecessarily ties up a creation or a finalization reservation.
+Recognize the narrow documented HTTP 400 form. Preserve uncertainty when the operation has no
+corresponding profile or when the response is ambiguous. Acknowledgment and settlement are still
+separate. Observers should record `Rejection::InvalidProfile`, preserve the profile and require a
+later ready observation before considering the identical CSR again. No automatic retry or changed
+profile follows from this classification.
+
+An alternate is a read, but its response can contain uncommitted advice and a distinct
+representation. The volatile journal cannot reconcile an interrupted result. Keep that destination
+closed after cancellation or expiry following handoff. This may leave an optional path unavailable
+for the rest of the collection. A completed primary remains available. A durable observer can use
+its own independently authenticated recovery process.

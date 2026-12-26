@@ -110,6 +110,19 @@ impl PathRef {
         Ok(())
     }
 
+    // The volatile observer cannot independently reconcile an interrupted response.
+    // Fence every alias of this target before releasing the active visit.
+    pub(crate) fn interrupt(&self) -> Result<(), FailureKind> {
+        let mut graph = self.collection.lock()?;
+        if !graph.interrupted.contains(self.url()) {
+            if graph.interrupted.len() >= self.budget().path_limit() {
+                return Err(FailureKind::BudgetExhausted);
+            }
+            graph.interrupted.push(self.url().clone());
+        }
+        Ok(())
+    }
+
     /// Snapshot of all accepted advertising attempts for this exact destination,
     /// in publication order. A durable observer must compare each with its own
     /// protected receipt and edge records. Another source can arrive concurrently.
@@ -321,6 +334,7 @@ struct Source {
 struct Graph {
     sources: Vec<Source>,
     active: Vec<(Target, Weak<()>)>,
+    interrupted: Vec<Target>,
     // One withdrawal handle per selected destination. A pending signature, nonce
     // request or socket can observe a conflict without acquiring the graph lock.
     watches: Vec<(Target, Arc<()>)>,
@@ -394,6 +408,9 @@ impl Graph {
 
     fn check_visit(&self, path: &PathRef) -> Result<(), FailureKind> {
         self.check_edge(path)?;
+        if self.interrupted.contains(path.url()) {
+            return Err(FailureKind::PolicyDenied);
+        }
         self.required_leaf(path.url())?;
         Ok(())
     }

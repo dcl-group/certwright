@@ -29,6 +29,7 @@ struct Visit {
 
 enum State {
     Active(AttemptId),
+    Interrupted,
     Completed(
         ObservationId,
         Digest,
@@ -159,7 +160,9 @@ impl Collection {
             // A rejected edge spent its original credit. Only a separately admitted
             // visit can proceed, with the remaining budget and the same slot.
             Some(State::Completed(_, _, Some(publication))) if publication.rejected() => {}
-            Some(State::Completed(..)) => return Err(FailureKind::PolicyDenied),
+            Some(State::Interrupted | State::Completed(..)) => {
+                return Err(FailureKind::PolicyDenied);
+            }
             None if self.visits.len() >= self.grant.path_limit() => {
                 return Err(FailureKind::BudgetExhausted);
             }
@@ -238,6 +241,16 @@ impl Collections {
                     .ok_or(AdapterError::Failed)?;
                 let facts = &settlement.attempt().issuance;
                 let state = match (request.path(), facts.primary(), facts.alternate()) {
+                    (Some(path), _, _)
+                        if settlement.attempt().handed_off()
+                            && matches!(
+                                settlement.failure(),
+                                Some(FailureKind::Cancelled | FailureKind::Deadline)
+                            ) =>
+                    {
+                        path.interrupt().map_err(|_| AdapterError::Failed)?;
+                        State::Interrupted
+                    }
                     (None, Some(primary), None) => {
                         State::Completed(primary.observed_by(), primary.digest(), None)
                     }

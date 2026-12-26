@@ -306,6 +306,58 @@ fn the_full_graph_retains_512_edges_but_never_fetches_a_seventeenth_target() {
     });
 }
 
+// A committed cancellation after handoff can leave bytes or advice unread. The
+// volatile journal cannot reconcile this destination, even with ample credit.
+#[test]
+fn cancelling_an_alternate_after_headers_closes_only_that_destination() {
+    both(12, &[3, 5, 7], |p, account| {
+        let (cert, first, original) = certificate(p, account);
+        let budget = grant(p, 3, 2_097_152, 8);
+        let main = primary(p, account, &cert, &budget, &root(&original));
+        let [left, right] = main.paths() else {
+            panic!("two paths")
+        };
+        let stop = Arc::new(crate::peer::Stop::default());
+        let signal = Arc::clone(&stop);
+        p.after_head(Method::Post, move || {
+            signal.0.store(true, Relaxed);
+            Ok(())
+        });
+        queue(p, LEFT, "Bg", &Reply::json(200, &first).media(MEDIA));
+        let mut op = p.op();
+        op.cancellation = stop.as_ref();
+        p.expect_collection(budget);
+        let failure = p
+            .run(
+                p.client
+                    .download_alternate(&op, account, left, &Formats::PemChain, &budget),
+            )
+            .unwrap_err();
+        let attempt = post(&failure.evidence, Purpose::Download, 200, NotApplicable);
+        assert_eq!(failure.kind, FailureKind::Cancelled);
+        assert!(attempt.headers_recorded && attempt.settled && attempt.body_bytes.is_none());
+        assert_eq!(attempt.body_grant, Some(1_048_576));
+        let before = p.signatures();
+        local(
+            &get(p, account, left).unwrap_err(),
+            FailureKind::PolicyDenied,
+            NotApplicable,
+        );
+        assert_eq!(p.signatures(), before);
+        p.nonce("Bw");
+        queue(p, RIGHT, "Bw", &Reply::json(200, &first).media(MEDIA));
+        let remaining = budget
+            .byte_limit()
+            .checked_sub(original.len())
+            .unwrap()
+            .checked_sub(1_048_576)
+            .unwrap();
+        let other = checked(p, account, right, &first, remaining);
+        assert_eq!(right.fetched_by().unwrap(), Some(other.observed_by()));
+        assert!(left.fetched_by().unwrap().is_none());
+    });
+}
+
 // A 200 head is insufficient to advertise paths. Cancel during its acknowledgment
 // or interrupt the body. Preserve the unrecoverable reservation in both cases.
 #[test]

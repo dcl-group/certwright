@@ -135,7 +135,16 @@ fn a_stopped_or_truncated_202_never_commits_a_body_or_new_edges() {
     for cancel in [true, false] {
         mtc(Formats::MtcFlexible, 8, |p, account, capability| {
             let original = body();
-            let budget = grant(p, 2, original.len() + 16, 5);
+            let budget = grant(
+                p,
+                2,
+                if cancel {
+                    2_097_152
+                } else {
+                    original.len() + 16
+                },
+                5,
+            );
             let root = primary(p, account, &capability, &budget, &original, OPTIONAL);
             let path = &root.paths()[0];
             let reply = Reply::json(202, "unread")
@@ -166,16 +175,24 @@ fn a_stopped_or_truncated_202_never_commits_a_body_or_new_edges() {
             assert!(row.headers_recorded && row.settled);
             assert_eq!(
                 (row.stage, row.body_grant, row.body_bytes),
-                (Stage::Headers, Some(16), None)
+                (
+                    Stage::Headers,
+                    Some(if cancel { 1_048_576 } else { 16 }),
+                    None
+                )
             );
             assert!(
                 row.issuance.pending_download().is_none() && row.issuance.alternate().is_none()
             );
             assert!(path.fetched_by().unwrap().is_none());
-            assert_eq!(
-                get(p, account, path, None).unwrap_err().kind,
-                FailureKind::BudgetExhausted
-            );
+            let before = p.signatures();
+            let next = get(p, account, path, None).unwrap_err();
+            if cancel {
+                super::local(&next, FailureKind::PolicyDenied, NotApplicable);
+            } else {
+                assert_eq!(next.kind, FailureKind::BudgetExhausted);
+            }
+            assert_eq!(p.signatures(), before);
             assert!(root.pem() == original.as_bytes());
         });
     }
