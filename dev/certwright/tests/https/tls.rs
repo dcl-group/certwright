@@ -14,6 +14,22 @@ use super::{
 
 const HYBRID: NegotiatedTls = NegotiatedTls::new(Version::Tls13, TlsGroup::X25519MLKEM768);
 
+#[test]
+fn only_the_exact_configuration_names_select_a_policy() {
+    for mode in [TlsPolicy::PreferHybrid, TlsPolicy::RequireHybrid] {
+        assert_eq!(mode.as_str().parse::<TlsPolicy>(), Ok(mode));
+    }
+    for typo in [
+        "",
+        "require",
+        "RequireHybrid",
+        "prefer-hybrid",
+        "require_hybrid ",
+    ] {
+        assert_eq!(typo.parse::<TlsPolicy>(), Err(FailureKind::InvalidInput));
+    }
+}
+
 pub(super) fn compare(event: &Event, attempt: &AttemptSummary) {
     let expected = event.tls.map(|version| {
         let version = match version {
@@ -176,8 +192,14 @@ impl Transport for Reporter {
         request: Dispatched<'_>,
     ) -> impl Future<Output = AdapterResult<Received<()>>> + Send {
         if let Some(tls) = self.0 {
-            assert_eq!(request.record_tls(tls), Err(AdapterError::PolicyDenied));
-            assert_eq!(request.record_tls(HYBRID), Err(AdapterError::PolicyDenied));
+            let second = if tls == HYBRID {
+                request.record_tls(tls).unwrap();
+                NegotiatedTls::new(Version::Tls13, TlsGroup::X25519)
+            } else {
+                assert_eq!(request.record_tls(tls), Err(AdapterError::PolicyDenied));
+                HYBRID
+            };
+            assert_eq!(request.record_tls(second), Err(AdapterError::PolicyDenied));
         }
         std::future::ready(request.refuse(503))
     }
@@ -191,6 +213,7 @@ fn strict_custom_adapters_must_report_the_exact_pair_once() {
     let strict = routes("https://localhost", &limits()).with_tls_policy(TlsPolicy::RequireHybrid);
     for reported in [
         None,
+        Some(HYBRID),
         Some(NegotiatedTls::new(Version::Tls13, TlsGroup::X25519)),
         Some(NegotiatedTls::new(Version::Tls12, HYBRID.group())),
         Some(NegotiatedTls::new(

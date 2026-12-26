@@ -31,7 +31,11 @@ mod cuts;
 mod messages;
 
 const TARGET: &str = "https://CA.example:00443/path?x=%2f&x=%2F&y=";
-const AGENT: &str = "certwright/0.1.0 hyper/1.13.1 test/1";
+const AGENT: &str = concat!(
+    "certwright/",
+    env!("CARGO_PKG_VERSION"),
+    " hyper/1.13.1 test/1"
+);
 const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n";
 const HINT: &str = "HTTP/1.1 103 Early Hints\r\nLink: </test>\r\n\r\n";
 

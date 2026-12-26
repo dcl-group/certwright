@@ -15,6 +15,24 @@ pub enum TlsPolicy {
 }
 
 impl TlsPolicy {
+    /// Exact configuration name. Parse it with [`str::parse`] and reject unknown settings.
+    ///
+    /// ```
+    /// use certwright::TlsPolicy;
+    /// let policy = "require_hybrid".parse::<TlsPolicy>()?;
+    /// assert_eq!(policy, TlsPolicy::RequireHybrid);
+    /// assert_eq!(TlsPolicy::default().as_str(), "prefer_hybrid");
+    /// assert!("require-hybrid".parse::<TlsPolicy>().is_err());
+    /// # Ok::<(), certwright::FailureKind>(())
+    /// ```
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PreferHybrid => "prefer_hybrid",
+            Self::RequireHybrid => "require_hybrid",
+        }
+    }
+
     pub(crate) fn check(self, tls: Option<NegotiatedTls>) -> crate::AdapterResult<()> {
         const REQUIRED: NegotiatedTls =
             NegotiatedTls::new(TlsVersion::Tls13, TlsGroup::X25519MLKEM768);
@@ -22,6 +40,23 @@ impl TlsPolicy {
             return Err(crate::AdapterError::PolicyDenied);
         }
         Ok(())
+    }
+}
+
+impl std::str::FromStr for TlsPolicy {
+    type Err = crate::FailureKind;
+
+    /// Parses an explicit policy name without applying a default.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::FailureKind::InvalidInput`] for unknown or empty values.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "prefer_hybrid" => Ok(Self::PreferHybrid),
+            "require_hybrid" => Ok(Self::RequireHybrid),
+            _ => Err(crate::FailureKind::InvalidInput),
+        }
     }
 }
 

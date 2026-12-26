@@ -30,6 +30,7 @@ fn close(req: CloseRequest<'_>) -> UnsentProof { req.closed() }
 fn start<T: Transport>(t: &T, req: Dispatched<'_>) { let _future = t.start(req); }
 fn consume_safely(req: Dispatched<'_>) -> AdapterResult<Received<()>> { req.refuse_local(503, []) }
 fn redacted(s: DirectorySnapshot) -> String { format!("{s:?}") }
+fn parse_setting(name: &str) -> Result<TlsPolicy, FailureKind> { name.parse() }
 fn transport_policy(route: RoutingPolicy, request: &Dispatched<'_>, observed: NegotiatedTls,
                     attempt: &AttemptSummary, head: &Receipt) -> AdapterResult<()> {
     let strict = route.with_tls_policy(TlsPolicy::RequireHybrid);

@@ -3,7 +3,10 @@
 use std::{
     fmt,
     future::Future,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -158,6 +161,7 @@ pub struct Dispatched<'a> {
 struct Binding {
     target: Target,
     tls: OnceLock<NegotiatedTls>,
+    duplicate_tls: AtomicBool,
     accept: Option<&'static str>,
     #[cfg(feature = "mtc")]
     not_before: Option<SystemTime>,
@@ -224,10 +228,10 @@ impl Dispatched<'_> {
     /// Stop the connection on a policy mismatch or a second report. Never reconnect
     /// with a weaker policy. The first observation stays with this attempt.
     pub fn record_tls(&self, tls: NegotiatedTls) -> AdapterResult<()> {
-        self.binding
-            .tls
-            .set(tls)
-            .map_err(|_| AdapterError::PolicyDenied)?;
+        if self.binding.tls.set(tls).is_err() {
+            self.binding.duplicate_tls.store(true, Ordering::Release);
+            return Err(AdapterError::PolicyDenied);
+        }
         self.routing.tls_policy().check(Some(tls))
     }
 
@@ -529,6 +533,7 @@ pub(crate) fn prepare<'a, T: Transport, O: Observer, C: Clock, K: Send + Sync>(
     let binding = Arc::new(Binding {
         target: plan.target().clone(),
         tls: OnceLock::new(),
+        duplicate_tls: AtomicBool::new(false),
         // RFC 8555 §7.4.2, MTC draft 09 §9.2 and RFC 9773 §4.1. A nonce child
         // carries the collection grant but never the parent's Accept field.
         accept: match plan.purpose() {
@@ -585,6 +590,9 @@ impl ResponseKey {
     ) -> AdapterResult<Opened<B>> {
         if !Arc::ptr_eq(&self.0, &received.binding) {
             return Err(AdapterError::InvalidResponse);
+        }
+        if self.0.duplicate_tls.load(Ordering::Acquire) {
+            return Err(AdapterError::PolicyDenied);
         }
         let tls = self.tls();
         routing.tls_policy().check(tls)?;

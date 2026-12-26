@@ -212,6 +212,10 @@ describes the issuer's validation of an identifier.
 
 ### Choose the TLS policy
 
+Parse a configuration value with `name.parse::<TlsPolicy>()?`. The names below are case-sensitive.
+Use the default only when the setting is absent. Propagate errors on empty or unknown values so a
+typo cannot weaken the requested policy.
+
 The default `TlsPolicy::PreferHybrid` (`prefer_hybrid`) puts X25519MLKEM768 first when available.
 The server can select another supported group or TLS 1.2 in the same handshake. To require TLS 1.3
 with X25519MLKEM768 (`require_hybrid`), configure the route **before** building either trust
