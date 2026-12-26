@@ -438,6 +438,10 @@ class MockPolicy(unittest.TestCase):
             ),
             list(feature_matrix({**features, "mtc": []})),
         )
+        self.assertIn(
+            (("--no-default-features", "--features", "aws-lc-rs,mtc"), {"aws-lc-rs", "mtc"}),
+            list(feature_matrix({**features, "mtc": []})),
+        )
 
     def test_client_graph_requires_each_capability_independently(self):
         core = {
@@ -473,6 +477,9 @@ class MockPolicy(unittest.TestCase):
             (set(), set()),
             ({"default"}, set()),
             ({"aws-lc-rs"}, PROVIDER),
+            ({"mtc"}, set()),
+            ({"aws-lc-rs", "mtc"}, PROVIDER),
+            ({"https", "aws-lc-rs", "mtc"}, PROVIDER | TRANSPORT),
             ({"https", "aws-lc-rs"}, PROVIDER | TRANSPORT),
             ({"default", "https", "aws-lc-rs"}, PROVIDER | TRANSPORT),
         ]:
@@ -532,6 +539,8 @@ class MockPolicy(unittest.TestCase):
         for name, value in [
             ("https", [f for f in client["features"]["https"] if f != "aws-lc-rs"]),
             ("aws-lc-rs", ["dep:aws-lc-rs", "dep:tokio"]),
+            ("mtc", ["https"]),
+            ("mtc", ["aws-lc-rs"]),
         ]:
             with (
                 patch.dict(client["features"], {name: value}),

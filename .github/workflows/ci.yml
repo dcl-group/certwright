@@ -45,7 +45,7 @@ jobs:
       - run: cargo +1.101.0 doc --workspace --locked --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      - name: Lint the portable client, standalone provider and HTTPS independently
+      - name: Lint MTC with and without the provider or HTTPS
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
@@ -57,6 +57,9 @@ jobs:
           check_client --no-default-features
           check_client --no-default-features --features aws-lc-rs
           check_client --no-default-features --features https
+          check_client --no-default-features --features mtc
+          check_client --no-default-features --features aws-lc-rs,mtc
+          check_client --no-default-features --features https,mtc
       - name: Check the external provider consumer with strict lints
         run: |
           cargo +1.101.0 fetch --locked
@@ -137,4 +140,7 @@ jobs:
           cargo +1.101.0 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D
           warnings
       - run: cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
+      - run: >-
+          cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --lib --frozen --no-default-features --
+          --test-threads=1
       - run: python3 -B fuzz/run.py --toolchain nightly-2026-12-17

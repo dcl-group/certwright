@@ -63,8 +63,9 @@ or credentials. Frozen Cargo commands constrain Cargo itself. They do not preven
 code from opening sockets. The dependency job exports a fresh checkout without the workspace
 lockfile, resolves and audits it, then runs the full verifier with the MSRV. It never replaces the
 reviewed lockfile. CI also runs strict Clippy and rustdoc on the client alone with defaults, without
-defaults, with only `aws-lc-rs` and with `https`. Repeat with the corresponding
-`--no-default-features` and `--features` flags when changing the matrix.
+defaults, with only `aws-lc-rs`, with `https`, with `mtc` alone and with each provider and transport
+selection plus `mtc`. Repeat with the corresponding `--no-default-features` and `--features` flags
+when changing the matrix.
 
 The [URI reference test](dev/certwright/tests/support/uri_reference.rs) enumerates 382,338 cases
 using six fixed bases, a systematic prefix and xorshift64 with seed `0x1234567890ABCDEF` per base.
@@ -85,11 +86,11 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    [path exception](dev/deny.toml) is paired with this check. Remove it if the test edge disappears.
 2. Check each direct dependency and its default features before fetching locked dependencies. Check
    all targets and run tests under defaults, no defaults and all features. Run the client with the
-   provider alone and with HTTPS, each without defaults. Include normal doctests. Rerun the minimal
-   library, account and issuance records, ARI identifier, contact and approval tests and all
-   [paired HTTPS suites](dev/scripts/verify.py) with `serde_json/arbitrary_precision`, `raw_value`
-   and `float_roundtrip` enabled together. Cargo can activate these features when another dependency
-   shares the same parser.
+   provider alone and with HTTPS, each without defaults, with and without MTC. Include normal
+   doctests. Rerun the minimal library, account and issuance records, ARI identifier, contact and
+   approval tests and all [paired HTTPS suites](dev/scripts/verify.py) with
+   `serde_json/arbitrary_precision`, `raw_value` and `float_roundtrip` enabled together. Cargo can
+   activate these features when another dependency shares the same parser.
    [Cargo normally compiles examples](https://doc.rust-lang.org/cargo/commands/cargo-test.html#target-selection)
    without running their main functions.
 3. Check both workspaces against the [shared license policy](#dependency-license-checks). Check
@@ -97,9 +98,8 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    Inspect the minimal client separately for dependencies on the mock, a bundled runtime or TLS.
    Require both AWS-LC packages in the standalone provider build while excluding the TLS and runtime
    packages. Require the provider and all transport components for HTTPS. Check exact version
-   restrictions on license exceptions and duplicates at protocol boundaries. As features land, check
-   all targets and run tests for each one alone with defaults disabled and the combined `https,mtc`
-   selection when both exist. Review new feature interactions separately.
+   restrictions on license exceptions and duplicates at protocol boundaries. Require `mtc` alone to
+   keep the portable dependency graph. Check `aws-lc-rs,mtc` and `https,mtc` separately.
 4. Require the workspace repository URL and an explicit `["crates-io"]` publication list on both
    packages. Keep publication disabled for the isolated test workspace. Build both locked packages.
    Inspect the archive allowlist, licenses, manifest, exact source inventory and bytes, generated
@@ -107,7 +107,7 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    packaging. Extract to a temporary directory outside the workspace. Repeat all applicable feature
    selections there. Reject additional local packages and registry versions outside the workspace
    lock. Build and run a [separate offline consumer](dev/scripts/consumer.rs) against the extracted
-   client with all five selections. The consumer must resolve without the mock or any path into the
+   client with all eight selections. The consumer must resolve without the mock or any path into the
    workspace. Override both Cargo output and intermediate build directories for each isolated build.
    A shared intermediate directory can otherwise supply artifacts from a different source tree. The
    mock archive contains no integration tests. Copy the repository's Rust test sources into a second
@@ -126,14 +126,18 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    as the package.
 
 6. Build a separate test application against **both** extracted packages. The main dependency is the
-   client with HTTPS. Only its tests depend on the independent mock. Check both local dependency
-   edges, exact source paths, provider selection, registry releases and checksums. Copy the
-   exchange, HTTPS, account, order, competing read, parallel order, finalization, revocation, trust
-   rotation and worker suites to that application. Import the worker and supervisor modules directly
-   from the extracted example. Check required names before running the tests, since an unavailable
-   feature could otherwise select zero cases. Reject duplicate requirements and subtract the ignored
-   cases from the full listing. A required case must run in a normal invocation. Match the test
-   application's version to the client so the independent peer can check the exact User-Agent.
+   client with HTTPS and MTC. Only its tests depend on the independent mock. Check both local
+   dependency edges, exact source paths, provider selection, registry releases and checksums. Copy
+   the exchange, HTTPS, account, order, competing read, parallel order, finalization, revocation,
+   trust rotation and worker suites to that application. Import the worker and supervisor modules
+   directly from the extracted example. Check required names before running the tests, since an
+   unavailable feature could otherwise select zero cases. Reject duplicate requirements and subtract
+   the ignored cases from the full listing. A required case must run in a normal invocation. Match
+   the test application's version to the client so the independent peer can check the exact
+   User-Agent. Include the [ML-DSA-44 consumer](dev/certwright/tests/mtc_consumer.rs), the
+   [property corpus](dev/certwright/tests/mtc_properties.rs) and both
+   [checkpoint stores](dev/certwright/tests/mtc_recovery/stores.rs). Copy the fixed test inputs from
+   the repository separately. They do not ship in either archive.
 
 After the verifier has populated the local dependency cache, run the
 [public contract check](dev/scripts/test_consumer_contract.py). It extracts a separate minimal
@@ -185,7 +189,7 @@ In the exported `dev/` directory, run `cargo generate-lockfile` and review the e
 `cargo fetch --locked` and use the advisory database from the main check. Confirm that
 `cargo deny --frozen list` shows `foldhash` under `Zlib` before running `cargo deny --frozen check`.
 Repeat the two [unified JSON selections](#what-the-verification-script-checks) with defaults
-disabled. Enable `https` for the [paired suites](dev/scripts/verify.py). Compare suite and test
+disabled. Enable `https,mtc` for the [paired suites](dev/scripts/verify.py). Compare suite and test
 names with the run without `preserve_order`. Keep this selection outside the checked-in manifests
 and lockfiles.
 

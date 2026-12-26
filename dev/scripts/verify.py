@@ -107,6 +107,9 @@ PAIRED_SUITES = (
     "accounts",
     "account_recovery",
     "orders",
+    "mtc_consumer",
+    "mtc_recovery",
+    "mtc_properties",
     "order_recovery",
     "order_concurrency",
     "finalization",
@@ -190,6 +193,7 @@ def normal_dependencies(package):
     optional = AWS_LC.keys() | HTTPS.keys() if client else set()
     if client:
         features = package["features"]
+        require(features.get("mtc") == [], "MTC must remain independent of provider and transport")
         require(
             features.get("aws-lc-rs") == ["dep:aws-lc-rs"]
             and sorted(features.get("https", []))
@@ -225,6 +229,8 @@ def feature_matrix(features):
     yield (), {"default"}
     yield ("--no-default-features",), set()
     selections = sorted(set(features) - {"default"})
+    if {"aws-lc-rs", "mtc"} <= features.keys():
+        selections.append("aws-lc-rs,mtc")
     if {"https", "mtc"} <= features.keys():
         selections.append("https,mtc")
     for selection in selections:
@@ -726,7 +732,7 @@ def verify_workflows(runnable, required):
 def verify_pair(output, roots, package, cargo, locked):
     """Run the public workflows in a consumer with both extracted packages."""
     name = "certwright-pair"
-    consumer = output / name
+    consumer = output / "dev" / name
     tests = consumer / "tests"
     tests.mkdir(parents=True)
     # Exercise the shipped application modules, including the private store and signer.
@@ -737,20 +743,26 @@ def verify_pair(output, roots, package, cargo, locked):
     )
     directory = WORKSPACE / CLIENT / "tests"
     (tests / "support").mkdir()
-    discovery = Path("support/directory_cases.rs")
-    shutil.copyfile(directory / discovery, tests / discovery)
+    for helper in ("directory_cases.rs", "ari.rs"):
+        shutil.copyfile(directory / "support" / helper, tests / "support" / helper)
+    # Keep the repository-relative fixture paths. No test can read the original checkout.
+    vectors = output / "docs/vectors"
+    vectors.mkdir(parents=True)
+    for vector in ("classic.json", "properties.json"):
+        shutil.copyfile(WORKSPACE.parent / "docs/vectors" / vector, vectors / vector)
     for suite in PAIRED_SUITES:
         shutil.copyfile(directory / f"{suite}.rs", tests / f"{suite}.rs")
         for path in (directory / suite).rglob("*.rs"):
             target = tests / path.relative_to(directory)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, target)
-    # Forward the shipped client's HTTPS and provider flags. Use the same feature sets
+    # Forward the shipped client's HTTPS, provider and MTC flags. Use the same feature sets
     # for the direct test imports, with no ambient development dependencies.
     parts = [
         # The HTTPS peer checks the client version in User-Agent against CARGO_PKG_VERSION.
         consumer_header(name, package, version=package["version"]),
         f'[features]\nhttps = ["{CLIENT}/https", "aws-lc-rs"]\n'
+        f'mtc = ["{CLIENT}/mtc"]\n'
         f'aws-lc-rs = ["{CLIENT}/aws-lc-rs"]\n[dependencies]\n',
     ]
     for dependency in (CLIENT, MOCK):
@@ -758,7 +770,7 @@ def verify_pair(output, roots, package, cargo, locked):
         if dependency == MOCK:
             parts.append("[dev-dependencies]\n")
         parts.append(
-            f'{dependency} = {{ path = "../{path}", default-features = false }}\n'
+            f'{dependency} = {{ path = "../../{path}", default-features = false }}\n'
         )
     declared = read_toml(roots[CLIENT] / "Cargo.toml")["dependencies"]
     for dependency in ("aws-lc-rs", "base64ct", "rustls", "serde_json", "tokio", "zeroize"):
@@ -790,6 +802,14 @@ def verify_pair(output, roots, package, cargo, locked):
         names,
         (
             "creation_needs_an_explicit_role_commit_before_a_bound_read: test",
+            "caller_signed_ml_dsa_44_order_preserves_the_explicit_format_policy: test",
+            "all_pinned_binary_vectors: test",
+            "graph::round_trip_keeps_every_body_property_and_charge_with_one_shared_timer: test",
+            "graph::stores::two_stores_recover_on_both_sides_of_the_shared_path_commit: test",
+            "mtc::one_optional_timer_spends_exact_bytes_and_no_additional_path_slot: test",
+            "mtc::restart::fresh_client_recovers_the_original_timer_and_polls_once_on_the_same_slot: test",
+            "mtc::constraints::agreement_requires_the_same_authenticated_issuer_log_entry_contents_key_and_fetch: test",
+            "mtc::a_new_ordinary_edge_preserves_the_original_wait_and_then_requires_status_200: test",
             "either::both_body_types_keep_one_dispatch_and_the_selected_policy: test",
             "either::either_preflight_can_stop_before_allocation: test",
             "either::read_uses_the_narrowed_problem_limit_or_no_grant_at_all: test",
@@ -1233,7 +1253,7 @@ def main():
             "--test",
             "approval",
         )
-        cargo(*command, "--features", f"https,{unified}", *PAIRED_FLAGS)
+        cargo(*command, "--features", f"https,mtc,{unified}", *PAIRED_FLAGS)
 
         dirty_flag = ["--allow-dirty"] if options.allow_dirty else []
         cargo("package", "--workspace", "--frozen", *dirty_flag)
