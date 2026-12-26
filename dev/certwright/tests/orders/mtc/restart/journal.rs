@@ -12,11 +12,12 @@ use std::{
 };
 
 use certwright::{
-    AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest, AttemptId,
-    AwsLcCrypto, BudgetStatus, Client, Clock, CloseRequest, CollectionCharge, CollectionDebit,
-    CollectionRecord, Crypto, Dispatch, DispatchRequest, Durability, Formats, HttpsTransport,
-    JournalId, Method, Observation, ObservationKind, Observer, Plan, ProductVersion, Purpose,
-    Settlement, TokioClock, TransportIdentity, UnsentProof,
+    AdapterError, AdapterResult, Admission, AdmissionRequest, Allocation, AllocationRequest,
+    AttemptId, AttemptOrigin, AwsLcCrypto, BudgetStatus, Client, Clock, CloseRequest,
+    CollectionCharge, CollectionDebit, CollectionRecord, Crypto, Dispatch, DispatchRequest,
+    Durability, Formats, HttpsTransport, JournalId, Method, Observation, ObservationKind, Observer,
+    OperationId, Plan, ProductVersion, Purpose, Rejection, Settlement, TokioClock,
+    TransportIdentity, UnsentProof,
 };
 
 use crate::{Peer, peer::Loopback};
@@ -31,15 +32,15 @@ impl Clock for Fixed {
     }
 
     fn now(&self) -> Duration {
-        self.0
-            .now()
-            .saturating_add(Duration::from_secs(self.2.load(Relaxed)))
+        Duration::from_secs(self.2.load(Relaxed))
     }
 
     async fn sleep_until(&self, at: Duration) {
+        // Policy ticks advance only between calls. A real watchdog catches stalled I/O.
         self.0
-            .sleep_until(at.saturating_sub(Duration::from_secs(self.2.load(Relaxed))))
+            .sleep_until(self.0.now().saturating_add(at.saturating_sub(self.now())))
             .await;
+        assert!(self.now() >= at, "manual clock watchdog expired");
     }
 }
 
@@ -48,7 +49,11 @@ pub(super) struct Log {
     next: u8,
     permits: BTreeSet<AttemptId>,
     active: Option<AttemptId>,
-    observed: bool,
+    observed: Option<u16>,
+    rejection: Option<(OperationId, AttemptId)>,
+    successor: Option<AttemptId>,
+    pub(super) lose_settlement: Option<u16>,
+    pub(super) committed: Vec<super::state::Exchange>,
     pub(super) completed: usize,
     pub(super) debits: Vec<CollectionDebit>,
 }
@@ -81,6 +86,8 @@ impl Store<'_> {
         assert_eq!(path.relations(), self.before.paths()[0].relations());
         assert_eq!(download.certificate().url(), original.source());
         let approved = download.poll().unwrap();
+        assert_eq!(path.pending().unwrap().as_ref(), Some(approved.schedule()));
+        assert_eq!(path.fetched_by().unwrap(), None);
         assert_eq!(approved.schedule().observed_by(), timer.observed_by());
         assert_eq!(approved.schedule().next_poll(), timer.next_poll());
         assert_eq!(approved.schedule().observed_at(), timer.observed_at());
@@ -102,9 +109,9 @@ impl Store<'_> {
         }
     }
 
-    fn reserve(&self, plan: &Plan, log: &mut Log) -> usize {
+    fn allowance(&self, plan: &Plan, log: &Log) -> Option<usize> {
         if plan.download().is_none() {
-            return plan.body_limit();
+            return Some(plan.body_limit());
         }
         let budget = self.before.budget();
         let used = self
@@ -112,7 +119,9 @@ impl Store<'_> {
             .attempts_used()
             .checked_add(u32::try_from(log.debits.len()).unwrap())
             .unwrap();
-        assert!(used < budget.attempt_limit());
+        if used >= budget.attempt_limit() {
+            return None;
+        }
         let mut balance = budget
             .byte_limit()
             .checked_sub(self.before.spent_bytes())
@@ -126,18 +135,7 @@ impl Store<'_> {
             };
             balance = balance.checked_sub(charge).unwrap();
         }
-        let reserved = balance.min(plan.body_limit());
-        assert_eq!(reserved == 0, plan.method() == Method::Head);
-        log.debits.push(CollectionDebit {
-            attempt: plan.attempt(),
-            collection: budget.collection(),
-            target: AwsLcCrypto
-                .sha256(plan.target().as_str().as_bytes())
-                .unwrap(),
-            reserved,
-            charge: CollectionCharge::Reserved,
-        });
-        reserved
+        (balance > 0).then_some(balance.min(plan.body_limit()))
     }
 }
 
@@ -160,23 +158,34 @@ impl Observer for Store<'_> {
     ) -> impl Future<Output = AdapterResult<Allocation>> + Send {
         let mut log = self.log.lock().unwrap();
         log.next = log.next.checked_add(1).unwrap();
-        ready(Ok(
-            request.allocated(AttemptId::new([log.next; 16]).unwrap())
-        ))
+        let id = AttemptId::new([log.next; 16]).unwrap();
+        if let AttemptOrigin::RetryOf(previous) = request.origin() {
+            // RFC 8555 §6.5. The rejection and debit must both have committed first.
+            assert_eq!(log.rejection, Some((request.operation(), previous)));
+            assert!(log.active.is_none() && log.permits.is_empty());
+            let debit = log.debits.last().unwrap();
+            assert_eq!(debit.attempt, previous);
+            assert!(matches!(debit.charge, CollectionCharge::Settled(_)));
+            assert!(log.successor.replace(id).is_none());
+        }
+        ready(Ok(request.allocated(id)))
     }
 
     fn admit<'a>(
         &self,
         request: AdmissionRequest<'a>,
     ) -> impl Future<Output = AdapterResult<Admission<'a>>> + Send {
-        self.check(request.plan());
-        assert!(
-            self.log
-                .lock()
-                .unwrap()
-                .permits
-                .insert(request.plan().attempt())
-        );
+        let plan = request.plan();
+        self.check(plan);
+        let mut log = self.log.lock().unwrap();
+        if let AttemptOrigin::RetryOf(previous) = plan.origin() {
+            assert_eq!(log.successor, Some(plan.attempt()));
+            assert_eq!(log.rejection, Some((plan.operation(), previous)));
+        }
+        if self.allowance(plan, &log).is_none() {
+            return ready(Ok(Admission::BudgetExhausted));
+        }
+        assert!(log.permits.insert(plan.attempt()));
         ready(Ok(request.grant()))
     }
 
@@ -185,8 +194,13 @@ impl Observer for Store<'_> {
         plan: &Plan,
     ) -> impl Future<Output = AdapterResult<BudgetStatus>> + Send {
         self.check(plan);
-        assert!(self.log.lock().unwrap().permits.contains(&plan.attempt()));
-        ready(Ok(BudgetStatus::Available))
+        let log = self.log.lock().unwrap();
+        assert!(log.permits.contains(&plan.attempt()));
+        ready(Ok(if self.allowance(plan, &log).is_some() {
+            BudgetStatus::Available
+        } else {
+            BudgetStatus::Exhausted
+        }))
     }
 
     fn dispatch(
@@ -197,9 +211,26 @@ impl Observer for Store<'_> {
         self.check(plan);
         let mut log = self.log.lock().unwrap();
         assert!(log.permits.remove(&plan.attempt()));
-        assert!(log.active.replace(plan.attempt()).is_none());
-        let reserved = self.reserve(plan, &mut log);
-        ready(Ok(request.record(reserved)))
+        let Some(reserved) = self.allowance(plan, &log) else {
+            return ready(Ok(request.exhausted()));
+        };
+        let attempt = plan.attempt();
+        let debit = plan.download().map(|download| CollectionDebit {
+            attempt,
+            collection: download.budget().collection(),
+            target: AwsLcCrypto
+                .sha256(plan.target().as_str().as_bytes())
+                .unwrap(),
+            reserved,
+            charge: CollectionCharge::Reserved,
+        });
+        let decision = request.record(reserved);
+        if let Dispatch::Recorded(receipt) = &decision {
+            assert_eq!(receipt.body_limit(), reserved);
+            assert!(log.active.replace(attempt).is_none());
+            log.debits.extend(debit);
+        }
+        ready(Ok(decision))
     }
 
     fn close_unsent(
@@ -220,17 +251,29 @@ impl Observer for Store<'_> {
     ) -> impl Future<Output = AdapterResult<()>> + Send {
         let mut log = self.log.lock().unwrap();
         assert_eq!(log.active, Some(observation.plan().attempt()));
-        assert_eq!(observation.kind(), ObservationKind::Headers);
-        assert!(!log.observed);
-        log.observed = true;
+        let status = observation.receipt().status();
+        if observation.kind() == ObservationKind::Rejected(Rejection::BadNonce) {
+            let plan = observation.plan();
+            assert_eq!(plan.purpose(), Purpose::Download);
+            assert_eq!(plan.origin(), AttemptOrigin::Initial);
+            assert_eq!((status, log.observed), (400, Some(400)));
+            assert!(
+                log.rejection
+                    .replace((plan.operation(), plan.attempt()))
+                    .is_none()
+            );
+        } else {
+            assert_eq!(observation.kind(), ObservationKind::Headers);
+            assert!(log.observed.replace(status).is_none());
+        }
         ready(Ok(()))
     }
 
     fn settle(&self, settlement: Settlement<'_>) -> impl Future<Output = AdapterResult<()>> + Send {
         let mut log = self.log.lock().unwrap();
         assert_eq!(log.active.take(), Some(settlement.attempt().id));
-        assert!(log.observed);
-        log.observed = false;
+        let status = log.observed.take().unwrap();
+        assert_eq!(settlement.attempt().status, Some(status));
         log.completed = log.completed.checked_add(1).unwrap();
         if settlement.plan().download().is_some() {
             let debit = log.debits.last_mut().unwrap();
@@ -238,8 +281,23 @@ impl Observer for Store<'_> {
             assert_eq!(debit.charge, CollectionCharge::Reserved);
             assert!(settlement.body_charge() <= debit.reserved);
             debit.charge = CollectionCharge::Settled(settlement.body_charge());
+            log.committed
+                .push(super::state::Exchange::settled(&settlement));
             if settlement.plan().purpose() == Purpose::Download {
-                assert!(settlement.attempt().issuance.alternate().is_some());
+                let row = settlement.attempt();
+                if status == 400 {
+                    let rejected = row.rejection.unwrap();
+                    assert!(rejected.acknowledged && rejected.reason == Rejection::BadNonce);
+                    assert_eq!(log.rejection, Some((settlement.plan().operation(), row.id)));
+                    assert!(row.issuance.alternate().is_none());
+                } else {
+                    assert_eq!(status, 200);
+                    assert!(row.issuance.alternate().is_some());
+                }
+                // The store committed usage. Only the return path to the client fails.
+                if log.lose_settlement == Some(status) {
+                    return ready(Err(AdapterError::Failed));
+                }
             }
         }
         ready(Ok(()))

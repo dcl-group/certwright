@@ -19,6 +19,8 @@ use super::*;
 
 #[path = "restart/journal.rs"]
 mod journal;
+#[path = "restart/retry.rs"]
+mod retry;
 #[path = "restart/state.rs"]
 mod state;
 
@@ -343,6 +345,21 @@ fn reject_cross_rebind(
     local(&mismatch, FailureKind::BindingMismatch, NotApplicable);
 }
 
+fn check_rebound_floor(p: &Peer, client: &Host<'_>, account: &Bound<'_>, path: &PathRef) {
+    let approval = path.pending().unwrap().unwrap().approve(at(90)).unwrap();
+    let before = p.signatures();
+    let failure = p
+        .runtime
+        .block_on(client.download_mtc_path(&op(p, client), account, path, Some(&approval)))
+        .unwrap_err();
+    let FailureKind::Deferred(delay) = failure.kind else {
+        panic!("same client must preserve its monotonic wait")
+    };
+    assert_eq!(delay.delay(), Duration::from_secs(60));
+    assert!(failure.evidence.attempts.is_empty());
+    assert_eq!(p.signatures(), before);
+}
+
 fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
     let (bytes, next) = (pair.primary, pair.extra);
     // Exactly one registration, creation and finalization. Eight original exchanges,
@@ -383,6 +400,8 @@ fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
             let rebound = client.resume_paths(&user, cert, &current).unwrap();
             assert_eq!(log.lock().unwrap().completed, 4);
             p.utc.store(NOW + 90, Relaxed);
+            let jumped = client.resume_paths(&user, cert, &current).unwrap();
+            check_rebound_floor(p, &client, &active, &jumped[0]);
             // The new client started its own monotonic wait on rebind at t=30.
             p.ticks.store(60, Relaxed);
             reject_cross_rebind(p, &client, &active, &rebound[0], &poll);

@@ -6,13 +6,14 @@ use aws_lc_rs::{
     rand::SystemRandom,
 };
 use certwright::{
-    AccountRecord, AlternateArtifact, AttemptSummary, AwsLcCrypto, CertificateRecord,
+    AccountRecord, Alternate, AlternateArtifact, AttemptSummary, AwsLcCrypto, CertificateRecord,
     CollectionBudget, CollectionCharge, CollectionDebit, CollectionDispatch, CollectionOperation,
     CollectionRecord, CollectionSnapshot, Crypto, Digest, DownloadHead, EncodedRecord, Evidence,
     Formats, Method, MtcPath, MtcSnapshot, MtcVisit, MtcVisitOutcome, ObservationId, Observed,
     OperationId, OrderRecord, OrderReference, OrderSnapshot, PathAttempt, PathOperation,
     PathReceipt, PathRecord, PathRecordFields, PathSelection, PathSnapshot, PendingSnapshot,
-    Primary, PrimaryArtifact, PrimaryReceipt, Purpose, ReceiptMetadata, RecordVersion, Target,
+    Primary, PrimaryArtifact, PrimaryReceipt, Purpose, ReceiptMetadata, RecordVersion, Settlement,
+    Target,
 };
 
 use crate::{Peer, head, peer::NONCE, records::version};
@@ -43,7 +44,7 @@ impl Sealed {
 }
 
 // These are independent, immutable caller rows. Retain neither PathRef nor a live candidate.
-struct Exchange {
+pub(super) struct Exchange {
     operation: OperationId,
     id: ObservationId,
     target: Target,
@@ -54,6 +55,25 @@ struct Exchange {
 }
 
 impl Exchange {
+    // A committed store row also survives a lost acknowledgment. It does not publish a body.
+    pub(super) fn settled(settlement: &Settlement<'_>) -> Self {
+        let plan = settlement.plan();
+        let row = settlement.attempt();
+        assert_eq!(row.id, plan.attempt());
+        assert_eq!(plan.attempt_limit(), 4);
+        assert!(row.dispatched() && row.headers_recorded);
+        assert_eq!(row.body_bytes, Some(settlement.body_charge()));
+        Self {
+            operation: plan.operation(),
+            id: ObservationId::new(plan.journal(), row.id),
+            target: plan.target().clone(),
+            method: plan.method(),
+            purpose: plan.purpose(),
+            reserved: settlement.body_limit(),
+            size: settlement.body_charge(),
+        }
+    }
+
     fn capture(evidence: &Evidence, row: &AttemptSummary) -> Self {
         assert!(row.dispatched() && row.headers_recorded && row.settled);
         Self {
@@ -340,7 +360,12 @@ impl<'a> Tables<'a> {
         exchange: &'a Exchange,
         receipt: Option<PrimaryReceipt>,
     ) {
-        if exchange.method == Method::Post {
+        // The nonce child and every signed successor share one operation binding.
+        if !self
+            .operations
+            .iter()
+            .any(|op| op.binding.operation == exchange.operation)
+        {
             self.operations.push(PathOperation {
                 binding: CollectionOperation {
                     operation: exchange.operation,
@@ -403,6 +428,31 @@ impl Saved {
         path: &PathRecord,
         completion: Option<Completion<'_>>,
     ) -> CollectionRecord {
+        let Some(done) = completion else {
+            return self.project_poll(p, parent, path, &[], &[], None);
+        };
+        let MtcPath::Complete(candidate) = &done.result.value else {
+            panic!("expected completion")
+        };
+        let exchanges = done
+            .result
+            .evidence
+            .attempts
+            .iter()
+            .map(|row| Exchange::capture(&done.result.evidence, row))
+            .collect::<Vec<_>>();
+        self.project_poll(p, parent, path, &exchanges, done.debits, Some(candidate))
+    }
+
+    pub(super) fn project_poll(
+        &self,
+        p: &Peer,
+        parent: &CertificateRecord,
+        path: &PathRecord,
+        exchanges: &[Exchange],
+        debits: &[CollectionDebit],
+        candidate: Option<&Alternate>,
+    ) -> CollectionRecord {
         let edges = [self.path.version()];
         let primary = self.publication(&edges);
         let artifact = PrimaryArtifact {
@@ -426,13 +476,9 @@ impl Saved {
         }];
         let mut visits = vec![self.timer];
         let mut alternates = Vec::new();
-        let exchanges;
         let mut revision = parent.version().revision();
         let mut ledger = version(99, 1);
-        if let Some(done) = completion {
-            let MtcPath::Complete(candidate) = &done.result.value else {
-                panic!("expected completion")
-            };
+        let receipt = candidate.map(|candidate| {
             let (publication, back) = PathReceipt::from_alternate(
                 version(100, 1),
                 parent,
@@ -448,24 +494,30 @@ impl Saved {
                 body: (proof.body, candidate.pem()),
                 receipt: publication,
             });
-            visits.push(MtcVisit {
-                attempt: proof.fetch,
-                sources: 1,
-                outcome: MtcVisitOutcome::Completed,
-            });
             pending.clear();
-            exchanges = done
-                .result
-                .evidence
-                .attempts
-                .iter()
-                .map(|row| Exchange::capture(&done.result.evidence, row))
-                .collect::<Vec<_>>();
-            for exchange in &exchanges {
-                let receipt = (exchange.id == proof.fetch).then_some(back);
-                tables.record(self, parent, Some(path), exchange, receipt);
+            (proof.fetch, back)
+        });
+        // Keep every dispatched POST in publication order, including a rejected predecessor.
+        // Only a published alternate retires the original 202 timer (design §10.1).
+        for exchange in exchanges {
+            let back = receipt
+                .filter(|(fetch, _)| *fetch == exchange.id)
+                .map(|(_, back)| back);
+            if exchange.method == Method::Post {
+                visits.push(MtcVisit {
+                    attempt: exchange.id,
+                    sources: 1,
+                    outcome: if back.is_some() {
+                        MtcVisitOutcome::Completed
+                    } else {
+                        MtcVisitOutcome::Unchanged
+                    },
+                });
             }
-            tables.debits.extend_from_slice(done.debits);
+            tables.record(self, parent, Some(path), exchange, back);
+        }
+        if !exchanges.is_empty() {
+            tables.debits.extend_from_slice(debits);
             revision = revision.checked_add(1).unwrap();
             ledger = version(99, 2);
         }

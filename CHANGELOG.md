@@ -26,6 +26,13 @@
 - CI keeps the Rust 1.99.0 minimum and pins formatting, Clippy and rustdoc to 1.101.0. Publication
   is disabled for development builds of both packages.
 
+### Fixed
+
+- Reject a certificate link list when a mixed directory index could hide a second relation for the
+  same destination. Independent references on unrelated targets remain usable.
+- Check that a saved collection's nonce requests settled at zero before a fallback or signed
+  successor could have used them. Keep terminal charges when no successor was sent.
+
 ## 0.1.0 - 2026-12-24
 
 ### Added
