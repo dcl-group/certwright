@@ -49,6 +49,7 @@ struct Context {
     limits: Limits,
     routing: RoutingPolicy,
     account: AccountRecord,
+    order: OrderRecord,
     parent: CertificateRecord,
 }
 
@@ -137,6 +138,7 @@ impl Context {
             limits,
             routing,
             account,
+            order,
             parent,
         }
     }
@@ -152,6 +154,9 @@ impl Context {
         .unwrap()
     }
 }
+
+#[path = "mtc_recovery/dialect.rs"]
+mod dialect;
 
 #[test]
 fn optional_path_round_trip_pins_the_original_dialect_and_complete_relation_sequence() {
