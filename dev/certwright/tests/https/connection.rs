@@ -2,23 +2,25 @@
 
 use std::{
     error::Error as _,
-    future::pending,
+    future::{pending, poll_fn},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
+    task::Poll,
     thread,
     time::Duration,
 };
 
 use certwright::{
-    AdapterResult, Certainty, Failure, FailureKind, HttpWrite, HttpsTransport, Limits, Method,
-    Purpose, ResolvedAddresses, Resolver, Stage,
+    AdapterResult, Certainty, CorrelationToken, Failure, FailureKind, HttpWrite, HttpsTransport,
+    Limits, Method, NeverCancel, OperationContext, OperationId, Purpose, ResolvedAddresses,
+    Resolver, Stage,
 };
 use certwright_mock::{Barrier, MockServer, Outcome};
 use tokio::{io::AsyncReadExt, net::TcpListener, runtime::Builder, time::timeout};
 
-use super::{LOOPBACK, Pinned, TIMEOUT, limits, prepared, routes, run, script};
+use super::{LOOPBACK, Pinned, TIMEOUT, cancellation, limits, prepared, routes, run, script};
 
 pub(super) fn check_failure(failure: &Failure, kind: FailureKind, write: HttpWrite) {
     assert_eq!(
@@ -81,6 +83,48 @@ fn the_connection_deadline_drops_the_lookup_without_a_socket() {
     let transport = HttpsTransport::new(policy.clone(), resolver, &[peer.root_der()]).unwrap();
     let error = run(transport, policy, short_connect()).unwrap_err();
     check_failure(&error, FailureKind::Deadline, HttpWrite::NotStarted);
+    assert_eq!(count.load(SeqCst), 2);
+    assert_eq!(peer.shutdown().unwrap().connections, 0);
+}
+
+#[test]
+fn dropping_a_tls_probe_releases_the_lookup_but_keeps_the_unsettled_debit() {
+    let peer = MockServer::start().unwrap();
+    let route = routes(&peer.origin(), &limits());
+    let count = Arc::new(AtomicUsize::new(0));
+    let resolver = Waiting(Arc::clone(&count));
+    let adapter = HttpsTransport::new(route.clone(), resolver, &[peer.root_der()]).unwrap();
+    let client = cancellation::client(adapter, route);
+    let token = CorrelationToken::new("probe").unwrap();
+    let op = |id| OperationContext {
+        scope: client.scope(),
+        operation: OperationId::new([id; 16]).unwrap(),
+        correlation: &token,
+        deadline: client.deadline_after(TIMEOUT).unwrap(),
+        cancellation: &NeverCancel,
+        attempt_limit: 1,
+        commit_timeout: Duration::from_secs(1),
+    };
+    let rt = Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let directory = client.scope().directory();
+        let first = op(1);
+        let mut task = Box::pin(client.probe_tls(&first, Purpose::Directory, directory.target()));
+        poll_fn(|cx| {
+            assert!(task.as_mut().poll(cx).is_pending());
+            if count.load(SeqCst) == 1 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        drop(task);
+        assert_eq!(count.load(SeqCst), 2);
+        let stopped = client.directory(&op(2), directory).await.unwrap_err();
+        assert_eq!(stopped.kind, FailureKind::PolicyDenied);
+        assert!(!stopped.evidence.decisive_attempt().unwrap().dispatched());
+    });
     assert_eq!(count.load(SeqCst), 2);
     assert_eq!(peer.shutdown().unwrap().connections, 0);
 }

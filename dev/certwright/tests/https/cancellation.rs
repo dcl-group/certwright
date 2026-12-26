@@ -25,13 +25,13 @@ use tokio::{runtime::Builder, task, time};
 use super::{LOOPBACK, Pinned, TIMEOUT, connection, data, fixed, limits, routes, script};
 
 #[derive(Default)]
-struct Signal {
+pub(super) struct Signal {
     stop: AtomicBool,
     waiter: Mutex<Option<Waker>>,
 }
 
 impl Signal {
-    fn stop(&self) {
+    pub(super) fn stop(&self) {
         self.stop.store(true, SeqCst);
         let waiter = self.waiter.lock().unwrap().take();
         if let Some(waiter) = waiter {
@@ -144,7 +144,7 @@ fn probed(
     (client(connector, policy), resolver, reading)
 }
 
-fn client<T: Transport>(
+pub(super) fn client<T: Transport>(
     connector: T,
     policy: RoutingPolicy,
 ) -> Client<T, VolatileObserver, TokioClock> {

@@ -610,6 +610,14 @@ def invalid_examples():
         "E0616",
         "field `http_write`",
     )
+    # This consumer has no enabled features. Only the HTTPS build can start a TLS check.
+    yield Case(
+        "fn invalid<T: Transport, O: Observer, C: Clock>(client: &Client<T,O,C>, "
+        "op: &OperationContext<'_>) { drop(client.probe_tls(op, Purpose::Directory, "
+        "op.scope.directory().target())); }",
+        "E0599",
+        "no method named `probe_tls`",
+    )
     for kind in ("EitherTransport", "EitherBody"):
         yield Case(
             f"fn invalid(g: {kind}<(), ()>) {{ let _ = g.0; }}",

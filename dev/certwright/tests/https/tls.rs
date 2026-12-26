@@ -12,6 +12,9 @@ use super::{
     limits, prepared, routes, routes_for, run, script, suspension,
 };
 
+#[path = "probe.rs"]
+mod probe;
+
 const HYBRID: NegotiatedTls = NegotiatedTls::new(Version::Tls13, TlsGroup::X25519MLKEM768);
 
 #[test]

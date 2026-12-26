@@ -180,7 +180,10 @@ impl certwright::Resolver for Offline {
 #[cfg(feature = "https")]
 #[test]
 fn explicit_roots_without_a_runtime() -> Result<(), Box<dyn Error>> {
-    use certwright::{HttpsError, HttpsTransport, TokioClock};
+    use certwright::{
+        CorrelationToken, FailureKind, HttpsError, HttpsTransport, NeverCancel, OperationContext,
+        OperationId, Purpose, Stage, TokioClock,
+    };
 
     let limits = Limits::new(Duration::from_secs(1), Duration::from_secs(5))?;
     let directory = DirectoryUrl::new("https://ca.example/directory", &limits)?;
@@ -197,6 +200,28 @@ fn explicit_roots_without_a_runtime() -> Result<(), Box<dyn Error>> {
         AdapterError::TlsCertificate.transport_kind(),
         certwright::FailureKind::TlsCertificate
     );
-    let _clock = TokioClock::new();
+    let client = Client::new(
+        tls,
+        VolatileObserver::new(JournalId::new([2; 16])?, routing.scope().clone()),
+        TokioClock::new(),
+        limits,
+        routing,
+        TransportIdentity::new(ProductVersion::new("offline/1")?, None),
+    );
+    let op = OperationContext {
+        scope: client.scope(),
+        operation: OperationId::new([3; 16])?,
+        correlation: &CorrelationToken::new("offline")?,
+        deadline: client.deadline_after(Duration::from_secs(5))?,
+        cancellation: &NeverCancel,
+        attempt_limit: 1,
+        commit_timeout: Duration::from_secs(1),
+    };
+    let mut probe = pin!(client.probe_tls(&op, Purpose::Directory, op.scope.directory().target()));
+    assert!(matches!(
+        probe.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Err(failure)) if failure.kind == FailureKind::Transport
+            && failure.stage == Stage::Local && failure.evidence.attempts.is_empty()
+    ));
     Ok(())
 }
