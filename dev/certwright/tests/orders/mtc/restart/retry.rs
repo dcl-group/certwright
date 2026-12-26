@@ -12,7 +12,7 @@ use super::*;
 const REFUSAL: &str = r#"{"type":"urn:ietf:params:acme:error:badNonce"}"#;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Case {
+pub(super) enum Case {
     Complete,
     NoAttempts,
     NoBytes,
@@ -159,9 +159,7 @@ fn script(p: &Peer, case: Case, extra: &str) {
     }
 }
 
-fn replay(p: &Peer, account: &Bound<'_>, capability: &MtcCapability, case: Case) {
-    let extra = format!("{EMPTY}{}", mtc_fixture::LEAF);
-    let pair = synthetic(&extra);
+fn replay(p: &Peer, account: &Bound<'_>, capability: &MtcCapability, case: Case, pair: Pair<'_>) {
     let budget = case.grant(p, pair);
     let saved = original(p, account, capability, budget, pair);
     let prior = saved.recover(p);
@@ -185,7 +183,7 @@ fn replay(p: &Peer, account: &Bound<'_>, capability: &MtcCapability, case: Case)
         Case::LostSuccess => Some(200),
         _ => None,
     };
-    script(p, case, &extra);
+    script(p, case, pair.extra);
     let before = p.signatures();
     let operation = op(p, &client);
     let result =
@@ -219,7 +217,7 @@ fn replay(p: &Peer, account: &Bound<'_>, capability: &MtcCapability, case: Case)
     assert_eq!(journal.debits.len(), 1usize.checked_add(posts).unwrap());
     assert_eq!(journal.completed, 5usize.checked_add(posts).unwrap());
     assert_eq!(evidence.operation, operation.operation);
-    check_attempts(case, path, evidence, &journal, extra.len());
+    check_attempts(case, path, evidence, &journal, pair.extra.len());
     let after = saved.project_poll(
         p,
         &parent,
@@ -275,11 +273,16 @@ fn check_projection(
     );
     assert_eq!(after.reserved_bytes(), 0);
     assert_eq!(after.outstanding(), 0);
+    let original = prior.primary().unwrap();
     let primary = after.primary().unwrap();
-    assert_eq!(
-        primary.artifact().fetch,
-        prior.primary().unwrap().artifact().fetch
-    );
+    // A caller may retain a separate decision for the original fetch and bytes.
+    // Neither an interrupted poll nor a later path can change its subject.
+    assert_eq!(primary.artifact().issuance, original.artifact().issuance);
+    assert_eq!(primary.artifact().digest, original.artifact().digest);
+    assert_eq!(primary.artifact().media_type, pair.media);
+    assert!(primary.certificates().eq(original.certificates()));
+    assert_eq!(primary.properties(), original.properties());
+    assert_eq!(primary.artifact().fetch, original.artifact().fetch);
     assert!(primary.pem() == pair.primary.as_bytes());
     if case == Case::Complete {
         assert!(after.pending().is_empty());
@@ -306,13 +309,18 @@ fn one_due_poll_retries_only_after_acknowledged_rejection_and_settlement() {
         Case::LostRefusal,
         Case::LostSuccess,
     ] {
-        // Exactly the original registration, new order and finalization have effects.
-        crate::peer::mtc_script(
-            Formats::MtcFlexible,
-            if case.sends_retry() { 15 } else { 14 },
-            &[3, 5, 6],
-            NOW,
-            |p, account, capability| replay(p, account, &capability, case),
-        );
+        let extra = format!("{EMPTY}{}", mtc_fixture::LEAF);
+        with_pair(case, synthetic(&extra));
     }
+}
+
+pub(super) fn with_pair(case: Case, pair: Pair<'_>) {
+    // Exactly the original registration, new order and finalization have effects.
+    crate::peer::mtc_script(
+        Formats::MtcFlexible,
+        if case.sends_retry() { 15 } else { 14 },
+        &[3, 5, 6],
+        NOW,
+        |p, account, capability| replay(p, account, &capability, case, pair),
+    );
 }

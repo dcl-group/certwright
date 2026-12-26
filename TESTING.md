@@ -35,7 +35,7 @@ npm run vectors
 cd dev
 cargo +1.101.0 fmt --all --check
 rustfmt +1.101.0 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
-  scripts/pebble/main.rs certwright/tests/support/signed_peer.rs certwright/tests/support/jws_vectors.rs \
+  scripts/pebble/main.rs scripts/mtc/verified.rs certwright/tests/support/signed_peer.rs certwright/tests/support/jws_vectors.rs \
   certwright/tests/support/jws_reference.rs
 cargo +1.101.0 clippy --workspace --locked --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo +1.101.0 doc --workspace --locked --all-features --no-deps
@@ -47,6 +47,7 @@ python3 -I -B scripts/test_provider_consumer.py 1.99.0
 python3 -I -B scripts/test_provider_consumer.py 1.101.0 --lint
 python3 -I -B scripts/test_signed_peer.py 1.99.0 --node
 python3 -I -B scripts/test_signed_peer.py 1.101.0 --lint --node
+python3 -I -B scripts/mtc/test_run.py
 cargo +1.99.0 deny --locked check
 (cd fuzz && cargo +1.99.0 deny --locked check)
 ```
@@ -541,6 +542,16 @@ strict rejection of a fixture-specific media parameter before an explicit second
 original certificate before an unsigned ARI GET, match each replacement echo, verify the replacement
 independently and check both issuer statuses after revoking the original. Never enable unconditional
 authorization success.
+
+## Independent MTC replay
+
+The [driver checks](dev/scripts/mtc/test_run.py) use synthetic files and simulated commands. The
+[optional replay](dev/scripts/mtc/README.md) needs a separately authenticated pair from one issuance
+and its trusted input digest. Run it on a pinned revision with a prepared offline Cargo cache. It
+uses the loopback client and mock, including restart after a delayed response and an exhausted
+attempt budget. The driver has no issuer, trust store or proof verifier. See the
+[independent experiment](docs/verification/phase-9.md) for proof checks, trust inputs and the
+separate TLS credential selection exercise.
 
 ## Parser fuzzing
 

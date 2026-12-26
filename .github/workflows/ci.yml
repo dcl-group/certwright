@@ -38,9 +38,11 @@ jobs:
       - run: |
           rustfmt +1.101.0 --check --edition 2024 ../docs/design/api-contract.rs \
             scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
-            scripts/pebble/main.rs certwright/tests/support/signed_peer.rs \
+            scripts/pebble/main.rs scripts/mtc/verified.rs certwright/tests/support/signed_peer.rs \
             certwright/tests/support/jws_vectors.rs \
             certwright/tests/support/jws_reference.rs
+      - name: Check the offline MTC replay driver with synthetic inputs
+        run: python3 -I -B scripts/mtc/test_run.py
       - run: cargo +1.101.0 clippy --workspace --locked --all-targets --all-features -- -D warnings
       - run: cargo +1.101.0 doc --workspace --locked --all-features --no-deps
         env:
