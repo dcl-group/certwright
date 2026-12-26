@@ -329,6 +329,20 @@ fn checkpoint(
     (saved, prior)
 }
 
+fn reject_cross_rebind(
+    p: &Peer,
+    client: &Host<'_>,
+    account: &Bound<'_>,
+    path: &PathRef,
+    poll: &PollApproval,
+) {
+    let mismatch = p
+        .runtime
+        .block_on(client.download_mtc_path(&op(p, client), account, path, Some(poll)))
+        .unwrap_err();
+    local(&mismatch, FailureKind::BindingMismatch, NotApplicable);
+}
+
 fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
     let (bytes, next) = (pair.primary, pair.extra);
     // Exactly one registration, creation and finalization. Eight original exchanges,
@@ -364,10 +378,14 @@ fn replay_pair(pair: Pair<'_>, check: impl Fn(&CollectionRecord)) {
             let identity = p.identity(&directory);
             let active = Account::new(&identity, user.usable().unwrap());
             let poll = check_wait(p, &client, &active, path, &prior);
+            // Same authenticated data and both clocks unchanged. A second rebind still
+            // needs its own scheduler decision, even if the old approval is now due.
+            let rebound = client.resume_paths(&user, cert, &current).unwrap();
             assert_eq!(log.lock().unwrap().completed, 4);
             p.utc.store(NOW + 90, Relaxed);
             // The new client started its own monotonic wait on rebind at t=30.
             p.ticks.store(60, Relaxed);
+            reject_cross_rebind(p, &client, &active, &rebound[0], &poll);
             p.nonce("DQ");
             queue(
                 p,

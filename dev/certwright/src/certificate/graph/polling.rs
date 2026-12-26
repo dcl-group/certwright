@@ -96,7 +96,7 @@ impl Graph {
     ) -> Result<(), FailureKind> {
         match (self.timer(path.url()), decision) {
             (None, None) => Ok(()),
-            (Some(timer), Some(approval)) if timer == approval.schedule() => Ok(()),
+            (Some(timer), Some(approval)) if approval.applies_to(timer) => Ok(()),
             (Some(_), None) => Err(FailureKind::PolicyDenied),
             _ => Err(FailureKind::BindingMismatch),
         }

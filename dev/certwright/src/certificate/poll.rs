@@ -1,6 +1,9 @@
 //! Polling is an explicit caller decision. An optional 202 never starts a timer or a request.
 
-use std::time::{Duration, SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use crate::{CollectionBudget, FailureKind, ObservationId, PendingPoll, Target};
 
@@ -13,8 +16,9 @@ pub struct PollSchedule {
     pub(super) attempt: ObservationId,
     pub(super) observed_at: SystemTime,
     pub(super) next_poll: Option<SystemTime>,
-    // Paired samples at header receipt or at fresh rebind. Never serialize this origin.
-    origin: (SystemTime, Duration),
+    // Samples can have the same numeric values across independent rebinds. Only clones
+    // of this live timer share its origin. Never serialize that authority.
+    origin: Arc<(SystemTime, Duration)>,
 }
 
 redacted!(PollSchedule);
@@ -31,7 +35,7 @@ impl PollSchedule {
             attempt: poll.observed_by(),
             observed_at: poll.observed_at(),
             next_poll: poll.next_poll(),
-            origin,
+            origin: Arc::new(origin),
         }
     }
 
@@ -87,7 +91,7 @@ impl PollSchedule {
         {
             return Err(FailureKind::PolicyDenied);
         }
-        let (utc, tick) = self.origin;
+        let (utc, tick) = *self.origin;
         // Design §4.4. Rebase elapsed advice on trusted UTC at restart. Once a
         // clock domain is established, wall-clock jumps cannot shorten the wait.
         let delay = not_before.duration_since(utc).unwrap_or_default();
@@ -101,7 +105,7 @@ impl PollSchedule {
 }
 
 /// One explicit scheduling decision for a particular pending response.
-/// A later 202, completion or a different collection invalidates this decision.
+/// A later 202, completion, rebind or a different collection invalidates this decision.
 /// This value cannot authorize dispatch or replenish any credit.
 #[derive(Clone)]
 pub struct PollApproval {
@@ -113,6 +117,10 @@ pub struct PollApproval {
 redacted!(PollApproval);
 
 impl PollApproval {
+    pub(super) fn applies_to(&self, timer: &PollSchedule) -> bool {
+        Arc::ptr_eq(&self.schedule.origin, &timer.origin)
+    }
+
     pub(super) fn check_elapsed(&self, now: Duration) -> Result<(), FailureKind> {
         if self.due > now {
             let delay = self.due.saturating_sub(now);
@@ -152,7 +160,7 @@ redacted!(MtcPath);
 /// Receipt of a fully consumed optional 202. Its body has been discarded.
 /// This evidence supplies no certificate and grants no outgoing path.
 #[derive(Clone)]
-pub struct PendingDownload(std::sync::Arc<PendingResponse>);
+pub struct PendingDownload(Arc<PendingResponse>);
 
 redacted!(PendingDownload);
 
@@ -187,10 +195,10 @@ impl PendingDownload {
             attempt,
             observed_at: head.observed_at(),
             next_poll: head.advice().earliest(),
-            origin: (head.observed_at(), received),
+            origin: Arc::new((head.observed_at(), received)),
         };
         path.remember_poll(&schedule)?;
-        Ok(Self(std::sync::Arc::new(PendingResponse {
+        Ok(Self(Arc::new(PendingResponse {
             schedule,
             advertised_by: path.source_attempt(),
             metadata: head.clone(),
