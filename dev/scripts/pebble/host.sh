@@ -16,7 +16,7 @@ export CARGO_INCREMENTAL=0 CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=2 CARGO_TERM_
 export RUST_TEST_THREADS=1 RAYON_NUM_THREADS=2 CMAKE_BUILD_PARALLEL_LEVEL=2
 export LC_ALL=C TZ=UTC
 case "$1" in
-  1.99.0|1.100.1) ;;
+  1.99.0|1.101.0) ;;
   *) exit 2 ;;
 esac
 export PATH="/work/tools/$1/bin:/work/tools/bin:/work/tools/cc/usr/bin:/usr/local/bin:/usr/bin:/bin"

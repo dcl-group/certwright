@@ -90,7 +90,7 @@ def inputs(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("toolchain", choices=("1.99.0", "stable", "1.100.1"))
+    parser.add_argument("toolchain", choices=("1.99.0", "stable", "1.101.0"))
     parser.add_argument("--lint", action="store_true")
     args = parser.parse_args()
     version, _ = openssl("version")

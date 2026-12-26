@@ -38,7 +38,7 @@ RESTRICT = [
     "--pids-limit=256",
 ]
 
-TOOLCHAINS = ("1.99.0", "1.100.1")
+TOOLCHAINS = ("1.99.0", "1.101.0")
 
 
 def environment(empty):

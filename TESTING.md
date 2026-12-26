@@ -17,8 +17,8 @@ compiler matrix, local issuer results and diagnostic worker counts.
 
 ## Local checks and CI
 
-Use rustup with Rust 1.99.0 (MSRV), stable and 1.100.1, Python 3.12 or newer, cargo-deny 0.20.2 and
-[Node.js](.node-version) with npm. Install Clippy and rustfmt on 1.100.1. Pin the strict lint and
+Use rustup with Rust 1.99.0 (MSRV), stable and 1.101.0, Python 3.12 or newer, cargo-deny 0.20.2 and
+[Node.js](.node-version) with npm. Install Clippy and rustfmt on 1.101.0. Pin the strict lint and
 format toolchain so new stable lints enter through a reviewed update. Keep testing on rolling
 stable. The mock, standalone provider and HTTPS connector build AWS-LC and need a C compiler and
 native build tools. Socket tests require IPv4 and IPv6 loopback access. Use a temporary directory
@@ -33,20 +33,20 @@ npm ci --ignore-scripts --no-audit --no-fund
 npm run format:check
 npm run vectors
 cd dev
-cargo +1.100.1 fmt --all --check
-rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
+cargo +1.101.0 fmt --all --check
+rustfmt +1.101.0 --check --edition 2024 ../docs/design/api-contract.rs scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
   scripts/pebble/main.rs certwright/tests/support/signed_peer.rs certwright/tests/support/jws_vectors.rs \
   certwright/tests/support/jws_reference.rs
-cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo +1.100.1 doc --workspace --locked --all-features --no-deps
+cargo +1.101.0 clippy --workspace --locked --all-targets --all-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo +1.101.0 doc --workspace --locked --all-features --no-deps
 python3 scripts/verify.py 1.99.0
 python3 scripts/verify.py stable
 python3 -I -B scripts/test_consumer_contract.py 1.99.0
 python3 -I -B scripts/test_consumer_contract.py stable
 python3 -I -B scripts/test_provider_consumer.py 1.99.0
-python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
+python3 -I -B scripts/test_provider_consumer.py 1.101.0 --lint
 python3 -I -B scripts/test_signed_peer.py 1.99.0 --node
-python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint --node
+python3 -I -B scripts/test_signed_peer.py 1.101.0 --lint --node
 cargo +1.99.0 deny --locked check
 (cd fuzz && cargo +1.99.0 deny --locked check)
 ```
@@ -496,7 +496,7 @@ locked dependencies already available. This is separate from the mandatory fixed
 
 ```sh
 python3 -I -B scripts/test_csr_interop.py 1.99.0
-python3 -I -B scripts/test_csr_interop.py 1.100.1 --lint
+python3 -I -B scripts/test_csr_interop.py 1.101.0 --lint
 ```
 
 Each invocation generates 15 fresh PKCS #10 requests. It combines P-256, P-384 and ML-DSA-44, 65 and

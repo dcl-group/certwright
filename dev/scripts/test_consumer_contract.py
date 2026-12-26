@@ -1636,7 +1636,7 @@ def check_consumers(root, toolchain, env, dependencies, serde, examples):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("toolchain", choices=("1.99.0", "1.100.1", "stable"))
+    parser.add_argument("toolchain", choices=("1.99.0", "1.101.0", "stable"))
     args = parser.parse_args()
     legacy = list(invalid_examples())
     accounts = list(account_examples())

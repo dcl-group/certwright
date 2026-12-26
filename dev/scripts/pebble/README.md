@@ -34,7 +34,7 @@ Run from [dev](../../Cargo.toml). The first command uses your own preloaded clie
 both compilers in fresh environments with the bundle.
 
 ```sh
-python3 -I -B scripts/pebble/run.py --rust 1.100.1 --client-image "$LOCAL_IMAGE_ID"
+python3 -I -B scripts/pebble/run.py --rust 1.101.0 --client-image "$LOCAL_IMAGE_ID"
 python3 -I -B scripts/pebble/run.py --tools "$TOOL_ARCHIVE" --tools-sha256 "$EXPECTED_SHA256"
 ```
 

@@ -20,7 +20,7 @@ that supports AddressSanitizer. From [dev](../Cargo.toml), install and fetch dep
 
 ```sh
 rustup toolchain install nightly-2026-12-17 --profile minimal
-cargo +1.100.1 install cargo-fuzz --version 0.13.2 --locked
+cargo +1.101.0 install cargo-fuzz --version 0.13.2 --locked
 cargo +1.99.0 fetch --manifest-path fuzz/Cargo.toml --locked
 (cd fuzz && cargo +1.99.0 deny --locked check)
 ```
@@ -30,10 +30,10 @@ fails if the lockfile changes. Use `--target json` to select one target. The min
 seconds per target. Use `--seconds 1800` for each pre-release campaign.
 
 ```sh
-cargo +1.100.1 fmt --manifest-path fuzz/Cargo.toml --all --check
-cargo +1.100.1 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D warnings
+cargo +1.101.0 fmt --manifest-path fuzz/Cargo.toml --all --check
+cargo +1.101.0 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D warnings
 cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
-cargo +1.100.1 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
+cargo +1.101.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
 python3 -B fuzz/run.py --toolchain nightly-2026-12-17
 ```
 

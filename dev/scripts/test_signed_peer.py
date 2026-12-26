@@ -60,7 +60,7 @@ def install(parent, filename, name, feature):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("toolchain", choices=("1.99.0", "1.100.1", "stable"))
+    parser.add_argument("toolchain", choices=("1.99.0", "1.101.0", "stable"))
     parser.add_argument("--lint", action="store_true")
     parser.add_argument(
         "--node",

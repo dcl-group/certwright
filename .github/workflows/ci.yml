@@ -33,16 +33,16 @@ jobs:
         working-directory: .
       - run: npm run vectors
         working-directory: .
-      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
-      - run: cargo +1.100.1 fmt --all --check
+      - run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+      - run: cargo +1.101.0 fmt --all --check
       - run: |
-          rustfmt +1.100.1 --check --edition 2024 ../docs/design/api-contract.rs \
+          rustfmt +1.101.0 --check --edition 2024 ../docs/design/api-contract.rs \
             scripts/consumer.rs scripts/csr_interop.rs scripts/provider_consumer.rs \
             scripts/pebble/main.rs certwright/tests/support/signed_peer.rs \
             certwright/tests/support/jws_vectors.rs \
             certwright/tests/support/jws_reference.rs
-      - run: cargo +1.100.1 clippy --workspace --locked --all-targets --all-features -- -D warnings
-      - run: cargo +1.100.1 doc --workspace --locked --all-features --no-deps
+      - run: cargo +1.101.0 clippy --workspace --locked --all-targets --all-features -- -D warnings
+      - run: cargo +1.101.0 doc --workspace --locked --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - name: Lint the portable client, standalone provider and HTTPS independently
@@ -50,8 +50,8 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: |
           check_client() {
-            cargo +1.100.1 clippy --locked -p certwright --all-targets "$@" -- -D warnings
-            cargo +1.100.1 doc --locked -p certwright --no-deps "$@"
+            cargo +1.101.0 clippy --locked -p certwright --all-targets "$@" -- -D warnings
+            cargo +1.101.0 doc --locked -p certwright --no-deps "$@"
           }
           check_client
           check_client --no-default-features
@@ -59,10 +59,10 @@ jobs:
           check_client --no-default-features --features https
       - name: Check the external provider consumer with strict lints
         run: |
-          cargo +1.100.1 fetch --locked
-          python3 -I -B scripts/test_provider_consumer.py 1.100.1 --lint
+          cargo +1.101.0 fetch --locked
+          python3 -I -B scripts/test_provider_consumer.py 1.101.0 --lint
       - name: Check signed traffic, fixed vectors and fresh envelopes with Node.js
-        run: python3 -I -B scripts/test_signed_peer.py 1.100.1 --lint --node
+        run: python3 -I -B scripts/test_signed_peer.py 1.101.0 --lint --node
 
   test:
     name: Workspace and packages (${{ matrix.toolchain }})
@@ -129,12 +129,12 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.99.0 nightly-2026-12-17 --profile minimal
-      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
-      - run: cargo +1.100.1 install cargo-fuzz --version 0.13.2 --locked
+      - run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+      - run: cargo +1.101.0 install cargo-fuzz --version 0.13.2 --locked
       - run: cargo +1.99.0 fetch --manifest-path fuzz/Cargo.toml --locked
-      - run: cargo +1.100.1 fmt --manifest-path fuzz/Cargo.toml --all --check
+      - run: cargo +1.101.0 fmt --manifest-path fuzz/Cargo.toml --all --check
       - run:
-          cargo +1.100.1 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D
+          cargo +1.101.0 clippy --manifest-path fuzz/Cargo.toml --all-targets --frozen -- -D
           warnings
       - run: cargo +1.99.0 test --manifest-path fuzz/Cargo.toml --lib --frozen -- --test-threads=1
       - run: python3 -B fuzz/run.py --toolchain nightly-2026-12-17
