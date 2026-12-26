@@ -20,7 +20,9 @@ Use the
 example IDs. Keep CA 32473.100, witness 32473.101 and the ML-DSA-44 subject key separate. The client
 authenticates to the mock with an ES256 account. Each run uses a newly signed request for one
 synthetic DNS name. The test clock is December 26, 2026 at 12:00 UTC. The pinned issuer, witness and
-time are explicit test policy.
+time are explicit test policy. The first profile uses ML-DSA-44 for both issuer and witness. The
+second uses ML-DSA-65 for each. OpenSSL checks the request signature and public key before issuance.
+Java and the relying-party TLS callback enforce the test time.
 
 1. Use the
    [working group generator](https://github.com/ietf-plants-wg/merkle-tree-certs/tree/f99228887d21c084b004465ef4c6cabbf6c4b968/demo)
@@ -54,18 +56,21 @@ the replay. Digest comparison cannot establish the authenticity of the source.
 ## Delivery and selection
 
 For each pair exercise both an ordinary and an extended primary. Compare the exact DER
-TBSCertificate, public key, serial, issuer and externally supplied entry hash. Preserve the
-different path hints. The standalone identifies the CA and allows groups `32473.100.2.*.*` with any
-log and landmark. The relative representation identifies `32473.100.1.8.42` and allows groups on log
-8 from landmark 42 onward. Group `32473.100.2.8.42` matches both under
+TBSCertificate, public key, serial and issuer. The replay binds both identities to one entry hash
+authenticated by the independent verifier. Preserve the different path hints. The standalone
+identifies the CA and allows groups `32473.100.2.*.*` with any log and landmark. The relative
+representation identifies `32473.100.1.8.42` and allows groups on log 8 from landmark 42 onward.
+Group `32473.100.2.8.42` matches both under
 [Trust Anchor IDs draft 08 §5.3.1](https://www.ietf.org/archive/id/draft-ietf-tls-trust-anchor-ids-08.html#section-5.3.1).
 An older group must not match the landmark path. Reject the other path's anchor even with a matching
 group and reject the same group coordinates under another issuer. Reconstruct the client without
 enabling new MTC orders. Poll after the original delay. Require an authenticated 200 to attach the
-optional representation. Repeat with an exhausted grant and check that the primary remains
-selectable after the optional request is refused. The driver reports a single named test. It runs
-both representations over each transport profile and compares successful pairs with nine controls
-that vary one binding or proof role at a time.
+optional representation. In a separate run, authenticate a caller decision for the standalone
+primary before restart. After the optional request is refused and the grant is exhausted, select the
+original primary under the same policy. Require rejection under a changed generation. The decision
+key remains with the surviving test supervisor. The driver reports a single named test. It runs both
+representations over each transport profile and compares successful pairs with nine controls that
+vary one binding or proof role at a time.
 
 The ACME transport's key exchange is a separate [phase 8](phase-8.md) check. For end-to-end TLS
 credential selection, use

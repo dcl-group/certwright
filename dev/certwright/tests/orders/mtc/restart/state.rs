@@ -118,6 +118,7 @@ fn original_debits(
 
 pub(super) struct Saved {
     pub(super) order: OrderRecord,
+    pub(super) acceptance: Option<RecordVersion>,
     parent: CertificateRecord,
     path: PathRecord,
     budget: CollectionBudget,
@@ -287,6 +288,7 @@ impl Saved {
         );
         Self {
             order,
+            acceptance: None,
             parent,
             path,
             budget,
@@ -484,9 +486,17 @@ impl Saved {
     ) -> CollectionRecord {
         let edges = [self.path.version()];
         let primary = self.publication(&edges);
+        // Design §10.1. Approval advances the current artifact, reverse reference
+        // and collection together. Keep the unverified publication unchanged.
+        let mut revision = parent
+            .version()
+            .revision()
+            .checked_add(u64::from(self.acceptance.is_some()))
+            .unwrap();
         let artifact = PrimaryArtifact {
-            version: version(97, parent.version().revision()),
+            version: version(97, revision),
             certificate: parent.version(),
+            acceptance: self.acceptance,
             ..self.artifact
         };
         let receipt = PrimaryReceipt {
@@ -505,7 +515,6 @@ impl Saved {
         }];
         let mut visits = vec![self.timer];
         let mut alternates = Vec::new();
-        let mut revision = parent.version().revision();
         let mut ledger = version(99, 1);
         let receipt = candidate.map(|candidate| {
             let (publication, back) = PathReceipt::from_alternate(

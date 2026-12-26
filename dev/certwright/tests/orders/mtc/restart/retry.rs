@@ -2,9 +2,16 @@
 //! One scheduled poll can spend two signed dispatches. A transaction that commits
 //! without returning its acknowledgment cannot authorize a retry or publish a path.
 
-use certwright::{Evidence, Method, NonceStatus, Rejection};
+use aws_lc_rs::{
+    hmac::{self, HMAC_SHA256},
+    rand::SystemRandom,
+};
+use certwright::{
+    AwsLcCrypto, Crypto, Evidence, Method, MtcIdentity, NonceStatus, PrimaryArtifact,
+    RecordVersion, RecoveredPrimary, Rejection, Scope,
+};
 
-use crate::head;
+use crate::{head, records::version};
 
 use super::*;
 
@@ -159,10 +166,113 @@ fn script(p: &Peer, case: Case, extra: &str) {
     }
 }
 
-fn replay(p: &Peer, account: &Bound<'_>, capability: &MtcCapability, case: Case, pair: Pair<'_>) {
+// Design §§10.1 and 11.4. The supervisor keeps this decision outside the artifact.
+// Bind the immutable fetch and verifier inputs across certificate revision changes.
+struct Approval {
+    reference: RecordVersion,
+    key: hmac::Key,
+    tag: Vec<u8>,
+}
+
+impl Approval {
+    fn binding(
+        reference: RecordVersion,
+        row: &PrimaryArtifact<'_>,
+        identity: &MtcIdentity,
+        policy: &Scope,
+    ) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "standalone": [reference.id().as_bytes(), reference.revision()],
+            "policy": [policy.provider().as_bytes(), policy.directory().as_str(), policy.generation()],
+            "artifact": [row.issuance.as_bytes(), row.collection.as_bytes(), row.version.id().as_bytes()],
+            "fetch": [row.fetch.journal().as_bytes(), row.fetch.attempt().as_bytes(), row.target.as_bytes()],
+            "body": [row.body.id().as_bytes(), row.body.revision(), row.digest.as_bytes(), row.media_type],
+            "entry": [identity.ca_id(), identity.log_number(), identity.entry_index(),
+                      identity.entry_hash().as_bytes()],
+            "subject": [identity.contents_digest().as_bytes(), identity.key().as_bytes()],
+        })).unwrap()
+    }
+
+    fn issue(
+        primary: &RecoveredPrimary,
+        pair: Pair<'_>,
+        identity: &MtcIdentity,
+        policy: &Scope,
+    ) -> Self {
+        let row = primary.artifact();
+        assert!(row.acceptance.is_none() && primary.pem() == pair.primary.as_bytes());
+        assert_eq!(
+            row.digest,
+            AwsLcCrypto.sha256(pair.primary.as_bytes()).unwrap()
+        );
+        assert_eq!(row.media_type, pair.media);
+        let reference = version(102, 1);
+        let key = hmac::Key::generate(HMAC_SHA256, &SystemRandom::new()).unwrap();
+        let tag = hmac::sign(&key, &Self::binding(reference, row, identity, policy));
+        Self {
+            reference,
+            key,
+            tag: tag.as_ref().to_vec(),
+        }
+    }
+
+    fn select<'a>(
+        &self,
+        record: &'a CollectionRecord,
+        identity: &MtcIdentity,
+        current_policy: &Scope,
+    ) -> Option<&'a RecoveredPrimary> {
+        let primary = record.primary()?;
+        let row = primary.artifact();
+        let reference = row.acceptance.filter(|r| *r == self.reference)?;
+        let binding = Self::binding(reference, row, identity, current_policy);
+        hmac::verify(&self.key, &binding, &self.tag).ok()?;
+        Some(primary)
+    }
+
+    fn check_fallback(
+        &self,
+        after: &CollectionRecord,
+        identity: &MtcIdentity,
+        policy: &Scope,
+        pair: Pair<'_>,
+    ) {
+        // Changing only the policy generation must invalidate the same approval.
+        let changed = Scope::new(
+            policy.provider(),
+            policy.generation().checked_add(1).unwrap(),
+            policy.directory().clone(),
+        );
+        assert!(self.select(after, identity, &changed).is_none());
+        let selected = self.select(after, identity, policy).unwrap();
+        assert!(selected.pem() == pair.primary.as_bytes());
+    }
+}
+
+fn replay(
+    p: &Peer,
+    account: &Bound<'_>,
+    capability: &MtcCapability,
+    case: Case,
+    pair: Pair<'_>,
+    verify: &impl Fn(&RecoveredPrimary) -> Option<MtcIdentity>,
+) {
     let budget = case.grant(p, pair);
-    let saved = original(p, account, capability, budget, pair);
-    let prior = saved.recover(p);
+    let mut saved = original(p, account, capability, budget, pair);
+    let mut prior = saved.recover(p);
+    let root = prior.primary().unwrap();
+    let approval = verify(root).map(|identity| {
+        assert_eq!(case, Case::NoAttempts);
+        Approval::issue(root, pair, &identity, p.client.scope())
+    });
+    if let Some(decision) = &approval {
+        saved.acceptance = Some(decision.reference);
+        prior = saved.recover(p);
+        assert_eq!(
+            prior.primary().unwrap().artifact().acceptance,
+            saved.acceptance
+        );
+    }
     let (client, log) = restart(p, &prior);
     p.utc.store(NOW + 30, Relaxed);
     let (directory, user, order) = read(p, &client, &saved);
@@ -242,6 +352,10 @@ fn replay(p: &Peer, account: &Bound<'_>, capability: &MtcCapability, case: Case,
     } else {
         assert_eq!(restored.unwrap_err(), FailureKind::BudgetExhausted);
     }
+    if let Some(decision) = approval {
+        let identity = verify(after.primary().unwrap()).unwrap();
+        decision.check_fallback(&after, &identity, client.scope(), pair);
+    }
 }
 
 fn check_projection(
@@ -275,8 +389,11 @@ fn check_projection(
     assert_eq!(after.outstanding(), 0);
     let original = prior.primary().unwrap();
     let primary = after.primary().unwrap();
-    // A caller may retain a separate decision for the original fetch and bytes.
-    // Neither an interrupted poll nor a later path can change its subject.
+    // Neither an interrupted poll nor a later path can change a caller decision.
+    assert_eq!(
+        primary.artifact().acceptance,
+        original.artifact().acceptance
+    );
     assert_eq!(primary.artifact().issuance, original.artifact().issuance);
     assert_eq!(primary.artifact().digest, original.artifact().digest);
     assert_eq!(primary.artifact().media_type, pair.media);
@@ -310,17 +427,21 @@ fn one_due_poll_retries_only_after_acknowledged_rejection_and_settlement() {
         Case::LostSuccess,
     ] {
         let extra = format!("{EMPTY}{}", mtc_fixture::LEAF);
-        with_pair(case, synthetic(&extra));
+        with_pair(case, synthetic(&extra), |_| None);
     }
 }
 
-pub(super) fn with_pair(case: Case, pair: Pair<'_>) {
+pub(super) fn with_pair(
+    case: Case,
+    pair: Pair<'_>,
+    verify: impl Fn(&RecoveredPrimary) -> Option<MtcIdentity>,
+) {
     // Exactly the original registration, new order and finalization have effects.
     crate::peer::mtc_script(
         Formats::MtcFlexible,
         if case.sends_retry() { 15 } else { 14 },
         &[3, 5, 6],
         NOW,
-        |p, account, capability| replay(p, account, &capability, case, pair),
+        |p, account, capability| replay(p, account, &capability, case, pair, &verify),
     );
 }

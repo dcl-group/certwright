@@ -292,16 +292,23 @@ fn paired_primary_and_landmark_survive_authenticated_restart() {
             primary: &primary,
             extra: &extra,
         };
-        super::retry::with_pair(super::retry::Case::NoAttempts, pair);
-        replay_pair(pair, |after| {
-            let (root, other) = recovered(after, pair);
+        let check_primary = |root: &RecoveredPrimary| {
             assert!(root.certificates().eq([standalone.as_slice()]));
-            assert!(other.certificates().eq([landmark.as_slice()]));
             if media == EXTENDED {
                 check_hints(root.properties().unwrap(), &full, MtcProof::Standalone);
             } else {
                 assert!(root.properties().is_none());
             }
+        };
+        // Approve only the independently verified standalone input for this fallback.
+        super::retry::with_pair(super::retry::Case::NoAttempts, pair, |root| {
+            check_primary(root);
+            Some(first.clone())
+        });
+        replay_pair(pair, |after| {
+            let (root, other) = recovered(after, pair);
+            check_primary(root);
+            assert!(other.certificates().eq([landmark.as_slice()]));
             check_hints(
                 other.properties().unwrap(),
                 &relative,
