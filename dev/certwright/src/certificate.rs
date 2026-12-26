@@ -26,6 +26,8 @@ macro_rules! redacted {
 }
 
 pub(crate) mod graph;
+#[cfg(feature = "mtc")]
+pub(crate) mod properties;
 
 pub use graph::PathRef;
 

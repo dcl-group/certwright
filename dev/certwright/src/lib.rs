@@ -84,6 +84,8 @@ mod validation;
 pub use account::*;
 pub use approval::{OperatorAction, ProfileSelection, TermsConsent};
 pub use ari::{AriIdentifier, AriInputError, RenewalInfo};
+#[cfg(feature = "mtc")]
+pub use certificate::properties::*;
 pub use certificate::{Alternate, CollectionBudget, Download, Formats, PathRef, Primary};
 pub use client::{Client, DirectorySnapshot};
 pub use clock::{CancelSignal, Clock, Deadline, DeadlineError, NeverCancel};

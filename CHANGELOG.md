@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- The optional `mtc` feature decodes certificate properties under Trust Anchor IDs draft 08.
+  It preserves the binary list, typed anchor IDs and group ranges, and unknown entries.
+
 ## 0.1.0 - 2026-12-24
 
 ### Added

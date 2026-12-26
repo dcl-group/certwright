@@ -327,7 +327,7 @@ impl Error for LimitsError {}
 
 // One declaration per §4.3 ceiling keeps the defaults, accessors and checks together.
 macro_rules! define_limits {
-    ($( $name:ident, $setter:ident, $max:literal, $description:literal; )+) => {
+    ($( $(#[$attr:meta])* $name:ident, $setter:ident, $max:literal, $description:literal; )+) => {
         /// Checked per-client ceilings and timeouts (design §§2.1 and 4.3).
         ///
         /// Start with [`Self::new`]. Lower each positive ceiling as needed. Concurrency is
@@ -349,7 +349,7 @@ macro_rules! define_limits {
             exchange_timeout: Duration,
             concurrency: usize,
             nonce_lifetime: Duration,
-            $($name: usize,)+
+            $($(#[$attr])* $name: usize,)+
         }
 
         impl Limits {
@@ -375,17 +375,19 @@ macro_rules! define_limits {
                     concurrency: 4,
                     // Design §§4.3 and 5.2. A local age limit is independent of the CA.
                     nonce_lifetime: Duration::from_secs(300),
-                    $($name: $max,)+
+                    $($(#[$attr])* $name: $max,)+
                 })
             }
 
             $(
+                $(#[$attr])*
                 #[doc = concat!($description, " Defaults to ", stringify!($max), ".")]
                 #[must_use]
                 pub const fn $name(&self) -> usize {
                     self.$name
                 }
 
+                $(#[$attr])*
                 #[doc = concat!("Sets the ceiling for [`Self::", stringify!($name), "`].")]
                 ///
                 /// # Errors
@@ -421,6 +423,10 @@ define_limits! {
     listing_pages, with_listing_pages, 32, "Distinct pages in an account order search.";
     listing_candidates, with_listing_candidates, 1_024, "Distinct order candidates in an account search.";
     certificates, with_certificates, 16, "DER certificates in one response chain.";
+    #[cfg(feature = "mtc")]
+    certificate_properties, with_certificate_properties, 256, "Properties in one extended PEM response.";
+    #[cfg(feature = "mtc")]
+    trust_anchor_patterns, with_trust_anchor_patterns, 256, "Group patterns in one extended PEM response.";
     collection_bytes, with_collection_bytes, 8_388_608, "Cumulative body bytes in one certificate collection.";
     collection_paths, with_collection_paths, 16, "Distinct path targets in one certificate collection.";
     eab_id_bytes, with_eab_id_bytes, 1_024, "Decoded ASCII bytes in an external key identifier.";
