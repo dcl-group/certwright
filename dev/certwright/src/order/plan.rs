@@ -301,6 +301,13 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         {
             guard = guard.restricted(vec![super::Dependency::Epoch(live)]);
         }
+        // Design §§4.1 and 8.2. The signed POST and all of its nonce children
+        // carry this guard through dispatch, handoff and every transport check.
+        // The copied UTC floor alone cannot detect an intervening extension.
+        #[cfg(feature = "mtc")]
+        if let Some(poll) = request.poll() {
+            guard = guard.restricted(vec![super::Dependency::Epoch(poll.guard())]);
+        }
         if request.formats() == crate::Formats::LocalPebble {
             self.routing
                 .check_fixture_download(directory, certificate.url(), &self.limits)?;

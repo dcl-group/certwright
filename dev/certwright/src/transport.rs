@@ -258,7 +258,8 @@ impl Dispatched<'_> {
     /// # Errors
     ///
     /// Stop immediately on cancellation, a mismatched clock domain or a superseded
-    /// directory binding. Enforce both the monotonic deadline and any UTC resource expiry.
+    /// directory binding or poll approval. Enforce both the monotonic deadline and any UTC
+    /// resource expiry.
     /// Registration, profiled or replacement order creation,
     /// [local Pebble downloads](crate::Formats::LocalPebble) and their nonce children
     /// require the original published observation, including metadata. An identical
@@ -298,6 +299,8 @@ impl Dispatched<'_> {
         if let Some(validity) = input_nonce {
             validity.check(now)?;
         }
+        // The order guard also carries the live poll decision. A longer wait
+        // chosen during the callbacks above must stop this transfer.
         self.receipt.check_endpoints()
     }
 

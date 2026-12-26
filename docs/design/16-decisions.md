@@ -823,6 +823,11 @@ Keeping independent choices on cloned schedules could let an old, earlier decisi
 later hold. Apply a higher floor to the current response and recheck it before transfer. The cost is
 that speculative approval can delay work. Inspect the advice before committing a time.
 
+A copied UTC floor cannot observe a later decision. Keep a weak reference to the current choice in
+the order guard on the parent and its nonce children. Checking the same guard at debit, handoff and
+every connector write preserves the stop even if a callback updates the decision. Approving the same
+instant again preserves the current choice. The transport does not acquire a scheduler lock.
+
 A replacement 202 can reach the decoder before its journal reply. Discarding the old sample at that
 point could remap a previous wait through a corrected wall clock. Keep one committed sample and at
 most one observed successor for each destination. A successful graph update chooses the matching

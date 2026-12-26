@@ -11,7 +11,7 @@ use std::{
     task::Poll,
 };
 
-use certwright::{FailureKind, Formats, Method, MtcPath, Stage};
+use certwright::{FailureKind, Formats, Method, MtcPath, Purpose, Stage};
 
 use super::{
     FLEXIBLE, LATER, NOW, OPTIONAL, ORDINARY, Reply, SIDE, at, body, get, grant, mtc, pending,
@@ -51,6 +51,99 @@ fn a_later_scheduling_decision_withdraws_an_earlier_poll_during_signing() {
         let denied = p.runtime.block_on(work).unwrap_err();
         assert_eq!(denied.kind, FailureKind::BindingMismatch);
         mem::take(&mut *p.log.lock().unwrap()).check_withdrawn_poll(&denied.evidence);
+        let wait = get(p, account, path, Some(&later)).unwrap_err();
+        assert!(matches!(wait.kind, FailureKind::Deferred(_)));
+        assert!(wait.evidence.attempts.is_empty());
+        assert!(root.pem() == original.as_bytes());
+    });
+}
+
+#[test]
+fn a_later_decision_after_debit_stops_the_poll_and_nonce_before_handoff() {
+    for method in [Method::Post, Method::Head, Method::Get] {
+        extend_after_dispatch(method, false);
+    }
+}
+
+#[test]
+fn a_later_decision_during_resolution_stops_the_poll_and_nonce_before_connecting() {
+    for method in [Method::Post, Method::Head, Method::Get] {
+        extend_after_dispatch(method, true);
+    }
+}
+
+fn extend_after_dispatch(method: Method, resolving: bool) {
+    let purpose = if method == Method::Post {
+        Purpose::Download
+    } else {
+        Purpose::NewNonce
+    };
+    let requests = if method == Method::Get { 9 } else { 8 };
+    mtc(Formats::MtcFlexible, requests, |p, account, capability| {
+        let budget = grant(p, 2, 8192, 5);
+        let original = body();
+        let root = primary(p, account, &capability, &budget, &original, OPTIONAL);
+        let path = &root.paths()[0];
+        let reply = Reply::json(202, "").field("Retry-After", "0");
+        let reply = if purpose == Purpose::Download {
+            reply.nonce("Bg")
+        } else {
+            reply
+        };
+        queue(p, LATER, "BQ", FLEXIBLE, &reply);
+        let receipt = pending(p, account, path, None);
+        let early = receipt.schedule().approve(at(0)).unwrap();
+        // A second approval for the same instant must not invalidate the first.
+        let timer = receipt.schedule().clone();
+        let _same_time = timer.approve(at(0)).unwrap();
+        let later = move || {
+            timer.approve(at(30)).unwrap();
+        };
+        let events = Arc::downgrade(&p.log);
+        let arm = move || {
+            let events = events.upgrade().unwrap();
+            let mut log = events.lock().unwrap();
+            if resolving {
+                assert!(log.during_resolution.replace(Box::new(later)).is_none());
+            } else {
+                assert!(
+                    log.after_dispatch
+                        .replace((purpose, Box::new(later)))
+                        .is_none()
+                );
+            }
+            Ok(())
+        };
+        if method == Method::Get {
+            // RFC 8555 §7.2. Let the nonce HEAD finish before testing its fallback.
+            p.nonce_fallback(None);
+            p.after_head(Method::Head, arm);
+        } else {
+            arm().unwrap();
+        }
+        p.expect_no_request();
+        let before = p.signatures();
+        let failure = get(p, account, path, Some(&early)).unwrap_err();
+        let attempt = failure.evidence.decisive_attempt().unwrap();
+        assert_eq!((attempt.purpose, attempt.method), (purpose, method));
+        assert!(attempt.dispatched() && attempt.settled);
+        assert_eq!(attempt.handed_off(), resolving);
+        assert_eq!(
+            attempt.stage,
+            if resolving {
+                Stage::PossibleWrite
+            } else {
+                Stage::Dispatched
+            }
+        );
+        assert!(attempt.tls.is_none() && attempt.status.is_none());
+        assert_eq!(
+            p.signatures(),
+            before
+                .checked_add(usize::from(purpose == Purpose::Download))
+                .unwrap()
+        );
+        let later = receipt.schedule().approve(at(30)).unwrap();
         let wait = get(p, account, path, Some(&later)).unwrap_err();
         assert!(matches!(wait.kind, FailureKind::Deferred(_)));
         assert!(wait.evidence.attempts.is_empty());

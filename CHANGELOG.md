@@ -43,7 +43,8 @@
 - Validate digests before replacing recovery state. A failed or superseded rebind preserves the
   current paths and monotonic poll delays.
 - Keep approved MTC poll times from moving earlier within a client. A lost acknowledgment for a
-  replacement 202 preserves the timing samples needed to reconcile either outcome.
+  replacement 202 preserves the timing samples needed to reconcile either outcome. Extending a wait
+  also withdraws the earlier poll and its nonce requests during dispatch and resolution.
 
 ## 0.1.0 - 2026-12-24
 

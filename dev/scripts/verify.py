@@ -845,6 +845,8 @@ def verify_pair(output, roots, package, cargo, locked):
             "mtc::restart::retry::one_due_poll_retries_only_after_acknowledged_rejection_and_settlement: test",
             "mtc::races::a_new_ordinary_constraint_withdraws_an_in_flight_signature_before_debit: test",
             "mtc::races::a_later_scheduling_decision_withdraws_an_earlier_poll_during_signing: test",
+            "mtc::races::a_later_decision_after_debit_stops_the_poll_and_nonce_before_handoff: test",
+            "mtc::races::a_later_decision_during_resolution_stops_the_poll_and_nonce_before_connecting: test",
             "mtc::races::an_edge_rejected_only_after_settlement_does_not_claim_a_completed_target: test",
             "mtc::races::rollback_at_receipt_cannot_publish_an_unrestorable_response: test",
             "mtc::constraints::mixed_index::a_mixed_index_cannot_leave_an_optional_visit_for_a_202_or_a_different_leaf: test",

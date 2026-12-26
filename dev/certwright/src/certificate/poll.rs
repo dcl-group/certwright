@@ -1,7 +1,7 @@
 //! Polling is an explicit caller decision. An optional 202 never starts a timer or a request.
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, SystemTime},
 };
 
@@ -17,7 +17,14 @@ pub(crate) struct PollClock {
     sample: PollOrigin,
     // An approval is an explicit decision. Retain the latest UTC floor and
     // always map it through the same monotonic sample in this client.
-    approved: Mutex<Option<SystemTime>>,
+    approved: Mutex<Option<Decision>>,
+}
+
+// Only the current scheduling decision owns the strong reference. A permit,
+// a queued nonce child or a dispatched transport can never prolong it.
+struct Decision {
+    not_before: SystemTime,
+    live: Arc<()>,
 }
 
 // Keep at most one committed response and one observed successor per target.
@@ -219,15 +226,24 @@ impl PollSchedule {
         if !self.origin.guard.live() {
             return Err(FailureKind::BindingMismatch);
         }
-        if approved.is_some_and(|prior| not_before < prior) {
+        let decision = approved.get_or_insert_with(|| Decision {
+            not_before,
+            live: Arc::new(()),
+        });
+        if not_before < decision.not_before {
             return Err(FailureKind::PolicyDenied);
         }
-        *approved = Some(not_before);
+        if not_before > decision.not_before {
+            decision.not_before = not_before;
+            decision.live = Arc::new(());
+        }
+        let live = Arc::downgrade(&decision.live);
         drop(approved);
         Ok(PollApproval {
             schedule: self.clone(),
             not_before,
             due,
+            live,
         })
     }
 }
@@ -240,11 +256,16 @@ pub struct PollApproval {
     schedule: PollSchedule,
     not_before: SystemTime,
     due: Duration,
+    live: Weak<()>,
 }
 
 redacted!(PollApproval);
 
 impl PollApproval {
+    pub(crate) fn guard(&self) -> Weak<()> {
+        self.live.clone()
+    }
+
     pub(super) fn applies_to(&self, timer: &PollSchedule) -> bool {
         Arc::ptr_eq(&self.schedule.origin, &timer.origin)
     }
@@ -260,14 +281,7 @@ impl PollApproval {
     }
 
     pub(super) fn check_decision(&self) -> Result<(), FailureKind> {
-        let current = self
-            .schedule
-            .origin
-            .clock
-            .approved
-            .lock()
-            .map_err(|_| FailureKind::Observer)?;
-        if *current == Some(self.not_before) {
+        if self.live.strong_count() != 0 {
             Ok(())
         } else {
             Err(FailureKind::BindingMismatch)

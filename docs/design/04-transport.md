@@ -48,7 +48,9 @@
    any input nonce against the same monotonic reading, then check the directory guard after every
    host callback used for this decision. An additional clock read for nonce age alone could observe
    an elapsed deadline and still permit transfer. An adapter's own `Dispatched::check` must also
-   enforce both time bounds and reject a refresh during its local callbacks. Invoking `start`
+   enforce both time bounds and reject a refresh during its local callbacks. A scheduled path visit
+   and its nonce children carry the live approval in the same guard. Extending an approved wait
+   after debit stops handoff. Extending it during resolution stops the connection. Invoking `start`
    transfers the capability. An adapter can write and then fail in its first poll. The timing or
    category of that error cannot prove that no handoff occurred.
 
