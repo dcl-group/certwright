@@ -19,6 +19,8 @@ use super::*;
 
 #[path = "restart/journal.rs"]
 mod journal;
+#[path = "restart/rebind.rs"]
+mod rebind;
 #[path = "restart/retry.rs"]
 mod retry;
 #[path = "restart/state.rs"]
@@ -434,7 +436,7 @@ fn an_empty_rebind_retires_both_the_old_approval_and_a_queued_poll() {
             let poll = check_wait(p, &client, &active, path, &prior);
             p.utc.store(NOW + 90, Relaxed);
             p.ticks.store(60, Relaxed);
-            let held = saved.outstanding(p, &parent, &edge, pair.extra.len());
+            let held = saved.reservation(p, &parent, &edge, pair.extra.len(), false);
             assert_eq!(held.attempts_used(), 3);
             assert_eq!(held.outstanding(), 1);
             assert_eq!(held.pending().len(), 1);
@@ -475,6 +477,18 @@ fn an_empty_rebind_retires_both_the_old_approval_and_a_queued_poll() {
             assert_eq!(queued.evidence.attempts.len(), 1);
             assert!(queued.evidence.attempts.iter().all(|row| !row.dispatched()));
             reject_cross_rebind(p, &client, &active, path, &poll);
+            // The dispatch eventually committed a second 202. Only its new timer survives.
+            let settled = saved.reservation(p, &parent, &edge, pair.extra.len(), true);
+            assert_eq!(settled.outstanding(), 0);
+            let paths = client.resume_paths(&user, cert, &settled).unwrap();
+            let [renewed] = paths.as_slice() else {
+                panic!("one reconciled path")
+            };
+            let timer = renewed.pending().unwrap().unwrap();
+            assert_eq!(timer.observed_by(), settled.pending()[0].observed_by());
+            assert_ne!(timer.observed_by(), poll.schedule().observed_by());
+            assert_eq!(timer.next_poll(), Some(at(180)));
+            reject_cross_rebind(p, &client, &active, renewed, &poll);
             assert_eq!(p.signatures(), signatures);
             let journal = log.lock().unwrap();
             assert!(journal.debits.is_empty());

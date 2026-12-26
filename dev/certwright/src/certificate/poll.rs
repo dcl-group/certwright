@@ -12,7 +12,7 @@ use crate::{CollectionBudget, FailureKind, ObservationId, PendingPoll, Target};
 // The collection has at most one current 202 per destination (design §§8.2–8.3).
 pub(crate) type PollOrigin = (SystemTime, Duration);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PollOrigins(Vec<(Target, ObservationId, PollOrigin)>);
 
 impl PollOrigins {
@@ -64,8 +64,7 @@ impl PollSchedule {
         poll: &PendingPoll,
         budget: CollectionBudget,
         sample: PollOrigin,
-        orders: &crate::order::OrderBook,
-        guard: &crate::order::Guard,
+        origins: &mut PollOrigins,
     ) -> Result<Self, FailureKind> {
         Ok(Self {
             target: poll.target().clone(),
@@ -73,7 +72,7 @@ impl PollSchedule {
             attempt: poll.observed_by(),
             observed_at: poll.observed_at(),
             next_poll: poll.next_poll(),
-            origin: orders.poll_origin(guard, poll.target(), poll.observed_by(), sample, budget)?,
+            origin: origins.bind(poll.target(), poll.observed_by(), sample, budget)?,
         })
     }
 

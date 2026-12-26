@@ -545,7 +545,7 @@ impl<T: Transport, O: Observer, C: Clock, K: Crypto> Client<T, O, C, K> {
         let certificate = if formats.is_mtc() {
             let epoch = self
                 .orders
-                .path_epoch(&certificate.view.guard, None)
+                .path_epoch(&certificate.view.guard)
                 .map_err(|kind| op.local_failure(kind, Certainty::NotApplicable))?;
             certificate.with_path_epoch(epoch)
         } else {

@@ -124,7 +124,13 @@ transport handoff. On recovery compute the remaining interval from trusted UTC o
 client clock domain. Rebinding the same pending attempt in that client preserves its first monotonic
 floor and requires a new approval. A successful MTC rebind retires the earlier path handles on that
 order, including attempts still waiting to dispatch. This also applies when outstanding reservations
-leave no credit and the rebind returns no handles. Keep one origin per destination in the bounded
+leave no credit and the rebind returns no handles. Recheck all source and poll digests before
+committing even an empty result. A still-current certificate from a plan can be used for this check.
+Replace its path generation only, preserving all other restrictions.
+
+Stage the timing origins privately and install them with the new path generation after the final
+authority checks. A failed rebind changes neither. An overlapping rebind or 202 that updates the
+same order first invalidates the earlier proposal. Keep one origin per destination in the bounded
 order lineage. Only a new 202 replaces it. Persist the original advice and caller decision
 separately. Never serialize ticks, transfer an approval between clients or infer an immediate poll
 from missing advice. A provider hold is independent and can stop the entire scope.

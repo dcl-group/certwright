@@ -25,7 +25,7 @@ struct Table {
 
 struct Entry {
     #[cfg(feature = "mtc")]
-    poll_origins: crate::certificate::PollOrigins,
+    poll_origins: Arc<crate::certificate::PollOrigins>,
     #[cfg(feature = "mtc")]
     paths: Option<Arc<()>>,
     // Comparison baseline only. A slower response may tighten these restrictions
@@ -87,6 +87,8 @@ impl Entry {
 #[derive(Clone)]
 pub(crate) enum Dependency {
     Epoch(Weak<()>),
+    #[cfg(feature = "mtc")]
+    Paths(Weak<()>),
     Member(Arc<OnceLock<DnsName>>, DnsNames),
 }
 
@@ -94,6 +96,8 @@ impl Dependency {
     fn live(&self) -> bool {
         match self {
             Self::Epoch(epoch) => epoch.strong_count() != 0,
+            #[cfg(feature = "mtc")]
+            Self::Paths(epoch) => epoch.strong_count() != 0,
             Self::Member(binding, names) => binding.get().is_none_or(|name| names.contains(name)),
         }
     }
@@ -129,6 +133,25 @@ impl Guard {
         }
     }
 
+    // A still-live certificate borrowed from a download plan can already have
+    // a path constraint. Replace only that generation, retaining every other guard.
+    #[cfg(feature = "mtc")]
+    pub(crate) fn with_path_epoch(&self, epoch: Weak<()>) -> Self {
+        let mut rows = vec![Dependency::Paths(epoch)];
+        if let Some(prior) = &self.dependencies {
+            rows.extend(
+                prior
+                    .iter()
+                    .filter(|row| !matches!(row, Dependency::Paths(_)))
+                    .cloned(),
+            );
+        }
+        Self {
+            dependencies: Some(rows.into()),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn matches(&self, other: &Self) -> bool {
         self.order.ptr_eq(&other.order) && self.live() && other.live()
     }
@@ -136,6 +159,15 @@ impl Guard {
 
 pub(crate) fn same_account(a: &AccountReference, b: &AccountReference) -> bool {
     a.scope() == b.scope() && a.claim() == b.claim() && a.url() == b.url()
+}
+
+// A proposed rebind owns a private timer table. Holding the prior sample alive
+// cannot prolong any earlier path permission.
+#[cfg(feature = "mtc")]
+pub(crate) struct PathRebind {
+    prior: Arc<crate::certificate::PollOrigins>,
+    pub(crate) origins: crate::certificate::PollOrigins,
+    pub(crate) epoch: Arc<()>,
 }
 
 impl OrderBook {
@@ -164,21 +196,40 @@ impl OrderBook {
         }
     }
 
-    // Install a new generation only after a successful MTC rebind. Clones of the
-    // previous graph cannot keep their authority through another scheduling decision.
     #[cfg(feature = "mtc")]
-    pub(crate) fn path_epoch(
-        &self,
-        guard: &Guard,
-        replacement: Option<Arc<()>>,
-    ) -> Result<Weak<()>, FailureKind> {
+    pub(crate) fn path_epoch(&self, guard: &Guard) -> Result<Weak<()>, FailureKind> {
         let mut table = self.table()?;
         self.current(guard)?;
         let row = table.by_guard(guard)?;
-        if replacement.is_some() {
-            row.paths = replacement;
-        }
         Ok(Arc::downgrade(row.paths.get_or_insert_with(Arc::default)))
+    }
+
+    #[cfg(feature = "mtc")]
+    pub(crate) fn prepare_paths(&self, guard: &Guard) -> Result<PathRebind, FailureKind> {
+        let mut table = self.table()?;
+        self.current(guard)?;
+        let prior = Arc::clone(&table.by_guard(guard)?.poll_origins);
+        drop(table);
+        Ok(PathRebind {
+            origins: (*prior).clone(),
+            prior,
+            epoch: Arc::new(()),
+        })
+    }
+
+    // Publish the order's path generation and its timing origins together. A 202
+    // or another rebind during reconstruction must win over the stale snapshot.
+    #[cfg(feature = "mtc")]
+    pub(crate) fn install_paths(&self, guard: &Guard, next: PathRebind) -> Result<(), FailureKind> {
+        let mut table = self.table()?;
+        self.current(guard)?;
+        let row = table.by_guard(guard)?;
+        if !Arc::ptr_eq(&row.poll_origins, &next.prior) {
+            return Err(FailureKind::BindingMismatch);
+        }
+        row.poll_origins = Arc::new(next.origins);
+        row.paths = Some(next.epoch);
+        Ok(())
     }
 
     // Keep timing data on its order row. No clock or external callback runs under
@@ -195,7 +246,7 @@ impl OrderBook {
         let mut table = self.table()?;
         self.current(guard)?;
         let row = table.by_guard(guard)?;
-        row.poll_origins.bind(target, attempt, sample, budget)
+        Arc::make_mut(&mut row.poll_origins).bind(target, attempt, sample, budget)
     }
 
     pub(super) fn begin(
@@ -354,7 +405,7 @@ impl Table {
             .map_err(|_| FailureKind::BudgetExhausted)?;
         self.entries.push(Entry {
             #[cfg(feature = "mtc")]
-            poll_origins: crate::certificate::PollOrigins::default(),
+            poll_origins: Arc::default(),
             #[cfg(feature = "mtc")]
             paths: None,
             known: reference.clone(),

@@ -6,7 +6,7 @@ use std::{
     future::ready,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -22,7 +22,7 @@ use certwright::{
 
 use crate::{Peer, peer::Loopback};
 
-pub(super) struct Fixed(TokioClock, Arc<AtomicU64>, Arc<AtomicU64>);
+pub(super) struct Fixed(TokioClock, Arc<AtomicU64>, Arc<AtomicU64>, Arc<AtomicBool>);
 
 impl Clock for Fixed {
     fn utc(&self) -> SystemTime {
@@ -32,6 +32,10 @@ impl Clock for Fixed {
     }
 
     fn now(&self) -> Duration {
+        if self.3.swap(false, Relaxed) {
+            // Advance UTC after the paired sample, before the final expiry check.
+            self.1.store(super::NOW + 3600, Relaxed);
+        }
         Duration::from_secs(self.2.load(Relaxed))
     }
 
@@ -54,6 +58,8 @@ pub(super) struct Log {
     successor: Option<AttemptId>,
     pub(super) pause_allocation: bool,
     pub(super) admission_closed: bool,
+    pub(super) capture_certificate: bool,
+    pub(super) certificate: Option<certwright::CertificateRef>,
     pub(super) lose_settlement: Option<u16>,
     pub(super) committed: Vec<super::state::Exchange>,
     pub(super) completed: usize,
@@ -188,6 +194,10 @@ impl Observer for Store<'_> {
         self.check(plan);
         let mut log = self.log.lock().unwrap();
         assert!(!log.admission_closed, "stale path reached admission");
+        if std::mem::take(&mut log.capture_certificate) {
+            log.certificate = Some(plan.download().unwrap().certificate().clone());
+            return ready(Ok(Admission::Deny));
+        }
         if let AttemptOrigin::RetryOf(previous) = plan.origin() {
             assert_eq!(log.successor, Some(plan.attempt()));
             assert_eq!(log.rejection, Some((plan.operation(), previous)));
@@ -314,7 +324,44 @@ impl Observer for Store<'_> {
     }
 }
 
-pub(super) type Host<'a> = Client<HttpsTransport<Loopback>, Store<'a>, Fixed, AwsLcCrypto>;
+#[derive(Default)]
+pub(super) struct Checks {
+    pub(super) on_hash: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(super) fail_hash: AtomicBool,
+    pub(super) disagree_on_poll: AtomicBool,
+    pub(super) expire_after_sample: Arc<AtomicBool>,
+}
+
+impl Crypto for Checks {
+    fn sha256(&self, bytes: &[u8]) -> AdapterResult<certwright::Digest> {
+        let action = self.on_hash.lock().unwrap().take();
+        if let Some(action) = action {
+            action();
+        }
+        if self.fail_hash.swap(false, Relaxed) {
+            return Err(AdapterError::Failed);
+        }
+        if bytes.ends_with(super::LATER.as_bytes()) && self.disagree_on_poll.swap(false, Relaxed) {
+            return Ok(certwright::Digest::new([0; 32]));
+        }
+        AwsLcCrypto.sha256(bytes)
+    }
+
+    fn validate_key(&self, key: &certwright::PublicKey) -> AdapterResult<()> {
+        AwsLcCrypto.validate_key(key)
+    }
+
+    fn verify_es256(
+        &self,
+        key: &certwright::AccountKey,
+        input: &[u8],
+        signature: &certwright::Signature,
+    ) -> AdapterResult<()> {
+        AwsLcCrypto.verify_es256(key, input, signature)
+    }
+}
+
+pub(super) type Host<'a> = Client<HttpsTransport<Loopback>, Store<'a>, Fixed, Checks>;
 
 pub(super) fn restart<'a>(p: &Peer, before: &'a CollectionRecord) -> (Host<'a>, Arc<Mutex<Log>>) {
     let log = Arc::new(Mutex::new(Log {
@@ -329,15 +376,21 @@ pub(super) fn restart<'a>(p: &Peer, before: &'a CollectionRecord) -> (Host<'a>, 
     let transport =
         HttpsTransport::new(p.routes.clone(), Loopback, &[p.server.root_der()]).unwrap();
     // Fresh nonce pool, no cached directory and no capability for creating MTC orders.
+    let checks = Checks::default();
     let client = Client::new(
         transport,
         store,
-        Fixed(TokioClock::new(), Arc::clone(&p.utc), Arc::clone(&p.ticks)),
+        Fixed(
+            TokioClock::new(),
+            Arc::clone(&p.utc),
+            Arc::clone(&p.ticks),
+            Arc::clone(&checks.expire_after_sample),
+        ),
         p.client.limits().clone(),
         p.routes.clone(),
         TransportIdentity::new(ProductVersion::new("loopback/1").unwrap(), None),
     )
-    .with_crypto(AwsLcCrypto);
+    .with_crypto(checks);
     assert!(client.cached_directory().unwrap().is_none());
     (client, log)
 }

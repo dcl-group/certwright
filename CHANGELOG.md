@@ -40,6 +40,8 @@
   accepted primary.
 - Retire older MTC paths and queued polls after a successful recovery, even when outstanding
   reservations leave no credit for a new path.
+- Validate digests before replacing recovery state. A failed or superseded rebind preserves the
+  current paths and monotonic poll delays.
 
 ## 0.1.0 - 2026-12-24
 

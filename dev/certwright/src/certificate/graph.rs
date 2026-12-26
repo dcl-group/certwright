@@ -289,18 +289,17 @@ pub(crate) fn restore<'a>(
     sources: impl Iterator<Item = Committed<'a>>,
     #[cfg(feature = "mtc")] pending: &[crate::PendingPoll],
     #[cfg(feature = "mtc")] clock: &impl crate::Clock,
-    #[cfg(feature = "mtc")] orders: &crate::order::OrderBook,
+    #[cfg(feature = "mtc")] origins: Option<&mut super::PollOrigins>,
 ) -> Result<Vec<PathRef>, FailureKind> {
     #[cfg(feature = "mtc")]
     let timers = if pending.is_empty() {
         Vec::new()
     } else {
+        let origins = origins.ok_or(FailureKind::BindingMismatch)?;
         let origin = (clock.utc(), clock.now());
         pending
             .iter()
-            .map(|poll| {
-                super::PollSchedule::restored(poll, budget, origin, orders, &certificate.view.guard)
-            })
+            .map(|poll| super::PollSchedule::restored(poll, budget, origin, origins))
             .collect::<Result<Vec<_>, _>>()?
     };
     let mut candidates = sources.map(|source| {

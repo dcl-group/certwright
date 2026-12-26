@@ -52,9 +52,38 @@ pub(super) struct Exchange {
     purpose: Purpose,
     reserved: usize,
     charge: CollectionCharge,
+    replacement: Option<(std::time::SystemTime, std::time::SystemTime)>,
 }
 
 impl Exchange {
+    fn visit<'a>(&'a self, completed: bool, timers: &mut Vec<PendingSnapshot<'a>>) -> MtcVisit {
+        let outcome = if let Some((observed_at, next)) = self.replacement {
+            assert!(!completed && self.charge == CollectionCharge::Settled(0));
+            let next_poll = Some(next);
+            timers.clear();
+            timers.push(PendingSnapshot {
+                target: &self.target,
+                attempt: self.id,
+                observed_at,
+                next_poll,
+            });
+            MtcVisitOutcome::Pending {
+                observed_at,
+                next_poll,
+                size: 0,
+            }
+        } else if completed {
+            MtcVisitOutcome::Completed
+        } else {
+            MtcVisitOutcome::Unchanged
+        };
+        MtcVisit {
+            attempt: self.id,
+            sources: 1,
+            outcome,
+        }
+    }
+
     // A committed store row also survives a lost acknowledgment. It does not publish a body.
     pub(super) fn settled(settlement: &Settlement<'_>) -> Self {
         let plan = settlement.plan();
@@ -71,6 +100,7 @@ impl Exchange {
             purpose: plan.purpose(),
             reserved: settlement.body_limit(),
             charge: CollectionCharge::Settled(settlement.body_charge()),
+            replacement: None,
         }
     }
 
@@ -84,6 +114,7 @@ impl Exchange {
             purpose: row.purpose,
             reserved: row.body_grant.unwrap(),
             charge: CollectionCharge::Settled(row.body_bytes.unwrap()),
+            replacement: None,
         }
     }
 }
@@ -448,14 +479,20 @@ impl Saved {
 
     // Another writer reserved the remaining bytes for the same pending destination.
     // The dispatch and matching debit are protected independently of the portable row.
-    pub(super) fn outstanding(
+    pub(super) fn reservation(
         &self,
         p: &Peer,
         parent: &CertificateRecord,
         path: &PathRecord,
         remaining: usize,
+        reconciled: bool,
     ) -> CollectionRecord {
         let attempt = certwright::AttemptId::new([221; 16]).unwrap();
+        let charge = if reconciled {
+            CollectionCharge::Settled(0)
+        } else {
+            CollectionCharge::Reserved
+        };
         let dispatch = Exchange {
             operation: OperationId::new([220; 16]).unwrap(),
             id: ObservationId::new(self.pending.id.journal(), attempt),
@@ -463,14 +500,15 @@ impl Saved {
             method: Method::Post,
             purpose: Purpose::Download,
             reserved: remaining,
-            charge: CollectionCharge::Reserved,
+            charge,
+            replacement: reconciled.then(|| (at(90), at(180))),
         };
         let debit = CollectionDebit {
             attempt,
             collection: self.budget.collection(),
             target: AwsLcCrypto.sha256(p.url(super::LATER).as_bytes()).unwrap(),
             reserved: remaining,
-            charge: CollectionCharge::Reserved,
+            charge,
         };
         self.project_poll(p, parent, path, &[dispatch], &[debit], None)
     }
@@ -536,28 +574,25 @@ impl Saved {
             (proof.fetch, back)
         });
         // Keep every dispatched POST in publication order, including a rejected predecessor.
-        // Only a published alternate retires the original 202 timer (design §10.1).
+        // A later 202 replaces the current timer without deleting its original visit.
         for exchange in exchanges {
             let back = receipt
                 .filter(|(fetch, _)| *fetch == exchange.id)
                 .map(|(_, back)| back);
             if exchange.method == Method::Post {
-                visits.push(MtcVisit {
-                    attempt: exchange.id,
-                    sources: 1,
-                    outcome: if back.is_some() {
-                        MtcVisitOutcome::Completed
-                    } else {
-                        MtcVisitOutcome::Unchanged
-                    },
-                });
+                visits.push(exchange.visit(back.is_some(), &mut pending));
             }
             tables.record(self, parent, Some(path), exchange, back);
         }
         if !exchanges.is_empty() {
             tables.debits.extend_from_slice(debits);
-            revision = revision.checked_add(1).unwrap();
-            ledger = version(99, 2);
+            let changes = if exchanges.iter().any(|row| row.replacement.is_some()) {
+                2
+            } else {
+                1
+            };
+            revision = revision.checked_add(changes).unwrap();
+            ledger = version(99, 1_u64.checked_add(changes).unwrap());
         }
         tables.attempts.sort_by_key(|(row, _)| row.id);
         tables.operations.sort_by_key(|op| op.binding.operation);
