@@ -1,11 +1,12 @@
 //! Real, partially delivered responses. Keep the runtime alive while the peer checks for EOF.
 
 use std::{
+    collections::VecDeque,
     future::poll_fn,
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
     task::{Context, Poll, Waker},
     thread,
@@ -325,7 +326,7 @@ fn canceling_a_pending_handshake_preserves_the_debit() {
     assert_eq!((journal.connections, journal.requests), (1, 0));
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cut {
     Signal,
     HardDrop,
@@ -344,20 +345,62 @@ impl Cut {
     }
 }
 
-// Arm only while the peer is paused. Ignore the wrapper's clock check after
-// each waker registration. The connector checks the authenticated TLS result,
-// the HTTP handoff and the first driver turn in this order.
+// The server can accept TCP before the client observes connect completion.
+// Trace the single-address connector's own checks from the synchronous lookup.
+#[derive(Debug, PartialEq, Eq)]
+enum Guard {
+    Resolved,
+    BeforeConnect,
+    Connected,
+    PeerChecked,
+    At(Cut),
+}
+
 struct HandshakeSignal {
     inner: Signal,
     wrapper: AtomicBool,
-    guards: Mutex<std::collections::VecDeque<Cut>>,
+    lookups: Arc<AtomicUsize>,
+    guards: Mutex<VecDeque<Guard>>,
     stop: Cut,
+}
+
+impl HandshakeSignal {
+    fn new(resolver: &Pinned, stop: Cut) -> Self {
+        Self {
+            inner: Signal::default(),
+            wrapper: AtomicBool::new(false),
+            lookups: Arc::clone(&resolver.calls),
+            guards: Mutex::new(
+                [
+                    Guard::Resolved,
+                    Guard::BeforeConnect,
+                    Guard::Connected,
+                    Guard::PeerChecked,
+                    Guard::At(Cut::Tls),
+                    Guard::At(Cut::Handoff),
+                    Guard::At(Cut::Driver),
+                ]
+                .into(),
+            ),
+            stop,
+        }
+    }
+
+    fn waiting_for_tls(&self) -> bool {
+        match self.guards.lock().unwrap().front() {
+            Some(Guard::At(Cut::Tls)) => true,
+            Some(Guard::At(_)) | None => panic!("a guard ran ahead of the paused handshake"),
+            Some(_) => false,
+        }
+    }
 }
 
 impl CancelSignal for HandshakeSignal {
     fn is_cancelled(&self) -> bool {
+        // Skip the enclosing operation check after each waker registration.
         if !self.wrapper.swap(false, SeqCst)
-            && self.guards.lock().unwrap().pop_front() == Some(self.stop)
+            && self.lookups.load(SeqCst) == 1
+            && self.guards.lock().unwrap().pop_front() == Some(Guard::At(self.stop))
         {
             self.inner.stop();
         }
@@ -395,12 +438,7 @@ fn check_handshake_stop(runtime: &tokio::runtime::Runtime, stop: Cut) {
     let connector =
         HttpsTransport::new(policy.clone(), resolver.clone(), &[peer.root_der()]).unwrap();
     let client = client(connector, policy);
-    let signal = HandshakeSignal {
-        inner: Signal::default(),
-        wrapper: AtomicBool::new(false),
-        guards: Mutex::default(),
-        stop,
-    };
+    let signal = HandshakeSignal::new(&resolver, stop);
     let directory = client.scope().directory();
     let op = OperationContext {
         scope: client.scope(),
@@ -417,6 +455,11 @@ fn check_handshake_stop(runtime: &tokio::runtime::Runtime, stop: Cut) {
         let mut call = Box::pin(client.directory(&op, directory));
         poll_fn(|cx| {
             assert!(call.as_mut().poll(cx).is_pending());
+            // Wait for the client and the peer independently. Until both are
+            // ready the TLS handshake cannot complete.
+            if !signal.waiting_for_tls() {
+                return Poll::Pending;
+            }
             Pin::new(&mut paused).poll(cx)
         })
         .await
@@ -425,7 +468,6 @@ fn check_handshake_stop(runtime: &tokio::runtime::Runtime, stop: Cut) {
         let expected = match stop {
             Cut::HardDrop => return,
             Cut::Tls | Cut::Handoff | Cut::Driver => {
-                *signal.guards.lock().unwrap() = [Cut::Tls, Cut::Handoff, Cut::Driver].into();
                 peer.release(id, at).unwrap();
                 if stop == Cut::Driver {
                     HttpWrite::Possible

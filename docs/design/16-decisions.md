@@ -853,3 +853,9 @@ for. Keep the existing settlement interface and record layouts. Applications tha
 the hold decision need no new column. Applications that reconstruct it from handoff and status
 should persist the decision atomically for new attempts and retain conservative handling of older
 ambiguous records. A new request always needs its own authorization.
+
+The connection budget ends when the authenticated stream passes to the HTTP driver. Recheck the
+original deadline after the final authorization callback. Extending this budget to the first HTTP
+write would make established connections subject to a setup timeout during application I/O. Keep the
+existing exchange and operation limits on that work. The driver checks authorization before every
+turn, even when it has made no write progress.

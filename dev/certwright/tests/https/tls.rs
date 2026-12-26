@@ -127,15 +127,21 @@ fn http_write_evidence_follows_the_selected_adapter_and_provider() {
     let strict = routes(&peer.origin(), &limits()).with_tls_policy(TlsPolicy::RequireHybrid);
     let pinned = Pinned::new(vec![LOOPBACK]);
     // Both branches reach the same connector. Only the bundled branch can prove no HTTP write.
-    for write in [HttpWrite::NotStarted, HttpWrite::Possible] {
-        let adapter = connector(&peer, &strict, false, &pinned);
-        let selected = if write == HttpWrite::Possible {
-            EitherTransport::left(cancellation::forwarding(adapter))
-        } else {
-            EitherTransport::right(adapter)
-        };
-        let nested = EitherTransport::<_, HttpsTransport<Pinned>>::left(selected);
-        strict_refusal(&peer, &strict, nested, write);
+    for left in [true, false] {
+        for write in [HttpWrite::NotStarted, HttpWrite::Possible] {
+            let adapter = connector(&peer, &strict, false, &pinned);
+            let selected = if write == HttpWrite::Possible {
+                EitherTransport::left(cancellation::forwarding(adapter))
+            } else {
+                EitherTransport::right(adapter)
+            };
+            let nested = if left {
+                EitherTransport::left(selected)
+            } else {
+                EitherTransport::right(selected)
+            };
+            strict_refusal(&peer, &strict, nested, write);
+        }
     }
     assert_eq!(peer.journal().requests, 0);
 
@@ -173,9 +179,9 @@ fn http_write_evidence_follows_the_selected_adapter_and_provider() {
     compare(&event, failure.evidence.decisive_attempt().unwrap());
     assert_eq!(event.outcome, PeerOutcome::Abrupt);
     assert!(event.request && event.request_bytes > 0 && event.response_bytes == 0);
-    assert_eq!(pinned.calls.load(SeqCst), 4);
+    assert_eq!(pinned.calls.load(SeqCst), 6);
     let journal = peer.shutdown().unwrap();
-    assert_eq!((journal.connections, journal.requests), (4, 2));
+    assert_eq!((journal.connections, journal.requests), (6, 2));
 }
 
 #[test]

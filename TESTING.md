@@ -216,8 +216,10 @@ still requires hold recovery. Test a completed handshake with no ALPN choice, a 
 [canceled handshake and a hard drop](dev/certwright/tests/https/cancellation.rs). A fresh read after
 a stop before HTTP requires settled evidence. An abandoned debit remains fenced.
 
-Stop again at the final authorization check and at the first driver turn. Both peers see zero
-request bytes, but only the earlier stop can rule out HTTP after handoff. In the
+For cancellation after TLS, wait for the client's single-address connection checks and the server's
+handshake barrier. A TCP accept alone can precede the client's connect completion. Stop again at the
+final authorization check and at the first driver turn. Both peers see zero request bytes, but only
+the earlier stop can rule out HTTP after handoff. In the
 [shared origin test](dev/certwright/tests/https/origin.rs), let one provider record a 429 or 503
 while the other is resolving. Check that the late TLS refusal preserves the original delay.
 
