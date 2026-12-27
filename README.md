@@ -41,7 +41,7 @@ including delayed optional paths. Verification and trust decisions stay with the
 changes require the development sources. The installation instructions above refer to the published
 release. To try the candidate, use the [local client](dev/certwright/README.md#add-the-client) and
 [local test server](dev/mock/README.md#add-the-test-dependency) from one checkout. Review
-[the candidate checks and upgrade notes](docs/verification/0.2.0-http.md) before switching.
+[the candidate checks and upgrade notes](docs/verification/0.2.0-tls.md) before switching.
 
 Run the [offline example](dev/certwright/examples/mtc/main.rs) from the repository root.
 
