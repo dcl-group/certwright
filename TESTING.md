@@ -101,12 +101,12 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    packages. Require the provider and all transport components for HTTPS. Check exact version
    restrictions on license exceptions and duplicates at protocol boundaries. Require `mtc` alone to
    keep the portable dependency graph. Check `aws-lc-rs,mtc` and `https,mtc` separately.
-4. Require the workspace repository URL and exactly `["crates-io"]` for both
-   [release packages](docs/design/16-decisions.md#162-version-and-release-discipline). Change the
-   manifest and guard together for development builds. Keep publication disabled for the isolated
-   test workspace. Build both locked packages. Inspect the archive allowlist, licenses, manifest,
-   exact source inventory and bytes, generated lockfile and example targets. Verify that the
-   repository URL and registry restriction survive packaging. Extract to a temporary directory
+4. Require the workspace repository URL and disabled publication for both development packages. At
+   an [authorized release](docs/design/16-decisions.md#162-version-and-release-discipline) change
+   the manifest and guard together to require exactly `["crates-io"]`. Keep publication disabled for
+   the isolated test workspace. Build both locked packages. Inspect the archive allowlist, licenses,
+   manifest, exact source inventory and bytes, generated lockfile and example targets. Verify that
+   the repository URL and registry restriction survive packaging. Extract to a temporary directory
    outside the workspace. Repeat all applicable feature selections there. Reject additional local
    packages and registry versions outside the workspace lock. Build and run a
    [separate offline consumer](dev/scripts/consumer.rs) against the extracted client with all eight
