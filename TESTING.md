@@ -101,12 +101,12 @@ as a standalone Rust 2024 library, then runs the following checks on each toolch
    packages. Require the provider and all transport components for HTTPS. Check exact version
    restrictions on license exceptions and duplicates at protocol boundaries. Require `mtc` alone to
    keep the portable dependency graph. Check `aws-lc-rs,mtc` and `https,mtc` separately.
-4. Require the workspace repository URL and disabled publication for both development packages. At
-   an [authorized release](docs/design/16-decisions.md#162-version-and-release-discipline) change
-   the manifest and guard together to require exactly `["crates-io"]`. Keep publication disabled for
-   the isolated test workspace. Build both locked packages. Inspect the archive allowlist, licenses,
-   manifest, exact source inventory and bytes, generated lockfile and example targets. Verify that
-   the repository URL and registry restriction survive packaging. Extract to a temporary directory
+4. Require the workspace repository URL and exactly `["crates-io"]` for both
+   [release packages](docs/design/16-decisions.md#162-version-and-release-discipline). Change the
+   manifest and guard together for development builds. Keep publication disabled for the isolated
+   test workspace. Build both locked packages. Inspect the archive allowlist, licenses, manifest,
+   exact source inventory and bytes, generated lockfile and example targets. Verify that the
+   repository URL and registry restriction survive packaging. Extract to a temporary directory
    outside the workspace. Repeat all applicable feature selections there. Reject additional local
    packages and registry versions outside the workspace lock. Build and run a
    [separate offline consumer](dev/scripts/consumer.rs) against the extracted client with all eight
@@ -646,6 +646,6 @@ date and outcome of each check separately, without names, private links or repor
 3. **Delivery check.** Verify that a designated maintainer has security notifications enabled.
    Coordinate an explicitly authorized delivery test with that maintainer. Use a harmless synthetic
    report labeled as a channel test. Confirm private receipt and close it privately. Never publish a
-   test advisory or request a CVE for it. List supported versions in the policy. For 0.1.0 the
-   maintainer scheduled the reporter and delivery checks after publication. Enabling the channel
-   alone does not demonstrate delivery.
+   test advisory or request a CVE for it. List supported versions in the policy. For 0.1.0 and 0.2.0
+   the maintainer deferred the reporter and delivery checks until after publication. Enabling the
+   channel alone does not demonstrate delivery.

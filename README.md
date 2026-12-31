@@ -13,19 +13,18 @@ need a scripted loopback server.
 
 ```toml
 [dependencies]
-certwright = { version = "0.1.0", features = ["https"] }
+certwright = { version = "0.2.0", features = ["https"] }
 
 [dev-dependencies]
-certwright-mock = "0.1.0"
+certwright-mock = "0.2.0"
 ```
 
-The [client guide](dev/certwright/README.md) explains the transport and signing choices. The
-[0.1.0 verification record](docs/verification/0.1.0.md) lists both archive checksums. See the
-[client API](https://docs.rs/certwright/0.1.0/certwright/), the
+The [client guide](dev/certwright/README.md) explains the transport and signing choices. See the
+[client API](https://docs.rs/certwright/0.2.0/certwright/), the
 [test server guide](dev/mock/README.md) and the
-[test server API](https://docs.rs/certwright-mock/0.1.0/certwright_mock/).
+[test server API](https://docs.rs/certwright-mock/0.2.0/certwright_mock/).
 
-## Local 0.2.0 candidate
+## What's new in 0.2.0
 
 The [HTTPS policy](dev/certwright/README.md#choose-the-tls-policy) defaults to hybrid preference.
 Applications can require TLS 1.3 with X25519MLKEM768 and inspect the actual version and group per
@@ -37,11 +36,9 @@ This lets a caller avoid an unnecessary delay for other providers at the same or
 
 The separate `mtc` feature supports
 [Merkle Tree Certificate retrieval](dev/certwright/README.md#retrieve-merkle-tree-certificates),
-including delayed optional paths. Verification and trust decisions stay with the application. These
-changes require the development sources. The installation instructions above refer to the published
-release. To try the candidate, use the [local client](dev/certwright/README.md#add-the-client) and
-[local test server](dev/mock/README.md#add-the-test-dependency) from one checkout. Review
-[the candidate checks and upgrade notes](docs/verification/0.2.0-tls.md) before switching.
+including delayed optional paths. Verification and trust decisions stay with the application. Review
+the [migration checks](docs/verification/0.2.0-tls.md#migration-checks) and
+[changelog](CHANGELOG.md) before upgrading from 0.1.0.
 
 Run the [offline example](dev/certwright/examples/mtc/main.rs) from the repository root.
 

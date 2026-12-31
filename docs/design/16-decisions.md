@@ -95,13 +95,13 @@ the
 [repository setting, reporter access and notification delivery](../../TESTING.md#private-reporting-check)
 separately. Keep vulnerability details out of public issues and CI logs.
 
-The first release uses version 0.1.0 for both packages. The number alone does not establish a
-release line. Review the client and test server independently. Neither needs the other at runtime.
-For published versions use [Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html).
-Before 1.0 reserve minor increments for breaking changes and preserve compatibility within a minor
-line. Review public types, feature implications, MSRV and resume schemas separately. Synchronize
-package versions while the mock and client share a release. Record behavior changes in the
-changelog.
+The first release used version 0.1.0 for both packages. Version 0.2.0 keeps the pair synchronized.
+The number alone does not establish a release line. Review the client and test server independently.
+Neither needs the other at runtime. For published versions use
+[Cargo SemVer](https://doc.rust-lang.org/cargo/reference/semver.html). Before 1.0 reserve minor
+increments for breaking changes and preserve compatibility within a minor line. Review public types,
+feature implications, MSRV and resume schemas separately. Synchronize package versions while the
+mock and client share a release. Record behavior changes in the changelog.
 
 Before release recheck standards, errata, CA documentation, dependencies, licenses, provenance and
 advisories. Record feature and CA evidence, toolchains and limits. Run formatting, strict Clippy,

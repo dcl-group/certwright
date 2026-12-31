@@ -27,10 +27,9 @@ finding.
 
 ## Scope and support
 
-The supported version of each crate is **0.1.0**. Reports about the current source tree, build
-process or mock isolation are also welcome. Examples include an unapproved request, disclosure of
-sensitive data or a repeated operation after interruption. See the
-[threat model](docs/design/12-security.md).
+Both crates support **0.2.0** and **0.1.0**. Reports about the current source tree, build process or
+mock isolation are also welcome. Examples include an unapproved request, disclosure of sensitive
+data or a repeated operation after interruption. See the [threat model](docs/design/12-security.md).
 
 Maintainers review reports privately, reproduce findings with synthetic inputs and coordinate
 disclosure with the reporter. For a confirmed vulnerability, document the affected configurations,

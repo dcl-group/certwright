@@ -133,12 +133,10 @@ def read_toml(path):
 
 
 def verify_publication(package):
-    """Keep both development packages closed until an authorized release change."""
-    publication = package.get("publish")
+    """Require the same explicit destination in Cargo metadata and in the archive."""
     require(
-        package["name"] in (CLIENT, MOCK)
-        and (publication is False or publication == []),
-        "Development packages must disable publication in metadata and archives",
+        package["name"] in (CLIENT, MOCK) and package.get("publish") == ["crates-io"],
+        "Only the client and mock may target crates.io, with no other registry allowed",
     )
 
 

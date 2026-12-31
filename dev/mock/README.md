@@ -7,12 +7,11 @@ separate instance for each independent scenario.
 
 ## Add the test dependency
 
-For the unpublished 0.2.0 candidate, point Cargo at the same local checkout as the client. This
-example assumes a sibling directory named `certwright`.
+Add the mock as a test dependency on Rust 1.99.0 or newer.
 
 ```toml
 [dev-dependencies]
-certwright-mock = { path = "../certwright/dev/mock", version = "=0.2.0" }
+certwright-mock = "0.2.0"
 ```
 
 Use the server only with synthetic requests and test keys. It has no dependency on the `certwright`
@@ -48,7 +47,7 @@ and `Replay-Nonce` under [RFC 9773 §4.1](https://www.rfc-editor.org/rfc/rfc9773
 
 ## Checking TLS key exchange
 
-The group controls are new in the 0.2 development tree.
+Version 0.2.0 adds controls for the negotiated group.
 
 Use `MockServer::start_with_group(TlsGroup::X25519MlKem768)` for a TLS 1.3 peer that accepts only
 [X25519MLKEM768](https://www.rfc-editor.org/rfc/rfc10024#section-7.1) (4588). Use `TlsGroup::X25519`

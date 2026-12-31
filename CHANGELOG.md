@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-31
 
 ### Added
 
@@ -30,8 +30,8 @@
 
 ### Changed
 
-- CI keeps the Rust 1.99.0 minimum and pins formatting, Clippy and rustdoc to 1.101.0. Publication
-  is disabled for development builds of both packages.
+- CI keeps the Rust 1.99.0 minimum and pins formatting, Clippy and rustdoc to 1.101.0.
+- Both release packages target crates.io. The isolated parser workspace remains unpublished.
 
 ### Fixed
 

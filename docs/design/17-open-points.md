@@ -47,7 +47,7 @@ Verify that the [selected repository](16-decisions.md#162-version-and-release-di
 publicly reachable and that both package archives point to it. Check package name availability,
 intended owners, documentation URLs, keywords, categories, licenses and release authorization for
 each package separately. Confirm [private report delivery](../../TESTING.md#private-reporting-check)
-and list supported versions. For the initial 0.1.0 release, verify the setting before publication
+and list supported versions. For the 0.1.0 and 0.2.0 releases, verify the setting before publication
 and record reporter access and delivery separately afterward. The mock also needs journal redaction
 and raw-fault API stability evidence. Record resolved choices in [section 16](16-decisions.md) and
 resulting provider claims in [compatibility](../../COMPATIBILITY.md).
